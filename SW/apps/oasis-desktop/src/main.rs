@@ -69,6 +69,42 @@ fn status(slot: State<'_, EngineSlot>) -> StatusReply {
     }
 }
 
+/// The pop-up for a pad found while none is trusted (`PadPairPrompt.svelte`): pair with it.
+#[tauri::command]
+fn pair_pad(slot: State<'_, EngineSlot>, id: String) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.pair_pad(&id);
+        Ok(())
+    })
+}
+
+/// The same pop-up's "Ignore": not offered again until OASIS restarts.
+#[tauri::command]
+fn ignore_pad(slot: State<'_, EngineSlot>, id: String) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.ignore_pad(&id);
+        Ok(())
+    })
+}
+
+/// The same pop-up's "Pair again": forget the trusted pad (and Windows' stale pairing) so a pad can be picked.
+#[tauri::command]
+fn forget_pad(slot: State<'_, EngineSlot>) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.forget_pad();
+        Ok(())
+    })
+}
+
+/// Settings > Input "Pair a pad" (`on`) and the picker closing (`!on`): see `EngineHandle::browse_pads`.
+#[tauri::command]
+fn browse_pads(slot: State<'_, EngineSlot>, on: bool) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.browse_pads(on);
+        Ok(())
+    })
+}
+
 /// Run `f` on the engine, or say why there is none.
 fn with_engine<R>(
     slot: &EngineSlot,
@@ -118,9 +154,12 @@ fn ensure_profiles(paths: &oasis_platform::paths::OasisPaths) -> bool {
     });
     // Horizontal until the first-run guide asks: F1 to F3, the overlay in a row at the bottom.
     settings.choose_layout(false);
-    oasis_platform::profile_store::ProfileStore::new(&dir)
-        .save(&settings)
-        .is_ok()
+    // Signed, or the engine would treat it as an outside edit (FND-OASIS-003). If only the signing
+    // fails, the file is still made.
+    let _ = oasis_platform::profile_store::ProfileStore::new(&dir)
+        .with_integrity(oasis_engine::defaults::windows::integrity(paths))
+        .save(&settings);
+    paths.profiles().exists()
 }
 
 #[cfg(windows)]
@@ -227,6 +266,7 @@ fn quit(app: &AppHandle) {
 }
 
 /// Keeps the single-copy lock for as long as the app runs.
+// Never read: the field exists only so the Startup lock lives as long as the app, hence the allow.
 struct StartupHold(#[allow(dead_code)] Mutex<system::Startup>);
 
 fn main() {
@@ -269,12 +309,26 @@ fn main() {
             overlay_window::overlay_relayout,
             voice::learn_answer,
             overlay_window::move_overlay,
-            settings_screen::open_extension_folder,
+            settings_screen::install_extension,
             voice::history_list,
             voice::history_audio,
             voice::history_delete,
             voice::history_delete_all,
-            voice::history_export_dataset,
+            voice::history_usage,
+            voice::history_stats,
+            voice::history_clear_range,
+            voice::learned_list,
+            voice::learned_forget,
+            voice::learned_reset,
+            voice::share_examples_get,
+            voice::share_examples_set,
+            voice::smart_typing_get,
+            voice::smart_typing_set,
+            voice::smart_typing_list,
+            voice::smart_typing_forget,
+            voice::examples_count,
+            voice::examples_export,
+            voice::examples_clear,
             voice::open_history_folder,
             settings_screen::settings_fields,
             voice::groq_key_status,
@@ -309,6 +363,10 @@ fn main() {
             icons::site_icon,
             profiles::try_button,
             profiles::profile_use_counts,
+            pair_pad,
+            ignore_pad,
+            forget_pad,
+            browse_pads,
             update::update_status,
             restart::restart_pending,
             restart::engine_busy,

@@ -37,7 +37,7 @@ pub mod voice;
 
 pub use engine::{
     start, BackendContext, BackendFactory, BridgeConfig, ChangeError, EngineConfig, EngineError,
-    EngineHandle, EngineParts, ForegroundProbe,
+    EngineHandle, EngineParts, ForegroundProbe, LearnedEntry,
 };
 pub use events::{EngineEvent, EngineStatus, FrontApp, Press};
 pub use voice::{Heard, VoiceMic, VoiceParts};

@@ -10,8 +10,9 @@
 use oasis_core::matching::profile_targets::{infer_kind, is_website, WEBSITE_KIND};
 use oasis_core::matching::text::{contains_ignore_case, is_blank};
 use oasis_core::matching::url_host::{
-    has_path, site_label, try_get_url_host, url_host_or_path_contains,
+    has_path, site_label, try_get_url_host, url_host_or_path_contains, url_path,
 };
+use oasis_core::bridge::ConfigWhen;
 use oasis_core::matching::{BrowserProcesses, ForegroundContext, YouTubeHosts};
 
 use crate::model::{ConfigProfile, Profile};
@@ -60,6 +61,9 @@ pub fn resolve_active_profile(
 /// profiles, then the first wildcard profile.
 pub fn matching_profile(profiles: &[Profile], context: &ForegroundContext) -> Option<usize> {
     for website_pass in [true, false] {
+        // Among websites the most specific match wins (`youtube.com/shorts` over `youtube`,
+        // `meet.google.com` over `google.com`), not the first in the list; ties keep list order.
+        let mut best: Option<((bool, usize), usize)> = None;
         for (index, profile) in profiles.iter().enumerate() {
             if is_wildcard(&profile.context_match) {
                 continue;
@@ -68,8 +72,18 @@ pub fn matching_profile(profiles: &[Profile], context: &ForegroundContext) -> Op
                 continue;
             }
             if matches_context(&profile.context_match, website_pass, context) {
-                return Some(index);
+                if !website_pass {
+                    return Some(index);
+                }
+                let m = profile.context_match.trim();
+                let score = (has_path(m), m.len());
+                if best.map_or(true, |(b, _)| score > b) {
+                    best = Some((score, index));
+                }
             }
+        }
+        if let Some((_, index)) = best {
+            return Some(index);
         }
     }
     profiles.iter().position(|p| is_blank(Some(&p.context_match)) || p.context_match == "*")
@@ -93,6 +107,20 @@ pub fn matching_config(
 
     // A YouTube-gated config needs YouTube in front, or a browser tab that is not clearly some
     // other site (the address bar read sometimes comes back empty mid-hold).
+    // The address bar is proof of a Short even when the extension's events did not arrive
+    // (wrong video element, event sent before the page settled).
+    let on_short_page = try_get_url_host(&context.url).is_some_and(|h| YouTubeHosts::is_host(Some(&h)))
+        && url_path(&context.url).to_ascii_lowercase().starts_with("/shorts/");
+    // ...and a /watch address proves it is not one, whatever a stale token says.
+    let on_watch_page = try_get_url_host(&context.url).is_some_and(|h| YouTubeHosts::is_host(Some(&h)))
+        && url_path(&context.url).to_ascii_lowercase().starts_with("/watch");
+    let watch_token = if on_short_page {
+        ConfigWhen::SHORTS
+    } else if on_watch_page && watch_token == ConfigWhen::SHORTS {
+        ConfigWhen::PLAYING
+    } else {
+        watch_token
+    };
     let media_when = if watch_token.is_empty() {
         ""
     } else if is_youtube_foreground(context)
@@ -164,11 +192,11 @@ fn title_looks_like_youtube_watch(title: &str) -> bool {
     !text.is_empty() && !is_search_results_title(text) && contains_ignore_case(text, " - YouTube")
 }
 
-/// A YouTube-gated config with no panel and no match still applies on playback state alone.
+/// A YouTube-gated config with no panel applies on the extension's playback state alone: its
+/// `When` already says what the page is, so a typed address (`youtube.com/shorts/`) is not also
+/// required, which would fail whenever the address bar cannot be read.
 fn matches_media_only(config: &ConfigProfile) -> bool {
-    config.has_media_when()
-        && config.panel_id.trim().is_empty()
-        && (config.context_match.trim().is_empty() || config.context_match.trim() == "*")
+    config.has_media_when() && config.panel_id.trim().is_empty()
 }
 
 fn should_use_primary_only(context: &ForegroundContext) -> bool {
@@ -262,10 +290,16 @@ fn bare_site_title_fallback(site: &str, context: &ForegroundContext) -> bool {
     {
         return false;
     }
+    // A page inside a site cannot be told from the title, and Chrome's own " - Google Chrome"
+    // suffix must not count as the `google` site.
+    if has_path(site) {
+        return false;
+    }
     let label = site_label(site);
+    let title = context.window_title.to_lowercase().replace("google chrome", "");
     label.len() >= 3
         && !is_search_results_title(&context.window_title)
-        && contains_ignore_case(&context.window_title, &label)
+        && contains_ignore_case(&title, &label)
 }
 
 #[cfg(test)]
@@ -378,6 +412,51 @@ mod tests {
         assert_eq!(name_of(&list, &yes).as_deref(), Some("youtube"));
         assert_eq!(name_of(&list, &by_url).as_deref(), Some("youtube"));
         assert_eq!(name_of(&list, &search).as_deref(), Some("*"));
+    }
+
+    #[test]
+    fn the_most_specific_website_profile_wins_over_list_order() {
+        let list = profiles(&["*", "youtube", "youtube.com/shorts", "google.com", "meet.google.com"]);
+        let shorts = ctx("chrome", "Cat - YouTube", "youtube.com/shorts/aB3_x-Q%20z");
+        assert_eq!(name_of(&list, &shorts).as_deref(), Some("youtube.com/shorts"));
+        let watch = ctx("chrome", "Cat - YouTube", "youtube.com/watch?v=1");
+        assert_eq!(name_of(&list, &watch).as_deref(), Some("youtube"));
+        let meet = ctx("chrome", "Meet", "meet.google.com/abc-defg");
+        assert_eq!(name_of(&list, &meet).as_deref(), Some("meet.google.com"));
+        let home = ctx("chrome", "Google", "google.com");
+        assert_eq!(name_of(&list, &home).as_deref(), Some("google.com"));
+    }
+
+    #[test]
+    fn a_shorts_address_picks_the_shorts_set_even_without_extension_events() {
+        let app = multi(vec![
+            config("Main", "*"),
+            ConfigProfile { when: "youtube.shorts".into(), ..config("Shorts", "") },
+        ]);
+        let short = ctx("chrome", "Cat - YouTube", "youtube.com/shorts/aB3_x-Q%20z");
+        assert_eq!(config_name(&app, &short, "").as_deref(), Some("Shorts"));
+        let watch = ctx("chrome", "Cat - YouTube", "youtube.com/watch?v=1");
+        assert_eq!(config_name(&app, &watch, "").as_deref(), Some("Main"));
+        // A stale Shorts token on a watch page must not show the Shorts set.
+        assert_eq!(config_name(&app, &watch, "youtube.shorts").as_deref(), Some("Main"));
+    }
+
+    #[test]
+    fn a_shorts_set_with_a_typed_address_still_applies_on_the_extension_token_alone() {
+        let app = multi(vec![
+            config("Main", "*"),
+            ConfigProfile { when: "youtube.shorts".into(), ..config("Shorts", "youtube.com/shorts/") },
+        ]);
+        let unreadable = ctx("chrome", "Cat - YouTube", "");
+        assert_eq!(config_name(&app, &unreadable, "youtube.shorts").as_deref(), Some("Shorts"));
+        assert_eq!(config_name(&app, &unreadable, "youtube.playing").as_deref(), Some("Main"));
+    }
+
+    #[test]
+    fn chromes_own_title_is_not_the_google_site() {
+        let list = profiles(&["*", "meet.google.com"]);
+        let c = ctx("chrome", "New Tab - Google Chrome", "");
+        assert_eq!(name_of(&list, &c).as_deref(), Some("*"));
     }
 
     #[test]

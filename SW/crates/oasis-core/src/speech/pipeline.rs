@@ -4,7 +4,7 @@
 
 use super::text::collapse_whitespace;
 use super::{
-    filler, formatter, glossary, layout, meaning, numbers, punctuation, repair, repeat, revision, style, terms, CleanupContext,
+    emoji, filler, formatter, glossary, layout, meaning, numbers, punctuation, repair, repeat, revision, style, terms, CleanupContext,
     CleanupMode, CleanupRequest, CleanupResult, CorrectionPair,
 };
 
@@ -66,6 +66,10 @@ fn run_inner(request: &CleanupRequest, stages: &[Stage], mut trace: Option<&mut 
         current = style::for_message(&current);
         note("ChatStyle", &current);
     }
+    if dictate && !exact {
+        current = emoji::apply(&current, request.context.emoji_level, request.context.style);
+        note("Emoji", &current);
+    }
 
     for pair in meaning::spelling_substitutions(raw, &current) {
         // "two" → "2" is a rule, not a spelling the user taught; it must not reach the glossary.
@@ -93,7 +97,7 @@ fn apply_stage(stage: Stage, text: &str, context: &CleanupContext, corrections: 
         // stage, which lines corrections up by digits and sentence ends. Commands keep their words.
         Stage::SpokenForm => match (dictate, context.style) {
             (true, style::Style::Exact) => punctuation::apply(text),
-            (true, _) => numbers::apply(&punctuation::apply(text)),
+            (true, _) => emoji::spoken(&numbers::apply(&punctuation::apply(text))),
             _ => text.to_string(),
         },
         Stage::Revision => {

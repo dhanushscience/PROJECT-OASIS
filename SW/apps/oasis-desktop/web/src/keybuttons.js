@@ -56,10 +56,6 @@ function onKey(/** @type {KeyboardEvent} */ e) {
     return;
   }
 
-  if (e.repeat) {
-    if (held.has(code)) e.preventDefault(); // holding the key is one press
-    return;
-  }
   const mode = typingMode();
   if (mode === 2) return; // recording a shortcut
   const chord = chordFromKeyEvent(e, true);
@@ -69,6 +65,13 @@ function onKey(/** @type {KeyboardEvent} */ e) {
   if (mode === 1 && printable && !e.ctrlKey && !e.altKey && !e.metaKey) return; // typing
   const button = data.input.keys.findIndex((k) => sameChord(k, chord));
   if (button < 0) return;
+  if (e.repeat) {
+    // Holding the key is one press. Kept from the page even when the press was forgotten (a blur
+    // clears `held` while the key stays down), or each repeat of Tab would move the focus.
+    e.preventDefault();
+    e.stopPropagation();
+    return;
+  }
   if (held.has(code)) send(held.get(code), false); // a release we never heard: let that press go first
   held.set(code, button);
   e.preventDefault();

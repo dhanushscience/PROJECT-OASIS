@@ -14,6 +14,9 @@
 
 #include <string.h>
 
+/* NimBLE's NVS bond store; ESP-IDF ships no header for it (same as the bleprph example). */
+void ble_store_config_init(void);
+
 static const char *TAG = "ble";
 
 static uint16_t s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
@@ -21,6 +24,10 @@ static uint16_t s_tx_val_handle;
 static bool s_started = false;
 static bool s_advertising = false;
 static bool s_notify_enabled = false;
+static bool s_encrypted = false;
+static bool s_pairing_mode = false;
+/* This link was admitted while the pad was open (no bonds, or pairing mode): it may (re)pair. */
+static bool s_conn_may_pair = false;
 static ble_adv_mode_t s_adv_mode = BLE_ADV_SLOW;
 static ble_conn_profile_t s_conn_profile = BLE_CONN_PROFILE_IDLE;
 static ble_conn_profile_t s_pending_conn_profile = BLE_CONN_PROFILE_IDLE;
@@ -133,13 +140,14 @@ static const struct ble_gatt_svc_def kGattSvcs[] = {
             {
                 .uuid = &kRxUuid.u,
                 .access_cb = gatt_access_rx,
-                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP,
+                .flags = BLE_GATT_CHR_F_WRITE | BLE_GATT_CHR_F_WRITE_NO_RSP | BLE_GATT_CHR_F_WRITE_ENC,
             },
             {
                 .uuid = &kTxUuid.u,
                 .access_cb = gatt_access_tx,
                 .val_handle = &s_tx_val_handle,
-                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_NOTIFY,
+                /* IDF 5.5 NimBLE has no CCCD-encryption flag; ble_uart_notify() gates on s_encrypted instead. */
+                .flags = BLE_GATT_CHR_F_READ | BLE_GATT_CHR_F_READ_ENC | BLE_GATT_CHR_F_NOTIFY,
             },
             {0},
         },
@@ -164,6 +172,27 @@ static int gatt_svr_init(void) {
     }
 
     return 0;
+}
+
+static int bond_count(void) {
+    ble_addr_t peers[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+    int n = 0;
+    return ble_store_util_bonded_peers(peers, &n, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) == 0 ? n : 0;
+}
+
+static bool pad_is_open(void) {
+    return s_pairing_mode || bond_count() == 0;
+}
+
+static bool peer_is_bonded(uint16_t conn_handle) {
+    struct ble_gap_conn_desc desc;
+    if (ble_gap_conn_find(conn_handle, &desc) != 0) {
+        return false;
+    }
+    struct ble_store_key_sec key = {0};
+    struct ble_store_value_sec val;
+    key.peer_addr = desc.peer_id_addr;
+    return ble_store_read_peer_sec(&key, &val) == 0;
 }
 
 int ble_uart_start_advertising(ble_adv_mode_t mode) {
@@ -211,6 +240,24 @@ int ble_uart_start_advertising(ble_adv_mode_t mode) {
         adv_params.itvl_max = BLE_GAP_ADV_ITVL_MS(ADV_SLOW_MAX_MS);
     }
 
+    /* Bonded mode: the controller only accepts connect requests from bonded hosts (identity
+     * addresses; RPA hosts resolve via the IRKs NimBLE restores to the resolving list).
+     * Scan requests stay open so hosts still see the pad. */
+    ble_addr_t bonded[MYNEWT_VAL(BLE_STORE_MAX_BONDS)];
+    int bonds = 0;
+    if (ble_store_util_bonded_peers(bonded, &bonds, MYNEWT_VAL(BLE_STORE_MAX_BONDS)) != 0) {
+        bonds = 0;
+    }
+    const bool open = s_pairing_mode || bonds == 0;
+    if (!open) {
+        rc = ble_gap_wl_set(bonded, (uint8_t)bonds);
+        if (rc == 0) {
+            adv_params.filter_policy = BLE_HCI_ADV_FILT_CONN;
+        } else {
+            ESP_LOGW(TAG, "accept list failed: %d (connect check still applies)", rc);
+        }
+    }
+
     rc = ble_gap_adv_start(BLE_OWN_ADDR_PUBLIC, NULL, BLE_HS_FOREVER,
                            &adv_params, gap_event, NULL);
     if (rc != 0) {
@@ -220,8 +267,10 @@ int ble_uart_start_advertising(ble_adv_mode_t mode) {
 
     s_advertising = true;
     s_adv_mode = mode;
-    ESP_LOGI(TAG, "Advertising %s as %s",
-             mode == BLE_ADV_FAST ? "fast" : "slow", name);
+    ESP_LOGI(TAG, "Advertising %s as %s, %s (%d bond%s)",
+             mode == BLE_ADV_FAST ? "fast" : "slow", name,
+             s_pairing_mode ? "PAIRING MODE (open)" : open ? "open (no bonds)" : "bonded hosts only",
+             bonds, bonds == 1 ? "" : "s");
     return 0;
 }
 
@@ -244,13 +293,28 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
     switch (event->type) {
         case BLE_GAP_EVENT_CONNECT:
             if (event->connect.status == 0) {
+                s_advertising = false;
+                s_conn_may_pair = pad_is_open();
+                if (!s_conn_may_pair && !peer_is_bonded(event->connect.conn_handle)) {
+                    /* Backstop for the accept list: a host that is not bonded never gets a session. */
+                    ESP_LOGW(TAG, "Rejected unbonded host (hold Button 1 + 3 for 4 s to pair)");
+                    ble_gap_terminate(event->connect.conn_handle, BLE_ERR_REM_USER_CONN_TERM);
+                    break;
+                }
                 s_conn_handle = event->connect.conn_handle;
                 s_notify_enabled = false;
                 s_conn_profile = BLE_CONN_PROFILE_IDLE;
                 s_pending_conn_profile = BLE_CONN_PROFILE_IDLE;
                 s_advertising = false;
+                s_encrypted = false;
                 display_set_ble_connected(true);
                 ESP_LOGI(TAG, "Connected handle=%u", s_conn_handle);
+                /* Bonded host: re-encrypt with the stored key at once (fast reconnect). A new host, or
+                 * any host in pairing mode, gets no Security Request: on an unbonded PC that request
+                 * makes Windows pop its own "Add a device" dialog. OASIS pairs from the host side. */
+                if (!s_pairing_mode && peer_is_bonded(s_conn_handle)) {
+                    ble_gap_security_initiate(s_conn_handle);
+                }
                 ble_uart_request_conn_profile(BLE_CONN_PROFILE_ACTIVE);
                 if (s_connection_cb) {
                     s_connection_cb(true);
@@ -273,9 +337,35 @@ static int gap_event(struct ble_gap_event *event, void *arg) {
                 ESP_LOGW(TAG, "Conn update status=%d", event->conn_update.status);
             }
             break;
+        case BLE_GAP_EVENT_ENC_CHANGE:
+            s_encrypted = event->enc_change.status == 0;
+            if (!s_encrypted) {
+                ESP_LOGW(TAG, "Encryption failed: %d", event->enc_change.status);
+            }
+            break;
+        case BLE_GAP_EVENT_REPEAT_PAIRING: {
+            /* Host lost its bond (e.g. removed in Windows settings) and pairs again. Only a link
+             * admitted in pairing mode may replace a bond; otherwise keep ours and refuse. */
+            if (!s_conn_may_pair) {
+                ESP_LOGW(TAG, "Repeat pairing refused (hold Button 1 + 3 for 4 s to re-pair)");
+                return BLE_GAP_REPEAT_PAIRING_IGNORE;
+            }
+            struct ble_gap_conn_desc desc;
+            if (ble_gap_conn_find(event->repeat_pairing.conn_handle, &desc) == 0) {
+                ble_store_util_delete_peer(&desc.peer_id_addr);
+            }
+            return BLE_GAP_REPEAT_PAIRING_RETRY;
+        }
         case BLE_GAP_EVENT_DISCONNECT:
+            if (event->disconnect.conn.conn_handle != s_conn_handle) {
+                /* A rejected host: never reported as connected, so just resume advertising. */
+                ble_uart_start_advertising(s_adv_mode);
+                break;
+            }
+            s_conn_may_pair = false;
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
+            s_encrypted = false;
             s_conn_profile = BLE_CONN_PROFILE_IDLE;
             s_pending_conn_profile = BLE_CONN_PROFILE_IDLE;
             display_set_ble_connected(false);
@@ -329,6 +419,15 @@ void ble_uart_start(void) {
 
     ble_hs_cfg.sync_cb = on_sync;
     ble_hs_cfg.gatts_register_cb = gatt_register_cb;
+    /* LE Secure Connections, Just Works (no display/keyboard), bonded; bonds persist in NVS. */
+    ble_hs_cfg.sm_io_cap = BLE_HS_IO_NO_INPUT_OUTPUT;
+    ble_hs_cfg.sm_bonding = 1;
+    ble_hs_cfg.sm_mitm = 0;
+    ble_hs_cfg.sm_sc = 1;
+    ble_hs_cfg.sm_our_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.sm_their_key_dist = BLE_SM_PAIR_KEY_DIST_ENC | BLE_SM_PAIR_KEY_DIST_ID;
+    ble_hs_cfg.store_status_cb = ble_store_util_status_rr;
+    ble_store_config_init();
     ble_svc_gap_device_name_set("OASIS_INTERFACE");
     if (gatt_svr_init() != 0) {
         ESP_LOGE(TAG, "GATT server init failed");
@@ -348,6 +447,25 @@ bool ble_uart_is_advertising(void) {
     return s_advertising;
 }
 
+void ble_uart_set_pairing_mode(bool on) {
+    if (s_pairing_mode == on) {
+        return;
+    }
+    s_pairing_mode = on;
+    if (on) {
+        ESP_LOGW(TAG, "PAIRING MODE ON: any PC may pair for %d s", PAIRING_WINDOW_MS / 1000);
+    } else {
+        ESP_LOGW(TAG, "Pairing mode off: bonded hosts only");
+    }
+    if (s_advertising) {
+        ble_uart_start_advertising(s_adv_mode); /* re-apply the accept-list filter */
+    }
+}
+
+bool ble_uart_pairing_mode(void) {
+    return s_pairing_mode;
+}
+
 void ble_uart_set_notify_subscribed_cb(ble_uart_notify_subscribed_cb_t cb) {
     s_notify_subscribed_cb = cb;
 }
@@ -361,7 +479,8 @@ void ble_uart_set_sync_cb(ble_uart_sync_cb_t cb) {
 }
 
 int ble_uart_notify(const uint8_t *data, size_t len) {
-    if (!ble_uart_is_connected() || !data || len == 0) {
+    /* Notifications bypass the CCCD check, so never send button/battery data over an unencrypted link. */
+    if (!ble_uart_is_connected() || !s_encrypted || !data || len == 0) {
         return -1;
     }
     struct os_mbuf *om = ble_hs_mbuf_from_flat(data, len);

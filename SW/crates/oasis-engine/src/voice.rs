@@ -15,7 +15,7 @@ use std::time::Instant as StdInstant;
 
 use oasis_app::VoiceSessionHost;
 use oasis_core::voice::command::RunningApp;
-use oasis_core::voice::{VoiceEffect, VoiceEvent, VoiceSessionConfig, VoiceState};
+use oasis_core::voice::{Focus, VoiceEffect, VoiceEvent, VoiceSessionConfig, VoiceState};
 use oasis_settings::voice_commands::{capture_mode, is_dictate_first, CaptureMode};
 use oasis_core::Instant;
 use oasis_models::{AudioClip, SttEngine};
@@ -62,7 +62,7 @@ pub struct VoiceParts {
     pub load_stt: LoadStt,
     /// Whether keyboard focus is in a text field of another program (the target for dictation).
     /// Asked once when a recording starts, on the engine's front thread (the loop does not wait).
-    pub editable_focus: Box<dyn Fn() -> bool + Send>,
+    pub editable_focus: Box<dyn Fn() -> Focus + Send>,
     /// The programs running now, for "open <a running app>" and "switch to …".
     pub running_apps: Box<dyn Fn() -> Vec<RunningApp> + Send>,
     /// Whether a name is a program really on this PC, for a spoken "open X" (`app_discovery::is_installed`).
@@ -81,13 +81,15 @@ pub struct VoiceParts {
 
 /// Whether the recording about to start should be typed (true) or run as a command (false).
 /// "Auto" types when the program in front is on the dictate-first list or a text field has
-/// the focus. `process` is the program in front. A focus probe that times out reads as "no
-/// field" (unknown); the gate in `engine.rs` then types any no-match phrase over 4 words (1.7).
-pub fn wants_dictation(settings: &Settings, process: &str, editable_focus: &dyn Fn() -> bool) -> bool {
+/// the focus. `process` is the program in front. A focus probe that cannot tell (timeout, error, a
+/// page container) is `Focus::Unknown`: the recording is made as a command, but plain talk that
+/// matches no command is still typed, of any length (`decide`).
+pub fn wants_dictation(settings: &Settings, process: &str, editable_focus: &dyn Fn() -> Focus) -> Focus {
     match capture_mode(settings) {
-        CaptureMode::Dictate => true,
-        CaptureMode::Command => false,
-        CaptureMode::Auto => is_dictate_first(settings, process) || editable_focus(),
+        CaptureMode::Dictate => Focus::Editable,
+        CaptureMode::Command => Focus::NotEditable,
+        CaptureMode::Auto if is_dictate_first(settings, process) => Focus::Editable,
+        CaptureMode::Auto => editable_focus(),
     }
 }
 
@@ -96,12 +98,22 @@ pub fn wants_dictation(settings: &Settings, process: &str, editable_focus: &dyn 
 pub struct Heard {
     pub text: String,
     pub dictate: bool,
+    /// Where focus was when the recording started (upgraded to `Editable` at hand-over if a second
+    /// look finds a text field).
+    pub focus: Focus,
     pub timing: Timing,
     /// The first words after each long pause in dictation: hints for paragraph breaks, placed
     /// only after cleanup ([`oasis_core::speech::layout::place_paragraphs`]).
     pub paragraphs: Vec<String>,
     /// The whole recording, only while "Keep my dictation history" is on.
     pub audio: Option<AudioClip>,
+}
+
+impl Heard {
+    /// A text field had the focus: the recording was made for typing, or the probe found one.
+    pub fn in_text_field(&self) -> bool {
+        self.dictate || self.focus == Focus::Editable
+    }
 }
 
 /// Where one recording's time went, for the timing log. Durations in milliseconds; no text.
@@ -172,6 +184,9 @@ pub struct Voice {
     paused_sessions: Vec<String>,
     /// The recording now being made (or just made) was meant to be typed.
     dictate_this: bool,
+    /// The focus the engine found for the recording now being made (`set_focus`, then begin).
+    focus_this: Focus,
+    focus_next: Focus,
     /// The timing of the recording being transcribed now.
     timing: Timing,
     jobs: Option<Sender<SttJob>>,
@@ -224,6 +239,8 @@ impl Voice {
             paused_media: false,
             paused_sessions: Vec::new(),
             dictate_this: true,
+            focus_this: Focus::Editable,
+            focus_next: Focus::Editable,
             timing: Timing::default(),
             jobs: Some(jobs),
             results,
@@ -330,10 +347,16 @@ impl Voice {
         }
     }
 
+    /// What the focus probe found for the recording about to begin; taken by the next begin.
+    pub fn set_focus(&mut self, focus: Focus) {
+        self.focus_next = focus;
+    }
+
     pub fn request(&mut self, event: VoiceEvent, now: Instant, ctx: &VoiceContext<'_>) {
         match event {
             VoiceEvent::BeginRequested { dictate, enabled, .. } if self.is_idle() => {
                 self.dictate_this = dictate;
+                self.focus_this = self.focus_next;
                 self.command_names = !dictate;
                 if enabled && !dictate {
                     // Read on a thread of its own (30-65 ms of Windows calls): the press never waits.
@@ -453,7 +476,7 @@ impl Voice {
                 (ctx.emit)(EngineEvent::Note { text: format!("Voice: {why}") });
             } else if !text.is_empty() {
                 let audio = (!self.recording.is_empty()).then(|| AudioClip { samples: std::mem::take(&mut self.recording), sample_rate: self.recording_rate });
-                typed.push(Heard { text, dictate: self.dictate_this, timing: self.timing, paragraphs, audio });
+                typed.push(Heard { text, dictate: self.dictate_this, focus: self.focus_this, timing: self.timing, paragraphs, audio });
             }
             events.push_back(VoiceEvent::ProcessingFinished);
         }

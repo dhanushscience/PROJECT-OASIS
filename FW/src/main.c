@@ -177,6 +177,27 @@ static void poll_buttons_ble(void) {
     }
 }
 
+static bool s_combo_held = false;
+static bool s_combo_fired = false;
+static uint32_t s_combo_since_ms = 0;
+
+/* Button 1 + Button 3 held together for PAIRING_HOLD_MS opens pairing mode. Runs beside
+ * poll_buttons_ble(): the normal BTN events are still sent unchanged. */
+static void poll_pairing_gesture(uint32_t now_ms) {
+    if (buttons_stable_level(0) != 0 || buttons_stable_level(2) != 0) {
+        s_combo_held = false;
+        s_combo_fired = false;
+        return;
+    }
+    if (!s_combo_held) {
+        s_combo_held = true;
+        s_combo_since_ms = now_ms;
+    } else if (!s_combo_fired && now_ms - s_combo_since_ms >= PAIRING_HOLD_MS) {
+        s_combo_fired = true;
+        power_mgr_start_pairing();
+    }
+}
+
 static void process_battery_events(uint32_t now_ms) {
     if (!s_ble_started || !ble_uart_is_connected()) {
         return;
@@ -272,6 +293,7 @@ static void app_task(void *arg) {
         if (s_ble_started) {
             protocol_update();
             poll_buttons_ble();
+            poll_pairing_gesture(now_ms);
             process_battery_events(now_ms);
         }
 

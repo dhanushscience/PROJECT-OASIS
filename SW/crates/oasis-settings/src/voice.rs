@@ -39,12 +39,18 @@ pub struct VoiceSettings {
     pub language: String,
     /// Keep each dictation (its recording and text) on this PC, for the Insights history. Off by default.
     pub keep_history: bool,
+    /// Recordings of dictations this many days old or older are deleted by themselves (the texts stay);
+    /// 0 keeps them for ever. A week by default.
+    pub keep_recordings_days: u32,
     /// Write each dictation's raw and cleaned text to `dictation-trace.log`, for troubleshooting. Off by default.
     pub keep_trace: bool,
     /// Type the dictation where the cursor is. On by default; off only transcribes (and keeps it).
     pub paste_dictation: bool,
     /// A short sound when the mic opens and when the text is pasted. On by default.
     pub sounds: bool,
+    /// Emoji level 0 (Off) to 4 (Maniac) the user chose; `None` until they touch it (the engine then
+    /// uses Light in chat apps and Off elsewhere).
+    pub emoji_level: Option<u8>,
 }
 
 impl VoiceSettings {
@@ -77,9 +83,11 @@ impl VoiceSettings {
             groq_fallback_to_local: voice.and_then(|v| v.get("GroqFallbackToLocal")).and_then(Value::as_bool).unwrap_or(true),
             language: text("Language").filter(|l| !l.is_empty()).unwrap_or_else(|| "en".to_string()),
             keep_history: voice.and_then(|v| v.get("KeepHistory")).and_then(Value::as_bool).unwrap_or(false),
+            keep_recordings_days: voice.and_then(|v| v.get("KeepRecordingsDays")).and_then(Value::as_u64).and_then(|d| u32::try_from(d).ok()).unwrap_or(7),
             keep_trace: voice.and_then(|v| v.get("KeepDictationTrace")).and_then(Value::as_bool).unwrap_or(false),
             paste_dictation: voice.and_then(|v| v.get("PasteDictation")).and_then(Value::as_bool).unwrap_or(true),
             sounds: voice.and_then(|v| v.get("Sounds")).and_then(Value::as_bool).unwrap_or(true),
+            emoji_level: voice.and_then(|v| v.get("EmojiLevel")).and_then(Value::as_u64).filter(|n| *n <= 4).map(|n| n as u8),
         }
     }
 }
@@ -151,6 +159,14 @@ mod tests {
 
         let v = VoiceSettings::from(&settings(json!({ "Voice": { "Replacements": [{ "Spoken": "my mail", "Canonical": "me@x.com" }] } })));
         assert_eq!(v.replacements, vec![("my mail".to_string(), "me@x.com".to_string())]);
+    }
+
+    #[test]
+    fn the_emoji_level_is_unset_until_chosen_and_junk_is_ignored() {
+        assert_eq!(VoiceSettings::from(&Settings::default()).emoji_level, None);
+        assert_eq!(VoiceSettings::from(&settings(json!({ "Voice": { "EmojiLevel": 3 } }))).emoji_level, Some(3));
+        assert_eq!(VoiceSettings::from(&settings(json!({ "Voice": { "EmojiLevel": 0 } }))).emoji_level, Some(0));
+        assert_eq!(VoiceSettings::from(&settings(json!({ "Voice": { "EmojiLevel": 9 } }))).emoji_level, None);
     }
 
     #[test]

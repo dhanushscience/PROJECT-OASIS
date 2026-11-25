@@ -35,10 +35,13 @@ pub const PING_FIRST_DELAY: Duration = ms(2000);
 /// Matches firmware `CONN_IDLE_AFTER_MS`: no button traffic for this long and pings slow down.
 pub const LINK_IDLE_AFTER: Duration = ms(30_000);
 
-/// Whether `id` may connect. With no trusted pad yet every OASIS pad is acceptable (the first
-/// one to connect becomes trusted); afterwards only that one.
+/// With no pad trusted yet, a pad heard while scanning is offered to the person at most this often.
+pub const DISCOVERY_OFFER_INTERVAL: Duration = ms(30_000);
+
+/// Whether `id` may connect on its own. Only the trusted pad does: with none trusted yet, nothing
+/// connects until the person approves a pad (a stranger's pad in range must not be taken).
 pub fn is_trusted(trusted: Option<&str>, id: &str) -> bool {
-    trusted.is_none_or(|t| t == id)
+    trusted == Some(id)
 }
 
 #[derive(Debug, Default)]
@@ -48,6 +51,10 @@ pub struct ConnectPolicy {
     last_watcher_connect: Option<Instant>,
     last_adv: Option<(String, Instant)>,
     last_link_activity: Option<Instant>,
+    /// When each untrusted pad was last offered to the person.
+    offered: Vec<(String, Instant)>,
+    /// Pads the person said no to: not offered again this session.
+    ignored: Vec<String>,
 }
 
 impl ConnectPolicy {
@@ -124,6 +131,34 @@ impl ConnectPolicy {
         self.last_watcher_connect = Some(now);
     }
 
+    // ---- offering an untrusted pad -----------------------------------------------------
+
+    /// Whether to ask the person about `id` now (and note that it was asked): not if they ignored
+    /// it, and not again within `DISCOVERY_OFFER_INTERVAL`.
+    pub fn offer_due(&mut self, id: &str, now: Instant) -> bool {
+        if self.ignored.iter().any(|i| i == id) {
+            return false;
+        }
+        match self.offered.iter_mut().find(|(i, _)| i == id) {
+            Some((_, at)) if now.since(*at) < DISCOVERY_OFFER_INTERVAL => false,
+            Some((_, at)) => {
+                *at = now;
+                true
+            }
+            None => {
+                self.offered.push((id.to_string(), now));
+                true
+            }
+        }
+    }
+
+    /// The person said no to `id`: stop offering it for the rest of the session.
+    pub fn ignore(&mut self, id: &str) {
+        if !self.ignored.iter().any(|i| i == id) {
+            self.ignored.push(id.to_string());
+        }
+    }
+
     // ---- latency pings ----------------------------------------------------------------
 
     /// A button message arrived: the link is in use.
@@ -158,10 +193,22 @@ mod tests {
     }
 
     #[test]
-    fn the_first_pad_is_accepted_and_then_only_that_one() {
-        assert!(is_trusted(None, "111"));
+    fn only_the_trusted_pad_connects_and_none_on_a_fresh_install() {
+        assert!(!is_trusted(None, "111"));
         assert!(is_trusted(Some("111"), "111"));
         assert!(!is_trusted(Some("111"), "222"));
+    }
+
+    #[test]
+    fn an_untrusted_pad_is_offered_every_30_seconds_until_ignored() {
+        let mut p = ConnectPolicy::new();
+        assert!(p.offer_due("a", t(0)));
+        assert!(!p.offer_due("a", t(1000)));
+        assert!(p.offer_due("b", t(1000)), "each pad has its own clock");
+        assert!(p.offer_due("a", t(30_000)));
+        p.ignore("a");
+        assert!(!p.offer_due("a", t(120_000)));
+        assert!(p.offer_due("b", t(120_000)));
     }
 
     #[test]

@@ -9,8 +9,8 @@ Rust side of the desktop app (binary `oasis-desktop`). `main.rs` starts `oasis-e
   - `profiles.rs`: `settings_view`, `save_button`, `save_profile`, `save_profile_look`, `save_input`, `add_profile`, `delete_profile`, `move_profile`, `set_multi_config`, `add_config`, `update_config`, `delete_config`, `try_button`, `set_typing`, `press_button`, `restore_caps_lock`, `sound_list`, `play_sound`, `profile_use_counts`.
   - `icons.rs`: `set_profile_icon`, `profile_icons`, `app_icon`, `site_icon`.
   - `overlay_window.rs`: `overlay_look`, `overlay_relayout`, `move_overlay`; plain functions `toggle_overlay_move` (tray and `move_overlay`), `save_overlay_position`, `follow_the_screen_in_use` (thread, every 100 ms: keeps the overlay in front and on the screen under the mouse).
-  - `voice.rs`: `learn_answer`, `history_list`, `history_audio`, `history_delete`, `history_delete_all`, `history_export_dataset`, `open_history_folder`, `groq_key_status`, `set_groq_key`, `test_groq_key`.
-  - `settings_screen.rs`: `settings_fields`, `set_setting`, `reset_overlay_look_setting`, `reload_settings`, `open_extension_folder`.
+  - `voice.rs`: `learn_answer`, `history_list`, `history_audio`, `history_delete`, `history_delete_all`, `history_usage`, `history_stats`, `history_clear_range`, `open_history_folder`, `groq_key_status`, `set_groq_key`, `test_groq_key`.
+  - `settings_screen.rs`: `settings_fields`, `set_setting`, `reset_overlay_look_setting`, `reload_settings`, `install_extension`.
   - `apps.rs`: `installed_apps`, `running_apps`, `capture_focus` (waits up to `PICK_SECONDS` = 20 s for a click on a program and shows the countdown on the overlay as `pick-prompt`).
   - `quick_launch.rs`: `quick_setups`, `save_quick_setup`, `delete_quick_setup`, `quick_screens`, `capture_windows`, `run_quick_setup`.
   - `accounts.rs`: `spotify_status`, `spotify_connect`, `spotify_disconnect`, `meetings_status`, `meetings_connect`, `meetings_disconnect`, `meeting_reminder_action`.

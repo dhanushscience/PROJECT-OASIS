@@ -6,8 +6,8 @@
 //! ```
 //!
 //! `Address` is the pad id. On Windows and Linux that is the Bluetooth address in decimal, which
-//! is exactly what C# wrote. Until a pad connects once, every OASIS pad is acceptable; after
-//! that only that pad (`oasis_core::pad_connect::is_trusted`).
+//! is exactly what C# wrote. Until the person approves a pad, no pad is trusted (none connects on
+//! its own); after that only that pad (`oasis_core::pad_connect::is_trusted`).
 
 use std::fs;
 use std::io;
@@ -64,6 +64,16 @@ impl TrustedDevice {
         self.id = Some(id.to_string());
         Ok(true)
     }
+
+    /// Trust nobody (the person chose "Pair again"). A file already gone is fine.
+    pub fn forget(&mut self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.id = None;
+        Ok(())
+    }
 }
 
 /// `2026-07-11T17:27:59.6544716Z`, the shape of .NET's round-trip format.
@@ -89,10 +99,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_install_trusts_nobody_and_accepts_any_pad() {
+    fn a_fresh_install_trusts_nobody() {
         let t = TrustedDevice::load(temp("fresh"));
         assert!(!t.has_trusted_device());
-        assert!(t.is_trusted("anything"));
+        assert!(!t.is_trusted("anything"));
     }
 
     #[test]
@@ -127,6 +137,17 @@ mod tests {
         assert_eq!(doc["DeviceName"], "OASIS_INTERFACE");
         assert_eq!(doc["TrustedUtc"], "2026-07-02T13:46:40.1234567Z");
         assert_eq!(TrustedDevice::load(path).id(), Some("42"));
+    }
+
+    #[test]
+    fn forgetting_trusts_nobody_and_survives_a_reload() {
+        let path = temp("forget");
+        let mut t = TrustedDevice::load(path.clone());
+        t.trust("42", "OASIS_INTERFACE", SystemTime::now()).unwrap();
+        t.forget().unwrap();
+        assert!(!t.has_trusted_device());
+        assert!(!TrustedDevice::load(path).has_trusted_device());
+        t.forget().unwrap();
     }
 
     #[test]

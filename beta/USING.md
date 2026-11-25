@@ -17,6 +17,8 @@ Each button does one thing, called its *action*:
 | Join meeting | Joins your next Google Meet | |
 | Automation | Several steps in a row (wait, keys, open, Quick Launch …) | open an app, wait 2 s, press a shortcut |
 
+- **To pair with a new PC: hold Button 1 + 3 for 4 s.** The pad then accepts a new PC for 60 seconds. At other times it only connects to the PCs it has already paired with (up to three; pairing a fourth drops the oldest).
+
 ## Profiles: buttons that change with the app
 
 A **profile** is a set of buttons for one app or website, such as *VS Code*, *YouTube* or *Chrome*.

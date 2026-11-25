@@ -48,7 +48,9 @@ that way).
     has focus (up to 250 ms). Posts `Input::Front` when it changed (it looks every 100 ms) and
     answers each ask from the loop (`FrontAsk`), one at a time, in order. A press asks for a fresh
     read and is handled when `Input::ForPress` comes back, in press order; a capture waits for
-    "typed or a command?" (`Input::Capture`) with the mic already open. The YouTube gestures use
+    "typed or a command?" (`Input::Capture`, a `Focus`: editable, not editable, or unknown) with the
+    mic already open. A finished phrase asks `FrontAsk::Heard`, which looks at the focus again when
+    it was unknown at the press. The YouTube gestures use
     the front thread's last look (at most 100 ms old).
   - `oasis-actions` (ordered lane) and `oasis-actions-free` (focus-free jobs only, so a slow "open
     app" does not hold up a volume key or a timer). Each runs one job at a time. A job with

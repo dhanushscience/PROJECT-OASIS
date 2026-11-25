@@ -58,11 +58,104 @@ pub fn save(folder: &Path, unix: i64, offset_secs: i32, style: &str, raw: &str, 
         fs::write(folder.join(format!("{id}.wav")), crate::groq::wav(&a.samples, a.sample_rate))?;
     }
     let entry = Entry { id: id.clone(), time, style: style.to_string(), raw: raw.trim().to_string(), text: text.trim().to_string(), audio_ms, has_audio: false };
-    fs::write(folder.join(format!("{id}.json")), serde_json::to_vec_pretty(&entry)?)
+    fs::write(folder.join(format!("{id}.json")), serde_json::to_vec_pretty(&entry)?)?;
+    add_to_stats(folder, &entry);
+    Ok(())
+}
+
+/// What Insights counts, kept apart from the entries: a day's words and fixes stay when its recording and
+/// text are deleted (by hand or by the automatic clean-up), so the lifetime totals and the streak never shrink.
+/// `stats.json` is not an entry file, so no delete here touches it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Stats {
+    /// Per day, `2026-11-13`.
+    pub days: std::collections::BTreeMap<String, DayStats>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct DayStats {
+    pub words: u64,
+    pub fixes: u64,
+}
+
+impl Stats {
+    fn add(&mut self, e: &Entry) {
+        let day = self.days.entry(e.time.chars().take(10).collect()).or_default();
+        day.words += e.text.split_whitespace().count() as u64;
+        day.fixes += fixes(&e.raw, &e.text);
+    }
+}
+
+/// Runs of changed words between what was heard and what was typed (a word-level diff).
+fn fixes(raw: &str, text: &str) -> u64 {
+    if raw == text {
+        return 0;
+    }
+    let (x, y): (Vec<&str>, Vec<&str>) = (raw.split_whitespace().collect(), text.split_whitespace().collect());
+    let mut l = vec![vec![0u32; y.len() + 1]; x.len() + 1];
+    for i in (0..x.len()).rev() {
+        for j in (0..y.len()).rev() {
+            l[i][j] = if x[i] == y[j] { l[i + 1][j + 1] + 1 } else { l[i + 1][j].max(l[i][j + 1]) };
+        }
+    }
+    let (mut i, mut j, mut runs, mut in_run) = (0, 0, 0, false);
+    while i < x.len() || j < y.len() {
+        if i < x.len() && j < y.len() && x[i] == y[j] {
+            (i, j, in_run) = (i + 1, j + 1, false);
+            continue;
+        }
+        if j < y.len() && (i >= x.len() || l[i][j + 1] >= l[i + 1][j]) { j += 1 } else { i += 1 }
+        runs += u64::from(!in_run);
+        in_run = true;
+    }
+    runs
+}
+
+fn stats_path(folder: &Path) -> PathBuf {
+    folder.join("stats.json")
+}
+
+/// The first time, the totals are built from every entry kept so far; after that, each dictation adds to them.
+fn add_to_stats(folder: &Path, entry: &Entry) {
+    let path = stats_path(folder);
+    let mut stats = fs::read(&path).ok().and_then(|b| serde_json::from_slice::<Stats>(&b).ok());
+    match &mut stats {
+        Some(s) => s.add(entry),
+        None => stats = Some(backfill(folder)), // includes `entry`, already on disk
+    }
+    if let Ok(bytes) = serde_json::to_vec(&stats) {
+        let _ = fs::write(path, bytes);
+    }
+}
+
+fn backfill(folder: &Path) -> Stats {
+    let mut stats = Stats::default();
+    for e in entries(folder, usize::MAX) {
+        stats.add(&e);
+    }
+    stats
+}
+
+/// The lifetime numbers, for Insights.
+pub fn stats(folder: &Path) -> Stats {
+    match fs::read(stats_path(folder)).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        Some(s) => s,
+        None => {
+            let s = backfill(folder);
+            if !s.days.is_empty() {
+                let _ = serde_json::to_vec(&s).map(|b| fs::write(stats_path(folder), b));
+            }
+            s
+        }
+    }
 }
 
 /// The newest entries, newest first. A file that cannot be read is skipped.
 pub fn list(folder: &Path) -> Vec<Entry> {
+    entries(folder, LISTED)
+}
+
+fn entries(folder: &Path, limit: usize) -> Vec<Entry> {
     let Ok(dir) = fs::read_dir(folder) else { return Vec::new() };
     let mut ids: Vec<String> = dir
         .filter_map(Result::ok)
@@ -70,7 +163,7 @@ pub fn list(folder: &Path) -> Vec<Entry> {
         .filter(|id| is_id(id))
         .collect();
     ids.sort_unstable_by(|a, b| b.cmp(a));
-    ids.truncate(LISTED);
+    ids.truncate(limit);
     ids.iter()
         .filter_map(|id| {
             let mut entry: Entry = serde_json::from_slice(&fs::read(folder.join(format!("{id}.json"))).ok()?).ok()?;
@@ -119,26 +212,81 @@ pub fn delete_all(folder: &Path) -> Result<(), String> {
     }
 }
 
-/// Lay every kept dictation that still has its recording out as a training set in `<folder>/dataset`:
-/// the `.wav` files and a `metadata.jsonl` (`file_name`, `raw`, `text`, `style`, `audio_ms`, `time`),
-/// the Hugging Face "audiofolder" layout, so a tester's folder can be loaded as it is. Returns the count.
-/// shortcut: rebuilt from scratch each time (copies the audio), fine for a few hundred clips.
-pub fn export_dataset(folder: &Path) -> Result<(PathBuf, usize), String> {
-    let dest = folder.join("dataset");
-    let _ = fs::remove_dir_all(&dest);
-    fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-    let mut lines = String::new();
-    let mut n = 0;
-    for e in list(folder).into_iter().filter(|e| e.has_audio) {
-        let file_name = format!("{}.wav", e.id);
-        fs::copy(folder.join(&file_name), dest.join(&file_name)).map_err(|x| x.to_string())?;
-        let row = serde_json::json!({ "file_name": file_name, "raw": e.raw, "text": e.text, "style": e.style, "audio_ms": e.audio_ms, "time": e.time });
-        lines.push_str(&row.to_string());
-        lines.push('\n');
-        n += 1;
+/// What the history takes on disk: dictations kept, recordings among them, and all the bytes
+/// (recordings, texts and any old `dataset` folder).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+pub struct Usage {
+    pub entries: usize,
+    pub recordings: usize,
+    pub bytes: u64,
+}
+
+fn dir_bytes(dir: &Path) -> u64 {
+    fs::read_dir(dir).map_or(0, |d| d.filter_map(Result::ok).filter_map(|e| e.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum())
+}
+
+pub fn usage(folder: &Path) -> Usage {
+    let mut u = Usage { bytes: dir_bytes(&folder.join("dataset")), ..Usage::default() };
+    for (_, path, ext) in history_files(folder) {
+        u.bytes += fs::metadata(&path).map_or(0, |m| m.len());
+        if ext == "wav" { u.recordings += 1 } else { u.entries += 1 }
     }
-    fs::write(dest.join("metadata.jsonl"), lines).map_err(|e| e.to_string())?;
-    Ok((dest, n))
+    u
+}
+
+/// Every `<id>.wav` / `<id>.json` of the history as `(id, path, extension)`.
+fn history_files(folder: &Path) -> impl Iterator<Item = (String, PathBuf, &'static str)> {
+    fs::read_dir(folder).into_iter().flatten().filter_map(Result::ok).filter_map(|e| {
+        let path = e.path();
+        let id = path.file_stem()?.to_str()?.to_string();
+        let ext = match path.extension()?.to_str()? { "wav" => "wav", "json" => "json", _ => return None };
+        is_id(&id).then_some((id, path, ext))
+    })
+}
+
+/// The automatic clean-up: forget the recordings of dictations `days` days old or older (the texts
+/// stay); `0` keeps them for ever. Cheap enough to run every hour.
+pub fn sweep(folder: &Path, unix: i64, offset_secs: i32, days: u32) {
+    if days == 0 {
+        return;
+    }
+    let (time, _) = stamp(unix - i64::from(days) * 86_400, offset_secs);
+    let _ = clear_range(folder, None, Some(&time[..10]), true, false);
+}
+
+fn is_day(d: &str) -> bool {
+    d.len() == 10 && d.chars().all(|c| c.is_ascii_digit() || c == '-')
+}
+
+/// Free space: forget the dictations of the days `from..=to` (`YYYY-MM-DD`, either end open), their
+/// recordings only (`audio_only`: the texts stay) or recordings and texts. With neither end set, an old
+/// `dataset` folder goes too. `dry_run` only counts. Returns `(dictations, bytes freed)`.
+pub fn clear_range(folder: &Path, from: Option<&str>, to: Option<&str>, audio_only: bool, dry_run: bool) -> Result<(usize, u64), String> {
+    if from.into_iter().chain(to).any(|d| !is_day(d)) {
+        return Err("That is not a date.".into());
+    }
+    let (mut n, mut bytes) = (0, 0);
+    for (id, path, ext) in history_files(folder) {
+        let day = &id[..id.len().min(10)];
+        if from.is_some_and(|f| day < f) || to.is_some_and(|t| day > t) || (audio_only && ext == "json") {
+            continue;
+        }
+        bytes += fs::metadata(&path).map_or(0, |m| m.len());
+        if ext == (if audio_only { "wav" } else { "json" }) {
+            n += 1;
+        }
+        if !dry_run {
+            fs::remove_file(&path).map_err(|e| e.to_string())?;
+        }
+    }
+    let dataset = folder.join("dataset");
+    if from.is_none() && to.is_none() && dataset.is_dir() {
+        bytes += dir_bytes(&dataset);
+        if !dry_run {
+            fs::remove_dir_all(&dataset).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok((n, bytes))
 }
 
 /// An id is only digits, `-` and `_`: the page cannot name a path outside the folder.
@@ -166,17 +314,57 @@ mod tests {
         assert!(audio(&folder, "2023-11-14_22-15-00").is_err(), "no recording was kept");
         assert!(folder.join("README.txt").is_file());
 
-        let (dest, n) = export_dataset(&folder).unwrap();
-        assert_eq!(n, 1, "only the dictation with a recording is training data");
-        let meta = fs::read_to_string(dest.join("metadata.jsonl")).unwrap();
-        assert!(meta.contains("\"file_name\":\"2023-11-14_22-13-20.wav\"") && meta.contains("\"raw\":\"raw words\""));
-        assert!(dest.join("2023-11-14_22-13-20.wav").is_file());
+        let u = usage(&folder);
+        assert_eq!((u.entries, u.recordings), (2, 1));
+        assert!(u.bytes > 3200, "the recording counts");
 
         delete(&folder, "2023-11-14_22-13-20").unwrap();
         assert_eq!(list(&folder).len(), 1);
         assert!(audio(&folder, "2023-11-14_22-13-20").is_err());
         assert!(delete(&folder, "../x").is_err());
         let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn clearing_a_range_counts_first_and_can_keep_the_texts() {
+        let folder = std::env::temp_dir().join(format!("oasis-history-range-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&folder);
+        let clip = AudioClip { samples: vec![0.1; 1600], sample_rate: 16_000 };
+        for day in 0..3 {
+            save(&folder, 1_700_000_000 + day * 86_400, 0, "Default", "r", "t", Some(&clip)).unwrap(); // 11-14, 11-15, 11-16
+        }
+        assert_eq!(stats(&folder).days.len(), 3);
+        let before = usage(&folder);
+        let (n, bytes) = clear_range(&folder, None, Some("2023-11-15"), true, true).unwrap();
+        assert_eq!((n, usage(&folder)), (2, before), "a dry run changes nothing");
+        assert!(bytes > 6400);
+
+        assert_eq!(clear_range(&folder, None, Some("2023-11-15"), true, false).unwrap().0, 2);
+        let list = list(&folder);
+        assert_eq!((list.len(), list.iter().filter(|e| e.has_audio).count()), (3, 1), "texts stay, two recordings gone");
+
+        let day = |n: i64| 1_700_000_000 + n * 86_400; // the 14th + n
+        sweep(&folder, day(9), 0, 0);
+        sweep(&folder, day(2), 0, 1);
+        assert_eq!(usage(&folder).recordings, 1, "never, and the 16th is still within a day");
+        sweep(&folder, day(3), 0, 1);
+        assert_eq!(usage(&folder).recordings, 0, "the 16th is a day old on the 17th");
+
+        assert_eq!(clear_range(&folder, Some("2023-11-15"), None, false, false).unwrap().0, 2);
+        assert_eq!(usage(&folder).entries, 1, "texts of the 15th and 16th are gone");
+        let kept = stats(&folder);
+        assert_eq!((kept.days.len(), kept.days.values().map(|d| d.words).sum::<u64>(), kept.days.values().map(|d| d.fixes).sum::<u64>()), (3, 3, 3), "the totals outlive the texts");
+        delete_all(&folder).unwrap();
+        assert_eq!(stats(&folder).days.len(), 3, "even after everything is deleted");
+        assert!(clear_range(&folder, Some("../x"), None, false, true).is_err());
+        let _ = fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_fix_is_a_run_of_changed_words() {
+        assert_eq!(fixes("same words", "same words"), 0);
+        assert_eq!(fixes("so um I think", "So I think"), 1);
+        assert_eq!(fixes("one two three four five", "one 2 three 4 five"), 2);
     }
 
     #[test]

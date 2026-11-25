@@ -1,8 +1,6 @@
 //! Port of `SW/tests/Oasis.Application.Tests/ArbiterHostTests.cs`, plus voice-host and
 //! pad-link checks.
 
-use std::time::Duration;
-
 use oasis_app::{ArbiterHost, CapabilityRegistry, PadLink, VoiceSessionHost};
 use oasis_core::capability::{Capability, CapabilityState};
 use oasis_core::input::{

@@ -9,6 +9,11 @@
 //! `btleplug` is async. A small tokio runtime lives inside the transport and every call blocks
 //! on it, so callers see the plain blocking `PadTransport` trait.
 
+// shortcut: the encrypted-link check is Windows only (btleplug exposes no pairing state on
+// macOS/Linux); port it if OASIS ships there.
+#[cfg_attr(not(windows), allow(dead_code))]
+mod pairing;
+
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -106,6 +111,26 @@ async fn pad_heard(adapter: &Adapter) -> bool {
     false
 }
 
+/// Address and name of each OASIS pad Windows reports as connected right now (to this PC, by
+/// Windows itself or another app). Reads Windows' device list, no radio traffic; errors mean none.
+#[cfg(windows)]
+async fn windows_connected_pads() -> Vec<(u64, String)> {
+    use windows::Devices::Bluetooth::{BluetoothConnectionStatus, BluetoothLEDevice};
+    use windows::Devices::Enumeration::DeviceInformation;
+    let lookup = async {
+        let selector = BluetoothLEDevice::GetDeviceSelectorFromConnectionStatus(BluetoothConnectionStatus::Connected)?;
+        let mut pads = Vec::new();
+        for info in DeviceInformation::FindAllAsyncAqsFilter(&selector)?.await? {
+            let name = info.Name()?.to_string();
+            if is_oasis_ble_name(Some(&name)) {
+                pads.push((BluetoothLEDevice::FromIdAsync(&info.Id()?)?.await?.BluetoothAddress()?, name));
+            }
+        }
+        Ok::<_, windows::core::Error>(pads)
+    };
+    lookup.await.unwrap_or_default()
+}
+
 impl PadTransport for BleTransport {
     fn scan(&mut self, timeout: Duration) -> PlatformResult<Vec<PadInfo>> {
         let adapter = &self.adapter;
@@ -115,6 +140,24 @@ impl PadTransport for BleTransport {
                 .start_scan(ScanFilter { services: vec![service_uuid()] })
                 .await
                 .map_err(map_error)?;
+
+            // A pad Windows already holds a link to does not advertise, so the scan would never
+            // hear it. Ask Windows (a local lookup, done while the radio listens) and use it directly.
+            #[cfg(windows)]
+            {
+                let mut held = Vec::new();
+                for (address, name) in windows_connected_pads().await {
+                    let Ok(address) = btleplug::api::BDAddr::try_from(address) else { continue };
+                    if let Ok(peripheral) = adapter.add_peripheral(&address.into()).await {
+                        held.push((peripheral, Some(name), None, address));
+                    }
+                }
+                if !held.is_empty() {
+                    let _ = adapter.stop_scan().await;
+                    return Ok(held);
+                }
+            }
+
             // Stop as soon as a pad is heard, not after the full time: connecting starts that much sooner.
             let deadline = tokio::time::Instant::now() + timeout;
             loop {
@@ -155,7 +198,7 @@ impl PadTransport for BleTransport {
             .cloned()
             .ok_or_else(|| PlatformError::Unavailable("That OASIS interface is no longer in range.".into()))?;
 
-        let (rx, tx, stream) = self.runtime.block_on(async {
+        self.runtime.block_on(async {
             tokio::time::timeout(DEVICE_OPEN_TIMEOUT, peripheral.connect())
                 .await
                 .map_err(|_| {
@@ -164,8 +207,20 @@ impl PadTransport for BleTransport {
                             .into(),
                     )
                 })?
-                .map_err(map_error)?;
+                .map_err(map_error)
+        })?;
 
+        // Nothing from the pad is trusted until the link is proven paired and encrypted; on
+        // failure the link is dropped and the connector retries on the next advertisement.
+        // Before btleplug touches the UART service: once btleplug has opened it, Windows refuses
+        // the proof's own handle to it (GattOpenStatus::SharingViolation), so the proof always failed.
+        #[cfg(windows)]
+        if let Err(e) = pairing::win::verify(u64::from(peripheral.address()), service_uuid(), uuid_of(TX_CHARACTERISTIC_UUID)) {
+            let _ = self.runtime.block_on(peripheral.disconnect());
+            return Err(e);
+        }
+
+        let (rx, tx, stream) = self.runtime.block_on(async {
             let (rx_uuid, tx_uuid) = (uuid_of(RX_CHARACTERISTIC_UUID), uuid_of(TX_CHARACTERISTIC_UUID));
             let mut last_error = PlatformError::Unavailable("The OASIS interface's UART service was not found.".into());
             for attempt in 1..=GATT_ATTEMPTS {
@@ -237,6 +292,15 @@ impl PadTransport for BleTransport {
 
     fn next_notification(&mut self, timeout: Duration) -> PlatformResult<Option<Vec<u8>>> {
         Ok(self.notifications.recv_timeout(timeout).ok())
+    }
+
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn forget(&mut self, id: &str) {
+        // Best effort: a bond left behind only means the next pairing reports "out of date" again.
+        #[cfg(windows)]
+        if let Ok(address) = id.parse::<u64>() {
+            let _ = pairing::win::unpair(address);
+        }
     }
 }
 

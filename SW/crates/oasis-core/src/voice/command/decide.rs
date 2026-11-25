@@ -9,7 +9,8 @@ use crate::actions::{ActionKind, ButtonAction};
 use crate::speech::GlossaryEntry;
 
 use super::gate;
-use super::intent;
+use super::intent::{self, Features};
+use super::learn::{self, Context, Label, Learned};
 use super::router::{find_running, RouteResult};
 use super::safety::{fast_path, steps_of, ApprovalMode, FastPath, SafetyTier};
 use super::text::is_usable_command;
@@ -20,6 +21,9 @@ pub struct Facts<'a> {
     pub transcript: &'a str,
     /// A text field had focus.
     pub in_text_field: bool,
+    /// The focus probe could not tell (`Focus::Unknown`): plain talk that matched no command is typed
+    /// whatever its length, since the caret may be in a box the probe cannot see.
+    pub focus_unknown: bool,
     /// The user's fragments ("my LinkedIn" → the link).
     pub fragments: &'a [(String, String)],
     /// The user's dictionary, applied to commands as to dictation.
@@ -34,6 +38,32 @@ pub struct Facts<'a> {
     pub live: bool,
     pub trusted: &'a HashSet<String>,
     pub approval: ApprovalMode,
+    /// What the user's answers taught (`docs/VOICE_INTENT.md` §5). `None`: the hand-set rules only.
+    pub learning: Option<Learning<'a>>,
+}
+
+/// The learner's state for one decision, read only.
+#[derive(Clone, Copy)]
+pub struct Learning<'a> {
+    pub learned: &'a Learned,
+    /// Where the words would land if typed (`learn::context_of`).
+    pub context: Context,
+    /// A steady clock in milliseconds, for the question rate limits.
+    pub now_ms: u64,
+}
+
+/// What the call was made on, kept for the answer to a "not sure" question (the learner's example).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Evidence {
+    /// `learn::pattern` of the command text; `None` for long or several-sentence phrases.
+    pub pattern: Option<String>,
+    pub context: Context,
+    pub features: Features,
+    pub p_command: f64,
+    /// The guess: a command (true) or text.
+    pub command: bool,
+    /// Asked only because the call was close (inside the ask zone); its answer moves the zone.
+    pub close_call: bool,
 }
 
 /// What to do with the phrase.
@@ -47,8 +77,9 @@ pub enum Decision {
     Report { outcome: &'static str, label: String, detail: String, log: Option<String> },
     /// Run it now.
     Run { action: ButtonAction, label: String },
-    /// Put it on the pad: button 1 runs it, button 2 cancels.
-    Ask { action: ButtonAction, label: String, summary: String },
+    /// Put it on the pad. `near_miss`: a "not sure" question (run / type / cancel) about a command
+    /// that came close or a close call; otherwise approval (button 1 runs it, button 2 cancels).
+    Ask { action: ButtonAction, label: String, summary: String, near_miss: bool },
     /// Nothing matched: report it, then either type it (it reads as dictation) or put it on the
     /// clipboard in case it was meant as text.
     NoMatch { detail: String, log: String, copy_to_clipboard: bool },
@@ -59,6 +90,8 @@ pub enum Decision {
 pub struct Decided {
     pub notes: Vec<String>,
     pub decision: Decision,
+    /// Set when `Facts::learning` was given and the phrase was routed.
+    pub evidence: Option<Evidence>,
 }
 
 /// Whether the program a `LaunchApp` names is really there: running now, installed, or a browser
@@ -80,7 +113,7 @@ pub fn decide(
     exists: &dyn Fn(&str) -> bool,
     starts_a_shell: &dyn Fn(&ButtonAction) -> bool,
 ) -> Decided {
-    let done = |decision| Decided { notes: Vec::new(), decision };
+    let done = |decision| Decided { notes: Vec::new(), decision, evidence: None };
     let (transcript, in_text_field) = (f.transcript, f.in_text_field);
     // A fragment said on its own ("insert my LinkedIn") types its text exactly (V5), in a text
     // field or not. Without one it is typing by voice, so it follows that setting.
@@ -126,14 +159,50 @@ pub fn decide(
     };
     // With a text field in front, the transcript and its target must make a clear command; an
     // unsure phrase is typed into the field (intent::judge). Without one, the flow below decides.
-    let evidence = intent::found(routed.success, routed.score, found.as_ref());
+    let kind = intent::found(routed.success, routed.score, found.as_ref());
     let tier = found.as_ref().map_or(SafetyTier::Safe, intent::tier);
-    let verdict = intent::judge(transcript, &phrase, evidence, tier, in_text_field, f.edit_commands);
-    let Some(action) = found.filter(|_| !in_text_field || verdict.command) else {
-        return done(no_command(f, &phrase, &routed, exists));
+    let weights = f.learning.map_or(intent::DEFAULT_WEIGHTS, |l| l.learned.weights_for(l.context));
+    let verdict = intent::judge_with(transcript, &phrase, kind, tier, in_text_field, f.edit_commands, &weights);
+    let is_site = |name: &str| crate::matching::web_catalog::try_resolve(name).is_some();
+    let mut evidence = f.learning.map(|l| Evidence {
+        pattern: learn::pattern(&text, exists, &is_site),
+        context: l.context,
+        features: intent::features(transcript, &phrase, kind, tier),
+        p_command: verdict.p_command,
+        command: verdict.command,
+        close_call: false,
+    });
+    // The phrase memory (§5.1): two answers the same way decide it. Only for a safe action; a
+    // risky one keeps its pad check (`Learned::remembered`).
+    let is_launch = |kind: &str| ActionKind::of_ignore_case(kind) == ActionKind::LaunchApp;
+    let near = routed.suggestion.clone().filter(|(a, _)| !is_launch(&a.kind) || exists(&a.value));
+    let pattern = evidence.as_ref().and_then(|e| e.pattern.clone());
+    let remembered = f.learning.zip(pattern.as_deref()).and_then(|(l, p)| {
+        let tier = found.as_ref().or(near.as_ref().map(|(a, _)| a)).map_or(SafetyTier::Safe, intent::tier);
+        l.learned.remembered(p, l.context, tier)
+    });
+    if remembered == Some(Label::Text) && (in_text_field || f.allow_type_text) {
+        return Decided { notes: Vec::new(), decision: Decision::Type, evidence };
+    }
+    let taught = remembered == Some(Label::Command);
+    let chosen = match found {
+        Some(action) if !in_text_field || verdict.command || taught => Some((action, routed.label.clone())),
+        Some(_) => None,
+        None => near.filter(|_| taught),
     };
+    let Some((action, label)) = chosen else {
+        return Decided { notes: Vec::new(), decision: no_command(f, &phrase, &routed, exists), evidence };
+    };
+    // A close call in a text field (§3.1): running it would act on the PC when text may have been
+    // meant, so ask, unless asked lately; then the best guess (run) stands. Not before the first
+    // answer: until then the hand-set rules decide exactly as before.
+    let close_call = f.live
+        && in_text_field
+        && !taught
+        && f.learning.is_some_and(|l| {
+            has_learned(l.learned) && l.learned.zone.contains(verdict.margin) && l.learned.may_ask(pattern.as_deref().unwrap_or(""), l.context, l.now_ms)
+        });
     let notes = missing.iter().map(|app| format!("There is no app called \"{app}\" on this PC; the rest still runs.")).collect();
-    let label = routed.label;
     let decision = if !f.verified {
         report("blocked", &label, "Voice actions are off: profiles.json did not match its signature.", None)
     } else if starts_a_shell(&action) {
@@ -145,24 +214,42 @@ pub fn decide(
                 let log = format!("Voice fast path refused: \"{text}\" → {} / {}", action.kind, action.value);
                 report("blocked", &label, "Blocked for safety.", Some(log))
             }
+            FastPath::Run if close_call => {
+                if let Some(e) = evidence.as_mut() {
+                    e.close_call = true;
+                }
+                let summary = format!("Not sure: run “{label}”?");
+                Decision::Ask { action, label, summary, near_miss: true }
+            }
             FastPath::Run => Decision::Run { action, label },
             FastPath::Ask if !f.live => report("preview", &label, "It would ask first. Actions are off, so nothing happened.", None),
             FastPath::Ask => {
                 let summary = format!("Run “{label}”?  Button 1: run · Button 2: cancel");
-                Decision::Ask { action, label, summary }
+                Decision::Ask { action, label, summary, near_miss: false }
             }
         }
     };
-    Decided { notes, decision }
+    Decided { notes, decision, evidence }
 }
 
-/// Nothing sure to run. In a text field it was meant to be typed. With no text field it is never
-/// typed (VOICE_INTENT I2: it would land in whatever window is in front); dictation said without a
-/// field ("I want to write an email…") is caught earlier by `is_prose_about_writing`. Otherwise: if
+/// Anything learned yet: an entry, or weights moved from the hand-set ones.
+fn has_learned(l: &Learned) -> bool {
+    const ALL: [Context; 6] = [Context::Desktop, Context::Chat, Context::Mail, Context::Editor, Context::Browser, Context::Other];
+    !l.entries().is_empty() || ALL.iter().any(|c| l.weights_for(*c) != intent::DEFAULT_WEIGHTS)
+}
+
+/// Nothing sure to run. In a text field it was meant to be typed. With no text field a command that
+/// missed is never typed (VOICE_INTENT I2: it would land in whatever window is in front), but plain
+/// talk is (`is_conversation`: the field check misses many chat boxes, so a dropped sentence was the
+/// bug); dictation said without a field ("I want to write an email…") is caught earlier by
+/// `is_prose_about_writing`. Otherwise: if
 /// one thing came close, it is safe and it exists, ask about it on the pad ("Did you mean …?");
 /// never run it unasked. Else say it was not understood.
 fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists: &dyn Fn(&str) -> bool) -> Decision {
     if f.in_text_field && !phrase.addressed {
+        return Decision::Type;
+    }
+    if !f.in_text_field && f.allow_type_text && is_conversation(phrase, routed, if f.focus_unknown { 1 } else { MIN_WORDS_CONVERSATION }) {
         return Decision::Type;
     }
     let is_launch = |kind: &str| ActionKind::of_ignore_case(kind) == ActionKind::LaunchApp;
@@ -176,7 +263,7 @@ fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists
             return report("preview", &label, "It would ask whether you meant this. Actions are off, so nothing happened.", None);
         }
         let summary = format!("Did you mean “{label}”?  Button 1: run · Button 2: cancel");
-        return Decision::Ask { action, label, summary };
+        return Decision::Ask { action, label, summary, near_miss: true };
     }
     // The app that is missing, also when it is one step of "open X on … and open Y on …".
     let missing = routed.action.as_ref().and_then(|a| steps_of(a).into_iter().find(|(kind, value)| is_launch(kind) && !exists(value)));
@@ -192,6 +279,21 @@ fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists
         detail,
         copy_to_clipboard: f.verified && f.live,
     }
+}
+
+/// Fewest words of plain talk typed when no text field was found (the field check misses many
+/// chat boxes and editors, and a dropped sentence is worse than one typed into the window in front).
+const MIN_WORDS_CONVERSATION: usize = 5;
+
+/// With no text field found: talk, not a command that missed. It is not addressed to OASIS, long
+/// enough, starts with no action word, and the router found nothing, not even a near miss.
+fn is_conversation(phrase: &gate::Phrase, routed: &RouteResult, min_words: usize) -> bool {
+    let first = phrase.command.split(' ').next().unwrap_or("");
+    !phrase.addressed
+        && phrase.words >= min_words
+        && routed.suggestion.is_none()
+        && !gate::reads_as_command(phrase)
+        && !intent::MORE_VERBS.contains(&first)
 }
 
 /// `text` with its number words as digits, for a command that did not match as said: the dictation
@@ -261,13 +363,16 @@ mod tests {
         fragments: Vec<(String, String)>,
         trusted: HashSet<String>,
         in_text_field: bool,
+        focus_unknown: bool,
         verified: bool,
         allow_type_text: bool,
         shell: bool,
+        /// What was learned, and the context it is used in.
+        learned: Option<(Learned, Context)>,
     }
 
     fn pc() -> Pc {
-        Pc { fragments: vec![], trusted: HashSet::new(), in_text_field: false, verified: true, allow_type_text: true, shell: false }
+        Pc { fragments: vec![], trusted: HashSet::new(), in_text_field: false, focus_unknown: false, verified: true, allow_type_text: true, shell: false, learned: None }
     }
 
     impl Pc {
@@ -275,6 +380,7 @@ mod tests {
             let facts = Facts {
                 transcript,
                 in_text_field: self.in_text_field,
+                focus_unknown: self.focus_unknown,
                 fragments: &self.fragments,
                 glossary: &[],
                 allow_type_text: self.allow_type_text,
@@ -283,6 +389,7 @@ mod tests {
                 live: true,
                 trusted: &self.trusted,
                 approval: ApprovalMode::FirstUse,
+                learning: self.learned.as_ref().map(|(learned, context)| Learning { learned, context: *context, now_ms: 1_000_000 }),
             };
             let mut routed = Some(routed);
             // Asked again only for the number retry; that one matches nothing.
@@ -312,6 +419,7 @@ mod tests {
         let facts = Facts {
             transcript: "write an email explaining the project to the team",
             in_text_field: false,
+            focus_unknown: false,
             fragments: &[],
             glossary: &[],
             allow_type_text: true,
@@ -320,6 +428,7 @@ mod tests {
             live: true,
             trusted: &p.trusted,
             approval: ApprovalMode::FirstUse,
+            learning: None,
         };
         assert_eq!(decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false).decision, Decision::Type);
     }
@@ -338,7 +447,7 @@ mod tests {
         let d = p.hear("open chrome", matched(act("LaunchApp", "chrome"), "Chrome"));
         assert_eq!(
             d.decision,
-            Decision::Ask { action: act("LaunchApp", "chrome"), label: "Chrome".into(), summary: "Run “Chrome”?  Button 1: run · Button 2: cancel".into() }
+            Decision::Ask { action: act("LaunchApp", "chrome"), label: "Chrome".into(), summary: "Run “Chrome”?  Button 1: run · Button 2: cancel".into(), near_miss: false }
         );
         p.trusted.insert("launchapp:chrome".into());
         let d = p.hear("open chrome", matched(act("LaunchApp", "chrome"), "Chrome"));
@@ -366,8 +475,44 @@ mod tests {
         let d = pc().hear("open chrom", routed);
         assert_eq!(
             d.decision,
-            Decision::Ask { action: act("LaunchApp", "chrome"), label: "Chrome".into(), summary: "Did you mean “Chrome”?  Button 1: run · Button 2: cancel".into() }
+            Decision::Ask { action: act("LaunchApp", "chrome"), label: "Chrome".into(), summary: "Did you mean “Chrome”?  Button 1: run · Button 2: cancel".into(), near_miss: true }
         );
+    }
+
+    #[test]
+    fn plain_talk_with_no_field_found_is_typed_but_a_command_that_missed_is_not() {
+        // The three sentences a tester lost on 2026-11-24 (no field was found for them).
+        for said in ["Is it working, have it tested?", "In Portugal, I So update time for the", "Okay, whatever the uh dashboard or the setup I can make in the app so that I can see it"] {
+            assert_eq!(pc().hear(said, missed()).decision, Decision::Type, "{said:?}");
+        }
+        // Short, addressed, off, or a near miss: as before.
+        assert!(matches!(pc().hear("is it working", missed()).decision, Decision::NoMatch { .. }));
+        assert!(matches!(pc().hear("Oasis, is it working or not today", missed()).decision, Decision::NoMatch { .. }));
+        let mut off = pc();
+        off.allow_type_text = false;
+        assert!(matches!(off.hear("is it working, have it tested?", missed()).decision, Decision::NoMatch { .. }));
+        let near = RouteResult { suggestion: Some((act("LaunchApp", "chrome"), "Chrome".into())), ..missed() };
+        assert!(matches!(pc().hear("is it working, have it tested?", near).decision, Decision::Ask { .. }));
+    }
+
+    #[test]
+    fn when_the_focus_is_unknown_short_plain_talk_is_typed_but_commands_are_not_weakened() {
+        let unknown = || Pc { focus_unknown: true, ..pc() };
+        // Short plain talk: typed when the probe could not tell, kept off the keyboard when it said "not a text box".
+        for said in ["is it working", "hello there"] {
+            assert_eq!(unknown().hear(said, missed()).decision, Decision::Type, "{said:?}");
+            assert!(matches!(pc().hear(said, missed()).decision, Decision::NoMatch { .. }), "{said:?}");
+        }
+        // Addressed to OASIS, or starting like a command: still reported, never typed.
+        assert!(matches!(unknown().hear("Oasis, is it working or not today", missed()).decision, Decision::NoMatch { .. }));
+        assert!(matches!(unknown().hear("open the big blue door right now", missed()).decision, Decision::NoMatch { .. }));
+        // A phrase that matches a command is decided exactly as with the focus known (a first launch asks).
+        let (a, b) = (unknown().hear("open chrome", matched(act("LaunchApp", "chrome"), "Chrome")), pc().hear("open chrome", matched(act("LaunchApp", "chrome"), "Chrome")));
+        assert_eq!(a.decision, b.decision);
+        assert!(matches!(a.decision, Decision::Ask { .. }), "{:?}", a.decision);
+        // Typing by voice off: nothing is typed either way.
+        let off = Pc { allow_type_text: false, ..unknown() };
+        assert!(matches!(off.hear("is it working", missed()).decision, Decision::NoMatch { .. }));
     }
 
     #[test]
@@ -393,8 +538,8 @@ mod tests {
         // The real router, as the engine calls it: the volume phrases from 2026-11-18 now run.
         for said in ["Set to volume seventy five.", "Set Volume Seventy five.", "volume five"] {
             let facts = Facts {
-                transcript: said, in_text_field: false, fragments: &[], glossary: &[], allow_type_text: true,
-                edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse,
+                transcript: said, in_text_field: false, focus_unknown: false, fragments: &[], glossary: &[], allow_type_text: true,
+                edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
             };
             let mut route = |t: &str| super::super::route(t, &[], &super::super::RouterSettings::default());
             let d = decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false);
@@ -403,8 +548,8 @@ mod tests {
         // A name that matched as said is never rewritten: only a miss is retried.
         let mut calls = Vec::new();
         let facts = Facts {
-            transcript: "open one note", in_text_field: false, fragments: &[], glossary: &[], allow_type_text: true,
-            edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse,
+            transcript: "open one note", in_text_field: false, focus_unknown: false, fragments: &[], glossary: &[], allow_type_text: true,
+            edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
         };
         let mut route = |t: &str| { calls.push(t.to_string()); matched(ButtonAction { kind: "LaunchApp".into(), value: "onenote".into(), steps: vec![] }, "ONENOTE") };
         let _ = decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false);
@@ -432,5 +577,94 @@ mod tests {
         assert!(matches!(p.hear("um", missed()).decision, Decision::Report { outcome: "ignored", .. }));
         p.in_text_field = true;
         assert_eq!(p.hear("um", missed()).decision, Decision::Type);
+    }
+
+    // ---- learning (VOICE_INTENT §5) ----
+
+    fn teach(p: &mut Pc, pattern: &str, label: Label, times: usize) {
+        let (l, ctx) = p.learned.as_mut().expect("a learner");
+        for _ in 0..times {
+            l.answer(Some(pattern), *ctx, &[1.0; intent::N_FEATURES], label, learn::Signal::Choice);
+        }
+    }
+
+    fn near_chrome() -> RouteResult {
+        RouteResult { suggestion: Some((act("LaunchApp", "chrome"), "Chrome".into())), ..missed() }
+    }
+
+    #[test]
+    fn an_empty_learner_decides_exactly_as_the_hand_set_rules() {
+        let chrome = || matched(act("LaunchApp", "chrome"), "Chrome");
+        let cases = [
+            ("open chrome", chrome()),
+            ("I think we should open chrome later because it was slow", chrome()),
+            ("open chrom", near_chrome()),
+            ("um", missed()),
+            ("open the dor", missed()),
+            ("close whatsapp", matched(act("CloseApp", "WhatsApp"), "Close")),
+        ];
+        for field in [false, true] {
+            for (said, routed) in cases.clone() {
+                let mut p = pc();
+                p.in_text_field = field;
+                let plain = p.hear(said, routed.clone()).decision;
+                p.learned = Some((Learned::default(), Context::Editor));
+                assert_eq!(p.hear(said, routed).decision, plain, "{said:?} field {field}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_same_answers_decide_a_near_miss_and_an_opposite_one_asks_again() {
+        let mut p = pc();
+        p.trusted.insert("launchapp:chrome".into());
+        p.learned = Some((Learned::default(), Context::Desktop));
+        let d = p.hear("open chrom", near_chrome());
+        assert!(matches!(d.decision, Decision::Ask { near_miss: true, .. }), "{:?}", d.decision);
+        let pattern = d.evidence.and_then(|e| e.pattern).expect("a pattern");
+        teach(&mut p, &pattern, Label::Command, 2);
+        assert_eq!(p.hear("open chrom", near_chrome()).decision, Decision::Run { action: act("LaunchApp", "chrome"), label: "Chrome".into() });
+        teach(&mut p, &pattern, Label::Text, 1);
+        assert!(matches!(p.hear("open chrom", near_chrome()).decision, Decision::Ask { near_miss: true, .. }));
+        teach(&mut p, &pattern, Label::Text, 1);
+        assert_eq!(p.hear("open chrom", near_chrome()).decision, Decision::Type);
+    }
+
+    #[test]
+    fn learning_never_runs_a_risky_or_blocked_action_unasked() {
+        let mut p = pc();
+        p.in_text_field = true;
+        p.learned = Some((Learned::default(), Context::Chat));
+        let close = || matched(act("CloseApp", "WhatsApp"), "Close");
+        let pattern = p.hear("close whatsapp", close()).evidence.and_then(|e| e.pattern).expect("a pattern");
+        teach(&mut p, &pattern, Label::Command, 50);
+        assert!(matches!(p.hear("close whatsapp", close()).decision, Decision::Ask { near_miss: false, .. }));
+        // A taught safe launch that really starts a shell is still blocked.
+        let mut p = pc();
+        p.shell = true;
+        p.trusted.insert("launchapp:chrome".into());
+        p.learned = Some((Learned::default(), Context::Desktop));
+        let pattern = p.hear("open chrom", near_chrome()).evidence.and_then(|e| e.pattern).expect("a pattern");
+        teach(&mut p, &pattern, Label::Command, 5);
+        assert!(matches!(p.hear("open chrom", near_chrome()).decision, Decision::Report { outcome: "blocked", .. }));
+    }
+
+    #[test]
+    fn a_close_call_in_a_text_field_asks_once_something_was_learned_and_not_again_soon() {
+        let chrome = || matched(act("LaunchApp", "chrome"), "Chrome");
+        let mut p = pc();
+        p.in_text_field = true;
+        p.trusted.insert("launchapp:chrome".into());
+        let mut l = Learned::default();
+        l.zone = learn::AskZone { low: -0.2, high: 0.2 };
+        p.learned = Some((l, Context::Editor));
+        assert!(matches!(p.hear("open chrome", chrome()).decision, Decision::Run { .. }), "nothing learned yet: as before");
+        teach(&mut p, "something else", Label::Text, 1);
+        let d = p.hear("open chrome", chrome());
+        assert!(matches!(d.decision, Decision::Ask { near_miss: true, .. }), "{:?}", d.decision);
+        assert!(d.evidence.is_some_and(|e| e.close_call));
+        let (l, ctx) = p.learned.as_mut().unwrap();
+        l.asked("anything", *ctx, 1_000_000);
+        assert!(matches!(p.hear("open chrome", chrome()).decision, Decision::Run { .. }), "one question a minute: the best guess runs");
     }
 }

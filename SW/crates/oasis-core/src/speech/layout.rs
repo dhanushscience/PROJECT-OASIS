@@ -166,7 +166,7 @@ fn is_fragment(sentence: &[String]) -> bool {
             && (PRONOUNS.contains(&token_key(&sentence[j + 1]).as_str())
                 || matches!(token_key(&sentence[j + 1]).as_str(), "the" | "there" | "this" | "that"))
     });
-    statement && n >= 2 && n <= CONDITIONAL_WORDS && !main_clause
+    statement && (2..=CONDITIONAL_WORDS).contains(&n) && !main_clause
 }
 
 /// "it is", "I am", "we'll": a subject and its verb, so a new clause starts here.

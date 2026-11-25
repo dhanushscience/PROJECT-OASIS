@@ -84,7 +84,7 @@ pub(super) fn dispatch(
     if runs {
         let what = format!("{} {}", press.kind, press.value);
         let allow_run_script = settings.allow_run_script_actions;
-        let _ = jobs.send(Job { action, button, what, allow_run_script, prepare: None });
+        let _ = jobs.send(Job { action, button, what, allow_run_script, prepare: None, outcome: Outcome::None });
     }
 }
 

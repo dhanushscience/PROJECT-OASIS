@@ -57,12 +57,22 @@ pub enum ConnectorEvent {
     Status(PadStatus),
     /// Why Bluetooth is unavailable, for the status panel.
     UnavailableReason(String),
+    /// The trusted (or approved) pad was found but the link was refused (not paired, not
+    /// encrypted, no UART service): why, for the status line. Scanning goes on.
+    ConnectRefused(String),
     Connected { name: String },
     Disconnected,
     /// Raw TX bytes from the pad.
     Notification(Vec<u8>),
     /// Signal strength heard while scanning.
     Rssi(i16),
+    /// No pad is trusted yet and this one was heard: ask the person whether to pair with it
+    /// (`pair` or `ignore`). Repeated at most every `DISCOVERY_OFFER_INTERVAL` while unanswered.
+    DiscoveredPad { id: String, name: String, rssi: Option<i16> },
+    /// Pairing did not work: the approved pad could not be paired (`trusted: false`, the approval
+    /// is dropped so it is only retried when the person asks), or the trusted pad's pairing is
+    /// missing or broken (`trusted: true`, it needs "Pair again"). Comes after `ConnectRefused`.
+    PairFailed { id: String, reason: String, trusted: bool },
 }
 
 pub struct PadConnector<T: PadTransport> {
@@ -73,7 +83,15 @@ pub struct PadConnector<T: PadTransport> {
     next_scan_at: Option<Instant>,
     next_ping_at: Option<Instant>,
     pings_enabled: bool,
+    /// The pad the person approved; it connects (and becomes trusted) the next time it is heard.
+    approved: Option<String>,
+    /// The picker was opened by hand: until then, pads are offered even with a trusted one, and the
+    /// trusted one is left alone. Runs out by itself so a forgotten picker cannot keep the pad away.
+    browse_until: Option<Instant>,
 }
+
+/// A hand-opened picker keeps the trusted pad away at most this long.
+const BROWSE_MAX: Duration = Duration::from_secs(120);
 
 impl<T: PadTransport> PadConnector<T> {
     pub fn new(transport: T, trust: TrustedDevice) -> PadConnector<T> {
@@ -85,6 +103,59 @@ impl<T: PadTransport> PadConnector<T> {
             next_scan_at: None,
             next_ping_at: None,
             pings_enabled: false,
+            approved: None,
+            browse_until: None,
+        }
+    }
+
+    fn browsing(&self, now: Instant) -> bool {
+        self.browse_until.is_some_and(|at| !now.is_at_or_after(at))
+    }
+
+    /// The picker was opened by hand (`on`) or closed. On: let go of the trusted pad for now and offer
+    /// the pads in range; nothing is trusted or replaced until `pair`. Off: the trusted pad connects again.
+    pub fn browse(&mut self, on: bool, now: Instant) -> Vec<ConnectorEvent> {
+        self.browse_until = on.then(|| now.plus(BROWSE_MAX));
+        self.approved = None;
+        if !on {
+            return Vec::new();
+        }
+        self.policy = ConnectPolicy::new();
+        let mut events = self.pause();
+        events.push(ConnectorEvent::Status(PadStatus::Scanning));
+        events
+    }
+
+    /// The person approved pairing with `id` (from a `DiscoveredPad`). A trusted pad is never replaced
+    /// from here, except while the picker was opened by hand: then it is replaced only once `id` connects.
+    pub fn pair(&mut self, id: &str) {
+        if !self.trust.has_trusted_device() || self.browse_until.is_some() {
+            self.approved = Some(id.to_string());
+        }
+    }
+
+    /// The person chose "Pair again": let go of the trusted pad, drop the OS's stale pairing with
+    /// it and trust nobody, so the pads in range are offered again. The only way to replace a
+    /// trusted pad, and only ever on the person's explicit choice.
+    pub fn forget(&mut self) -> Vec<ConnectorEvent> {
+        let mut events = self.pause();
+        if let Some(id) = self.trust.id().map(str::to_string) {
+            self.transport.forget(&id);
+        }
+        // Not saved is not fatal: the pad stays trusted on disk and the person can try again.
+        let _ = self.trust.forget();
+        self.approved = None;
+        self.browse_until = None;
+        self.policy = ConnectPolicy::new();
+        events.push(ConnectorEvent::Status(PadStatus::Scanning));
+        events
+    }
+
+    /// The person said no to `id`: it is not offered again this session.
+    pub fn ignore(&mut self, id: &str) {
+        self.policy.ignore(id);
+        if self.approved.as_deref() == Some(id) {
+            self.approved = None;
         }
     }
 
@@ -188,8 +259,18 @@ impl<T: PadTransport> PadConnector<T> {
             }
         };
 
+        let browsing = self.browsing(now);
         for pad in pads {
-            if !self.trust.is_trusted(&pad.id) {
+            // While the picker is open by hand the trusted pad waits (unless it is the one being approved).
+            if browsing && self.trust.is_trusted(&pad.id) && self.approved.as_deref() != Some(pad.id.as_str()) {
+                continue;
+            }
+            if !self.trust.is_trusted(&pad.id) && self.approved.as_deref() != Some(pad.id.as_str()) {
+                // Never connect to an unknown pad on our own: with none trusted yet (or the picker open
+                // by hand), ask the person.
+                if (!self.trust.has_trusted_device() || browsing) && self.policy.offer_due(&pad.id, now) {
+                    events.push(ConnectorEvent::DiscoveredPad { id: pad.id.clone(), name: pad.name.clone(), rssi: pad.rssi });
+                }
                 continue;
             }
             self.policy.note_advertisement(&pad.id, now);
@@ -213,9 +294,11 @@ impl<T: PadTransport> PadConnector<T> {
         events.push(ConnectorEvent::Status(PadStatus::Connecting));
         match self.transport.connect(pad) {
             Ok(()) => {
-                // The first pad that connects becomes the trusted one. Failing to save that is
-                // not fatal: the link works, it is just not remembered.
+                // An approved pad becomes the trusted one (a no-op for the trusted pad). Failing to
+                // save that is not fatal: the link works, it is just not remembered.
                 let _ = self.trust.trust(&pad.id, &pad.name, std::time::SystemTime::now());
+                self.approved = None;
+                self.browse_until = None;
                 self.policy.clear_cooldown();
                 self.policy.mark_link_active(now);
                 self.connected_name = Some(pad.name.clone());
@@ -223,11 +306,19 @@ impl<T: PadTransport> PadConnector<T> {
                 events.push(ConnectorEvent::Status(PadStatus::Connected));
                 events.push(ConnectorEvent::Connected { name: pad.name.clone() });
             }
-            Err(_) => {
+            Err(e) => {
                 // The pad was advertising a moment ago, so retry soon rather than backing off hard.
                 let fresh = self.policy.has_recent_advertisement(&pad.id, now);
                 self.policy.arm_cooldown(now, fresh);
                 self.next_scan_at = Some(now.plus(RESCAN_DELAY));
+                events.push(ConnectorEvent::ConnectRefused(e.to_string()));
+                let trusted = self.trust.is_trusted(&pad.id);
+                if !trusted {
+                    self.approved = None;
+                }
+                if !trusted || matches!(e, PlatformError::NotPaired(_)) {
+                    events.push(ConnectorEvent::PairFailed { id: pad.id.clone(), reason: e.to_string(), trusted });
+                }
                 events.push(ConnectorEvent::Status(PadStatus::Scanning));
             }
         }
@@ -250,6 +341,9 @@ mod tests {
         pads: Vec<PadInfo>,
         scan_error: Option<PlatformError>,
         connect_results: VecDeque<bool>,
+        /// What a refused connect fails with (default `Unavailable("refused")`).
+        refuse_with: Option<PlatformError>,
+        forgotten: Vec<String>,
         connected: bool,
         notifications: VecDeque<Vec<u8>>,
         written: Vec<String>,
@@ -283,9 +377,12 @@ mod tests {
                     s.connected = true;
                     Ok(())
                 } else {
-                    Err(PlatformError::Unavailable("refused".into()))
+                    Err(s.refuse_with.clone().unwrap_or_else(|| PlatformError::Unavailable("refused".into())))
                 }
             })
+        }
+        fn forget(&mut self, id: &str) {
+            self.with(|s| s.forgotten.push(id.to_string()));
         }
         fn disconnect(&mut self) {
             self.with(|s| s.connected = false);
@@ -331,16 +428,164 @@ mod tests {
         events.contains(&ConnectorEvent::Status(status))
     }
 
+    fn discovered(id: &str) -> ConnectorEvent {
+        ConnectorEvent::DiscoveredPad { id: id.into(), name: "OASIS_INTERFACE".into(), rssi: Some(-60) }
+    }
+
     #[test]
-    fn the_first_pad_found_connects_and_becomes_trusted() {
-        let (mut c, _) = connector("first", None);
-        let events = c.poll(t(0));
+    fn with_no_trusted_pad_nothing_connects_and_the_pad_is_offered_now_and_then() {
+        let (mut c, fake) = connector("fresh", None);
+        assert_eq!(c.poll(t(0)), [discovered("100")]);
+        assert!(c.poll(t(1000)).is_empty(), "not offered on every scan");
+        assert_eq!(c.poll(t(30_000)), [discovered("100")]);
+        assert!(!c.is_connected());
+        assert_eq!(fake.with(|s| s.connects), 0);
+        assert_eq!(c.trust.id(), None);
+    }
+
+    #[test]
+    fn an_approved_pad_connects_and_becomes_trusted() {
+        let (mut c, _) = connector("approve", None);
+        c.poll(t(0));
+        c.pair("100");
+        let events = c.poll(t(100));
         assert!(has_status(&events, PadStatus::Connecting));
         assert!(has_status(&events, PadStatus::Connected));
         assert!(events.contains(&ConnectorEvent::Connected { name: "OASIS_INTERFACE".into() }));
         assert!(events.contains(&ConnectorEvent::Rssi(-60)));
         assert!(c.is_connected());
         assert_eq!(c.trust.id(), Some("100"));
+        let saved = std::env::temp_dir().join(format!("oasis-conn-approve-{}", std::process::id())).join("trusted_device.json");
+        assert_eq!(TrustedDevice::load(saved).id(), Some("100"), "remembered on disk");
+    }
+
+    #[test]
+    fn an_ignored_pad_is_not_offered_again() {
+        let (mut c, fake) = connector("ignore", None);
+        c.poll(t(0));
+        c.ignore("100");
+        for at in [30_000, 60_000, 600_000] {
+            assert!(c.poll(t(at)).is_empty());
+        }
+        assert_eq!(fake.with(|s| s.connects), 0);
+    }
+
+    #[test]
+    fn a_trusted_pad_connects_on_the_first_scan_without_asking() {
+        let (mut c, _) = connector("trusted", Some("100"));
+        let events = c.poll(t(0));
+        assert!(c.is_connected());
+        assert!(!events.iter().any(|e| matches!(e, ConnectorEvent::DiscoveredPad { .. })));
+    }
+
+    #[test]
+    fn approving_cannot_replace_the_trusted_pad() {
+        let (mut c, fake) = connector("replace", Some("999"));
+        c.pair("100");
+        assert!(c.poll(t(0)).is_empty(), "other pads are neither offered nor connected");
+        assert_eq!(fake.with(|s| s.connects), 0);
+        assert_eq!(c.trust.id(), Some("999"));
+    }
+
+    fn pair_failed(events: &[ConnectorEvent]) -> Option<(String, bool)> {
+        events.iter().find_map(|e| match e {
+            ConnectorEvent::PairFailed { id, trusted, .. } => Some((id.clone(), *trusted)),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_failed_pairing_is_reported_and_only_retried_when_the_person_asks_again() {
+        let (mut c, fake) = connector("pairfail", None);
+        fake.with(|s| s.connect_results = VecDeque::from([false]));
+        c.poll(t(0));
+        c.pair("100");
+        let events = c.poll(t(100));
+        assert_eq!(pair_failed(&events), Some(("100".into(), false)));
+        assert_eq!(c.trust.id(), None, "a failed pairing trusts nothing");
+
+        // Not retried on its own: the approval was dropped.
+        c.poll(t(5000));
+        assert_eq!(fake.with(|s| s.connects), 1);
+
+        // "Pair" again: connects and is trusted.
+        c.pair("100");
+        c.poll(t(10_000));
+        assert!(c.is_connected());
+        assert_eq!(c.trust.id(), Some("100"));
+    }
+
+    #[test]
+    fn the_trusted_pad_asks_to_pair_again_only_when_its_pairing_is_broken() {
+        let (mut c, fake) = connector("broken", Some("100"));
+        fake.with(|s| s.connect_results = VecDeque::from([false]));
+        assert_eq!(pair_failed(&c.poll(t(0))), None, "a plain connect failure is retried quietly");
+
+        fake.with(|s| {
+            s.connect_results = VecDeque::from([false]);
+            s.refuse_with = Some(PlatformError::NotPaired("refused to pair".into()));
+        });
+        let events = c.poll(t(10_000));
+        assert_eq!(pair_failed(&events), Some(("100".into(), true)));
+        assert_eq!(c.trust.id(), Some("100"), "still trusted until the person chooses Pair again");
+    }
+
+    #[test]
+    fn pair_again_forgets_the_trusted_pad_and_offers_the_pads_in_range() {
+        let (mut c, fake) = connector("forget", Some("999"));
+        fake.with(|s| s.pads = vec![pad("999"), pad("100")]);
+        c.poll(t(0));
+        assert!(c.is_connected());
+
+        let events = c.forget();
+        assert!(events.contains(&ConnectorEvent::Disconnected));
+        assert!(!c.is_connected());
+        assert_eq!(fake.with(|s| s.forgotten.clone()), ["999"], "the stale OS pairing is dropped");
+        assert_eq!(c.trust.id(), None);
+
+        let events = c.poll(t(100));
+        assert!(events.contains(&discovered("999")) && events.contains(&discovered("100")));
+        c.pair("100");
+        c.poll(t(200));
+        assert_eq!(c.trust.id(), Some("100"));
+    }
+
+    #[test]
+    fn a_hand_opened_picker_offers_other_pads_and_replaces_the_trusted_one_only_on_pair() {
+        let (mut c, fake) = connector("browse", Some("999"));
+        fake.with(|s| s.pads = vec![pad("999"), pad("100")]);
+        c.poll(t(0));
+        assert!(c.is_connected());
+
+        let events = c.browse(true, t(1000));
+        assert!(events.contains(&ConnectorEvent::Disconnected), "the trusted link is let go for now");
+        let events = c.poll(t(1100));
+        assert_eq!(events, [discovered("100")], "only the other pad is offered; the trusted one waits");
+        assert!(!c.is_connected());
+        assert_eq!(c.trust.id(), Some("999"), "nothing is replaced by looking");
+
+        // Closed without choosing: the trusted pad comes back.
+        c.browse(false, t(2000));
+        c.poll(t(2100));
+        assert!(c.is_connected());
+        assert_eq!(c.trust.id(), Some("999"));
+
+        // Opened again and a pad chosen: it replaces the trusted one once it connects.
+        c.browse(true, t(10_000));
+        c.pair("100");
+        c.poll(t(10_100));
+        assert_eq!(c.trust.id(), Some("100"));
+    }
+
+    #[test]
+    fn a_hand_opened_picker_runs_out_and_the_trusted_pad_returns() {
+        let (mut c, fake) = connector("browse-expiry", Some("999"));
+        fake.with(|s| s.pads = vec![pad("999")]);
+        c.browse(true, t(0));
+        c.poll(t(0));
+        assert!(!c.is_connected());
+        c.poll(t(130_000));
+        assert!(c.is_connected());
     }
 
     #[test]
@@ -359,6 +604,8 @@ mod tests {
         let events = c.poll(t(0));
         assert!(!c.is_connected());
         assert!(has_status(&events, PadStatus::Scanning));
+        assert!(events.contains(&ConnectorEvent::ConnectRefused("refused".into())), "the reason is passed on");
+        assert!(!events.iter().any(|e| matches!(e, ConnectorEvent::UnavailableReason(_))), "not a Bluetooth-off state");
         assert_eq!(fake.with(|s| s.connects), 1);
 
         // Rescan delay (400 ms) has not passed.

@@ -55,6 +55,11 @@ const LABELS: &[&str] = &[
 /// Short durations read as measures: "after 10 seconds", "every 30 minutes" (but "two hours").
 const SHORT_DURATIONS: &[&str] = &["second", "seconds", "sec", "secs", "minute", "minutes", "min", "mins", "millisecond", "milliseconds", "ms"];
 
+/// Spans of days or more read as settings: "after 3 days", "make it 1 week" (but "one day I will").
+const CALENDAR_SPANS: &[&str] = &["day", "days", "week", "weeks", "month", "months", "year", "years"];
+/// Before a lone "one" these make "one week" a span, not prose.
+const SPAN_LEADS: &[&str] = &["it", "make", "set", "to", "for", "every", "after", "within", "is", "be", "than"];
+
 /// How many words away a figure still pulls a lone "one" into digits.
 const FIGURE_REACH: usize = 3;
 
@@ -190,8 +195,8 @@ fn decide(toks: &[String], pieces: &mut [Piece]) {
             && (piece.value > 10
                 || in_set(&MERIDIEMS, &next)
                 || prev == "at" && piece.value >= 1
-                || (piece.value >= 2 && in_set(SHORT_DURATIONS, &next))
-                || in_set(&SOFT_SCALES, &next)
+                || (piece.value >= 2 && (in_set(SHORT_DURATIONS, &next) || in_set(CALENDAR_SPANS, &next)))
+                || (piece.value == 1 && in_set(CALENDAR_SPANS, &next) && in_set(SPAN_LEADS, &prev))                || in_set(&SOFT_SCALES, &next)
                 || in_set(MEASURE_UNITS, &next)
                 || in_set(LABELS, &prev));
     }
@@ -694,6 +699,10 @@ mod tests {
             ("One, two, three, four.", "One, two, three, four."),
             ("oh five of them left", "oh five of them left"),
             ("a thirty-second dictation", "a 30-second dictation"),
+            ("After three days it will delete old data", "After 3 days it will delete old data"),
+            ("make it one week by default", "make it 1 week by default"),
+            ("set it to one week", "set it to 1 week"),
+            ("one day I will go", "one day I will go"),
         ]);
     }
 

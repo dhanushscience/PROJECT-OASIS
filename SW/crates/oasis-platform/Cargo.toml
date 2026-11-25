@@ -7,7 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-oasis-core = { path = "../oasis-core" }
+oasis-core = { path = "../oasis-core", features = ["serde"] }
 oasis-protocol = { path = "../oasis-protocol" }
 oasis-settings = { path = "../oasis-settings" }
 hmac = "0.12"

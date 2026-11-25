@@ -6,6 +6,7 @@
 //!   cache ([`prewarm`]), so after release only the last sentence waits;
 //! - after release, [`apply`] reads the cache, asks for what is missing, and gives up at
 //!   the wait limit (600 ms or more, `Voice.PolishWaitMs`): whatever was not polished stays as the rules wrote it.
+//!
 //! The whole result still goes through `meaning::accepts` (in `maybe_polish`), and a sentence that
 //! loses a Dictionary term is thrown away. On any failure the rule-cleaned text is typed.
 
@@ -394,7 +395,7 @@ fn sentences<'a>(line: &'a str, keep: &[String]) -> Vec<&'a str> {
             start = i + 1;
         }
     }
-    if line[start..].trim().len() > 0 {
+    if !line[start..].trim().is_empty() {
         split_run_on(line[start..].trim(), keep, &mut out);
     }
     out

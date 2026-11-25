@@ -163,6 +163,16 @@ pub fn default_browser() -> Option<String> {
     (!path.trim().is_empty()).then_some(path)
 }
 
+/// A Yes/No box in front of every window; `true` when Yes is pressed. Blocks until answered.
+#[allow(unsafe_code)]
+pub fn ask_yes_no(title: &str, text: &str) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
+    let (title, text) = (wide(title), wide(text));
+    // SAFETY: both are NUL-terminated UTF-16 buffers that outlive the call; a null owner is allowed.
+    let answer = unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) };
+    answer == IDYES
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -206,14 +216,4 @@ mod tests {
             assert!(path.to_lowercase().ends_with(".exe"), "{path}");
         }
     }
-}
-
-/// A Yes/No box in front of every window; `true` when Yes is pressed. Blocks until answered.
-#[allow(unsafe_code)]
-pub fn ask_yes_no(title: &str, text: &str) -> bool {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MessageBoxW, IDYES, MB_ICONQUESTION, MB_SETFOREGROUND, MB_TOPMOST, MB_YESNO};
-    let (title, text) = (wide(title), wide(text));
-    // SAFETY: both are NUL-terminated UTF-16 buffers that outlive the call; a null owner is allowed.
-    let answer = unsafe { MessageBoxW(ptr::null_mut(), text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONQUESTION | MB_TOPMOST | MB_SETFOREGROUND) };
-    answer == IDYES
 }

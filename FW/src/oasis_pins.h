@@ -78,6 +78,9 @@
 #define ADV_SLOW_MAX_MS          800
 #define ADV_FAST_DURATION_MS     120000
 #define ADV_OFF_AFTER_MS         900000
+// Hold Button 1 + Button 3 this long to open pairing mode for PAIRING_WINDOW_MS.
+#define PAIRING_HOLD_MS          4000
+#define PAIRING_WINDOW_MS        60000
 
 #define CONN_ACTIVE_ITVL_MIN     8
 #define CONN_ACTIVE_ITVL_MAX     12

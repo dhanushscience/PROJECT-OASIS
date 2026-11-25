@@ -10,11 +10,12 @@ use std::time::{Duration, Instant as StdInstant};
 
 use oasis_app::{ArbiterHost, PadLink};
 use oasis_core::bridge::{ConfigWhen, YouTubeWatchState};
-use oasis_core::voice::command::decide::{decide, launch_target_exists, Decision, Facts};
+use oasis_core::voice::command::decide::{decide, launch_target_exists, Decision, Evidence, Facts, Learning};
+use oasis_core::voice::command::learn;
 use oasis_core::voice::command::RouterSettings;
 use oasis_core::voice::command::safety::steps_of;
 use oasis_core::voice::command::{route, RunningApp};
-use oasis_core::voice::VoiceEvent;
+use oasis_core::voice::{Focus, VoiceEvent};
 use oasis_core::speech::pipeline as cleanup_pipeline;
 use oasis_core::speech::style::Style;
 use oasis_core::speech::{CleanupContext, CleanupRequest, GlossaryEntry};
@@ -50,6 +51,7 @@ use crate::inbox::{FrontAsk, FrontSnapshot, Input};
 use crate::voice::{Heard, Voice, VoiceContext, VoiceParts};
 
 // The engine's features, one file each in `engine/`. They share this module's names (`use super::*`).
+mod answer;
 mod bridge;
 mod dictation;
 mod dispatch;
@@ -59,12 +61,12 @@ mod parts;
 mod spoken;
 mod worker;
 
-pub use handle::{start, EngineHandle};
+pub use handle::{start, EngineHandle, LearnedEntry};
 pub use parts::{
     BackendContext, BackendFactory, BridgeConfig, ChangeError, EngineConfig, EngineError, EngineParts, ForegroundProbe,
 };
 pub(crate) use dictation::dictation_style;
-use self::{bridge::*, dictation::*, dispatch::*, handle::*, layouts::*, spoken::*, worker::*};
+use self::{answer::*, bridge::*, dictation::*, dispatch::*, handle::*, layouts::*, spoken::*, worker::*};
 
 /// How often the loop looks at the voice session while it records or transcribes: the loudness
 /// for the pill (every 50 ms), pieces of the recording (every 250 ms) and finished text.
@@ -124,14 +126,14 @@ fn run_loop<T: PadTransport + 'static>(
     let start = StdInstant::now();
 
     // Looking for the pad holds a thread for up to 1.5 s, so the pad has a thread of its own.
-    let (power, power_rx) = mpsc::channel::<bool>();
+    let (power, power_rx) = mpsc::channel::<crate::inbox::PadAsk>();
     let pad_thread = crate::inbox::spawn_pad(connector, start, power_rx, shared.inbox.clone());
     // Reading what is in front goes through UI Automation and can take a second: only the front
     // thread does it. The loop asks it and handles the answer (presses, peeks, spoken phrases).
     let focus_probe = voice_parts
         .as_mut()
-        .map(|p| std::mem::replace(&mut p.editable_focus, Box::new(|| false)))
-        .unwrap_or_else(|| Box::new(|| false));
+        .map(|p| std::mem::replace(&mut p.editable_focus, Box::new(|| Focus::NotEditable)))
+        .unwrap_or_else(|| Box::new(|| Focus::NotEditable));
     let (front, front_rx) = mpsc::channel::<FrontAsk>();
     let front_thread = crate::inbox::spawn_front(foreground, focus_probe, front_rx, shared.inbox.clone());
 
@@ -145,6 +147,8 @@ fn run_loop<T: PadTransport + 'static>(
     }
     let mut input = InputSettings::from(&settings);
     let mut hardware_was_on = true;
+    // The trusted pad's pairing problem last shown in the pop-up (`PadPairFailed`); cleared on connect.
+    let mut pair_asked: Option<String> = None;
     let mut held = shared.keys_held.load(Ordering::SeqCst);
     apply_input(&mut buttons, &input, shared);
 
@@ -225,6 +229,7 @@ fn run_loop<T: PadTransport + 'static>(
     let mut next_meeting_check = StdInstant::now();
     let mut next_meeting_refresh = StdInstant::now();
     // The first memory line a minute after start, when the models have loaded.
+    let mut next_history_sweep = StdInstant::now() + Duration::from_secs(30);
     let mut next_memory_log = StdInstant::now() + Duration::from_secs(60);
 
     // A deadline as a clock time, rounded up to the whole millisecond `now` is counted in, so the
@@ -238,6 +243,7 @@ fn run_loop<T: PadTransport + 'static>(
             Some(next_meeting_check),
             Some(next_reminder_check),
             Some(next_disk_check),
+            Some(next_history_sweep),
             Some(next_memory_log),
             startup_setup_at,
             arbiter.timers().next_deadline().map(at),
@@ -265,7 +271,7 @@ fn run_loop<T: PadTransport + 'static>(
             if verified && shared.live.load(Ordering::SeqCst) {
                 if let Some(setup) = oasis_settings::quick_launch::startup_setup(&settings) {
                     let action = ButtonAction { kind: ActionKind::QuickLaunch.as_str().into(), value: setup.id, steps: vec![] };
-                    let _ = jobs.send(Job { action, button: -1, what: "start-up setup".into(), allow_run_script: false, prepare: None });
+                    let _ = jobs.send(Job { action, button: -1, what: "start-up setup".into(), allow_run_script: false, prepare: None, outcome: Outcome::None });
                 }
             }
         }
@@ -294,6 +300,11 @@ fn run_loop<T: PadTransport + 'static>(
         if StdInstant::now() >= next_reminder_check {
             next_reminder_check = StdInstant::now() + Duration::from_secs(1);
             fire_due_reminders(shared, jobs);
+        }
+        if StdInstant::now() >= next_history_sweep {
+            next_history_sweep = StdInstant::now() + Duration::from_secs(3600);
+            let now = local_now();
+            crate::history::sweep(&shared.paths.dictation_history_folder(), now.unix, now.offset_secs, oasis_settings::voice::VoiceSettings::from(&settings).keep_recordings_days);
         }
         if StdInstant::now() >= next_disk_check {
             next_disk_check = StdInstant::now() + disk_every;
@@ -345,9 +356,12 @@ fn run_loop<T: PadTransport + 'static>(
         // With the pad off the pad thread lets go of it and stops looking.
         if input.hardware != hardware_was_on {
             hardware_was_on = input.hardware;
-            let _ = power.send(input.hardware);
+            let _ = power.send(crate::inbox::PadAsk::Power(input.hardware));
             let status = if input.hardware { "Scanning" } else { "Off" };
-            shared.update(|s| s.pad = status.into());
+            shared.update(|s| {
+                s.pad = status.into();
+                s.pad_refused = None;
+            });
             shared.emit(EngineEvent::PadStatus { status: status.into() });
         }
 
@@ -369,8 +383,8 @@ fn run_loop<T: PadTransport + 'static>(
                     }
                     front_now = info;
                 }
-                Input::ForPress(info) => answers.push(info),
-                Input::Capture { dictate, focus_ms } => captured = Some((dictate, focus_ms)),
+                Input::ForPress(info, focus) => answers.push((info, focus)),
+                Input::Capture { focus, focus_ms } => captured = Some((focus, focus_ms)),
                 // Not while another question is up or a recording is going: the offer is simply dropped.
                 Input::MicOffer(name) if pending.is_none() && !voice_busy => {
                     context.confirmation_pending = true;
@@ -384,9 +398,20 @@ fn run_loop<T: PadTransport + 'static>(
                         label: String::new(),
                         until: now.plus(MIC_OFFER_TIMEOUT),
                         mic: Some(name),
+                        unsure: None,
                     });
                 }
                 Input::MicOffer(_) => {}
+                Input::PadChoice(ask) => {
+                    if matches!(ask, crate::inbox::PadAsk::Forget) {
+                        shared.update(|s| {
+                            s.pad_refused = None;
+                            s.pad_trusted = false;
+                        });
+                        pair_asked = None;
+                    }
+                    let _ = power.send(ask);
+                }
                 Input::YouTube(event) => {
                     if oasis_core::bridge::youtube_watch::near_end_peek(&event, &mut last_near_end) && peek_until.is_none() && verified {
                         let _ = front.send(FrontAsk::Press { read: labels_possible(&settings) });
@@ -423,7 +448,8 @@ fn run_loop<T: PadTransport + 'static>(
         for event in connector_events {
             match event {
                 // A look that was under way when the pad was switched off must not say "Connected".
-                ConnectorEvent::Status(_) | ConnectorEvent::UnavailableReason(_) if !input.hardware => {}
+                ConnectorEvent::Status(_) | ConnectorEvent::UnavailableReason(_) | ConnectorEvent::ConnectRefused(_)
+                    if !input.hardware => {}
                 ConnectorEvent::Status(status) => {
                     shared.update(|s| s.pad = status.as_str().to_string());
                     shared.emit(EngineEvent::PadStatus { status: status.as_str().to_string() });
@@ -432,11 +458,30 @@ fn run_loop<T: PadTransport + 'static>(
                     shared.update(|s| s.last_error = Some(reason.clone()));
                     shared.emit(EngineEvent::PadUnavailable { reason });
                 }
+                // Only the status line: it repeats on every retry, so no event or log line.
+                ConnectorEvent::ConnectRefused(reason) => shared.update(|s| s.pad_refused = Some(reason)),
+                ConnectorEvent::PairFailed { .. } if !input.hardware => {}
+                // The trusted pad's refusal repeats on every retry: the pop-up hears each new reason once.
+                ConnectorEvent::PairFailed { id, reason, trusted } => {
+                    if !trusted || pair_asked.as_ref() != Some(&reason) {
+                        if trusted {
+                            pair_asked = Some(reason.clone());
+                        }
+                        shared.emit(EngineEvent::PadPairFailed { id, reason, trusted });
+                    }
+                }
                 ConnectorEvent::Connected { name } => {
-                    shared.update(|s| s.pad_name = Some(name.clone()));
+                    pair_asked = None;
+                    shared.update(|s| {
+                        s.pad_name = Some(name.clone());
+                        s.pad_refused = None;
+                        s.pad_trusted = true;
+                    });
                     shared.emit(EngineEvent::PadConnected { name });
                 }
                 ConnectorEvent::Rssi(_) => {}
+                ConnectorEvent::DiscoveredPad { .. } if !input.hardware => {}
+                ConnectorEvent::DiscoveredPad { id, name, rssi } => shared.emit(EngineEvent::PadFound { id, name, rssi }),
                 ConnectorEvent::Disconnected => {
                     shared.update(|s| {
                         s.pad_name = None;
@@ -582,16 +627,17 @@ fn run_loop<T: PadTransport + 'static>(
             }
             let timed_out = capture.as_ref().is_some_and(|c| c.since.elapsed() >= CAPTURE_WAIT);
             if captured.is_none() && timed_out {
-                captured = Some((true, CAPTURE_WAIT.as_millis()));
+                captured = Some((Focus::Editable, CAPTURE_WAIT.as_millis()));
             }
-            if let Some((dictate, focus_ms, waiting)) = captured.and_then(|(d, f)| Some((d, f, capture.take()?))) {
+            if let Some((focus, focus_ms, waiting)) = captured.and_then(|(d, f)| Some((d, f, capture.take()?))) {
                 // One line per capture start: where the time between the press and the feedback went.
                 if let Some(line) = waiting.press_line {
-                    SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("{line} focus_ms={focus_ms}"));
+                    SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("{line} focus_ms={focus_ms} focus={focus:?}"));
                 }
+                voice.set_focus(focus);
                 for mut request in waiting.requests {
                     if let VoiceEvent::BeginRequested { dictate: typed, .. } = &mut request {
-                        *typed = dictate;
+                        *typed = focus == Focus::Editable;
                     }
                     voice.request(request, now, &ctx);
                 }
@@ -614,7 +660,7 @@ fn run_loop<T: PadTransport + 'static>(
                 // The phrase is matched against what is in front, read fresh (a spoken command uses
                 // the active profile's labels). That read can take a second, so the front thread does
                 // it; the phrase waits in line with the presses, so their order is kept.
-                let _ = front.send(FrontAsk::Press { read: true });
+                let _ = front.send(FrontAsk::Heard { again: heard.focus == Focus::Unknown });
                 asked.push_back(Need::Heard(heard));
             }
         }
@@ -634,18 +680,34 @@ fn run_loop<T: PadTransport + 'static>(
             let timed_out = pending.take();
             context.confirmation_pending = false;
             arbiter.set_context(context);
-            shared.emit(EngineEvent::ConfirmEnd { approved: false });
-            if timed_out.is_some_and(|ask| ask.mic.is_none()) {
-                shared.emit(EngineEvent::Note { text: "The voice command was not confirmed in time, so it was cancelled.".into() });
+            match timed_out {
+                Some(ask) if ask.unsure.is_some() => {
+                    let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
+                    answer_unsure(&spoken, ask, Choice::Timeout, &front_now);
+                }
+                timed_out => {
+                    shared.emit(EngineEvent::ConfirmEnd { approved: false });
+                    if timed_out.is_some_and(|ask| ask.mic.is_none()) {
+                        shared.emit(EngineEvent::Note { text: "The voice command was not confirmed in time, so it was cancelled.".into() });
+                    }
+                }
             }
         }
 
         for effect in effects {
             match effect {
                 ArbiterEffect::DispatchCommand { button, claim: GestureClaimId::Confirmation } => {
-                    // The pad answers a spoken command's question: button 1 runs it, button 2
-                    // cancels, anything else is ignored.
-                    if let Some(ask) = pending.take_if(|_| matches!(button.0, 0 | 1)) {
+                    // A "not sure" question: buttons 1 to 3 (run or type it, type or copy it, cancel).
+                    let choice = pending.as_ref().and_then(Pending::choices).and_then(|c| usize::try_from(button.0).ok().and_then(|i| c.get(i).copied()));
+                    if let (Some(choice), Some(ask)) = (choice, pending.take_if(|ask| ask.unsure.is_some())) {
+                        context.confirmation_pending = false;
+                        arbiter.set_context(context);
+                        let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
+                        answer_unsure(&spoken, ask, choice, &front_now);
+                        continue;
+                    }
+                    // Any other question: button 1 runs it, button 2 cancels, anything else is ignored.
+                    if let Some(ask) = pending.take_if(|ask| ask.unsure.is_none() && matches!(button.0, 0 | 1)) {
                         let approved = button.0 == 0;
                         context.confirmation_pending = false;
                         arbiter.set_context(context);
@@ -691,7 +753,7 @@ fn run_loop<T: PadTransport + 'static>(
         }
 
         // The front thread's reads, in the order the presses and peeks asked for them.
-        for info in answers {
+        for (info, focus) in answers {
             let Some(need) = asked.pop_front() else { continue };
             match need {
                 Need::Tap(gesture) => {
@@ -730,8 +792,15 @@ fn run_loop<T: PadTransport + 'static>(
                         shared.emit(EngineEvent::ShowLabels { profile, labels, millis: duration.as_millis() as u64 });
                     }
                 }
-                Need::Heard(heard) => {
+                Need::Heard(mut heard) => {
                     let Some(voice) = voice.as_ref() else { continue };
+                    // The second look at the focus (only asked when the first could not tell).
+                    if let Some(again) = focus {
+                        SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("focus again={again:?}"));
+                        if again == Focus::Editable {
+                            heard.focus = again;
+                        }
+                    }
                     let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
                     let installed = |name: &str| voice.app_installed(name);
                     let front = info.as_ref().map(|i| ForegroundContext::from(i).app_name).unwrap_or_default();
@@ -739,7 +808,12 @@ fn run_loop<T: PadTransport + 'static>(
                     if let Some(ask) = handle_heard(&spoken, &mut snapshot, voice.running_apps(), &installed, &|| voice.on_screen(), &|| voice.app_names(), heard, now) {
                         context.confirmation_pending = true;
                         arbiter.set_context(context);
-                        shared.emit(EngineEvent::Confirm { summary: ask.summary.clone(), close: close_target(&ask.action, &front) });
+                        let choices = ask.choice_labels();
+                        if !choices.is_empty() {
+                            shared.emit(EngineEvent::VoiceOutcome { state: "not_sure".into(), label: String::new() });
+                        }
+                        let close = if choices.is_empty() { close_target(&ask.action, &front) } else { None };
+                        shared.emit(EngineEvent::Confirm { summary: ask.summary.clone(), close, choices });
                         pending = Some(ask);
                     }
                 }

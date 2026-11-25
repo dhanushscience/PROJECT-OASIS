@@ -12,6 +12,17 @@ pub mod placement;
 pub mod reducer;
 pub mod self_check;
 
+/// Where keyboard focus was when a recording started. `Unknown`: the probe timed out, failed, or
+/// saw only a window or page container (a browser or Electron page before its accessibility tree
+/// is up), so the caret may well be in a text box. `NotEditable`: plainly something else (a button, a menu).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Focus {
+    #[default]
+    Editable,
+    NotEditable,
+    Unknown,
+}
+
 pub use action_policy::VoiceActionPolicy;
 pub use media_duck::{MediaDuckPolicy, MediaPlayback};
 pub use reducer::{

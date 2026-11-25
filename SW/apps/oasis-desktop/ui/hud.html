@@ -30,7 +30,7 @@
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
     font-family: "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
   /* Everything sits at the bottom middle of the window, where Rust puts the window: above the taskbar. */
-  body { display: flex; align-items: flex-end; justify-content: center; box-sizing: border-box; padding-bottom: 18px; }
+  body { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 6px; box-sizing: border-box; padding-bottom: 18px; }
   [hidden] { display: none !important; }
 
   /* ---- the listening pill: small, white, the bars follow the voice. */
@@ -139,6 +139,60 @@
   body[data-side='left'] #pill.thinking .wave i, body[data-side='right'] #pill.thinking .wave i { animation-name: swellx; }
   @keyframes swellx { 0%, 100% { transform: scaleX(.25); } 50% { transform: scaleX(.5); } }
 
+  /* ---- what became of a spoken phrase: a small orange glyph on a pill that follows the app theme (the
+     same face, edge, shadow and ink as the other HUD pieces), with a caption. Brightness
+     is the only thing that moves (opacity keyframes), apart from a 2 px nudge of the command's `>`. */
+  #out { box-sizing: border-box; height: 34px; padding: 0 14px; border-radius: 999px; display: flex; align-items: center; gap: 10px;
+    background: var(--face); border: var(--edge); color: var(--ink); white-space: nowrap;
+    box-shadow: var(--lift); animation: rise .2s var(--ease); --o: var(--accent); }
+  #out .cap { font-size: 12px; font-weight: 600; max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
+  #out .g { display: none; align-items: center; color: var(--o); font: 700 14px/1 ui-monospace, Consolas, monospace; }
+  #out[data-s='typing'] .g-typing, #out[data-s='command'] .g-cmd, #out[data-s='not_sure'] .g-q,
+  #out[data-s='typed'] .g-ok, #out[data-s='done'] .g-ok { display: flex; }
+  /* Finished (typed, or a command done): a green disc pops in, the tick draws itself, one ring spreads out. */
+  .g-ok svg { width: 20px; height: 20px; overflow: visible; }
+  .g-ok .disc { fill: var(--ok); transform-origin: 10px 10px; animation: okpop .3s cubic-bezier(.2, 1.4, .4, 1) 1 both; }
+  .g-ok .tick { fill: none; stroke: #fff; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 14; stroke-dashoffset: 14; animation: okdraw .26s .14s ease-out 1 forwards; }
+  .g-ok .pulse { fill: none; stroke: var(--ok); stroke-width: 1.5; transform-origin: 10px 10px; animation: okring .7s .1s ease-out 1 both; }
+  @keyframes okpop { from { transform: scale(.4); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  @keyframes okdraw { to { stroke-dashoffset: 0; } }
+  @keyframes okring { from { transform: scale(1); opacity: .7; } to { transform: scale(1.9); opacity: 0; } }
+  .g-typing { gap: 4px; }
+  .g-typing i { width: 5px; height: 5px; border-radius: 50%; background: var(--o); opacity: .25; animation: dotwave 1.2s ease-in-out infinite; }
+  .g-typing i:nth-child(2) { animation-delay: .2s; }
+  .g-typing i:nth-child(3) { animation-delay: .4s; }
+  .g-typing b { width: 2px; height: 14px; margin-left: 2px; background: var(--o); animation: caret 1s steps(1) infinite; }
+  @keyframes dotwave { 0%, 100% { opacity: .25; } 35% { opacity: 1; } 70% { opacity: .25; } }
+  @keyframes caret { 50% { opacity: 0; } }
+  .g-cmd { gap: 6px; }
+  .g-cmd .prompt { display: inline-flex; }
+  #out[data-s='command'] .g-cmd .gt { animation: nudge .3s ease-out 1; }
+  #out[data-s='command'] .g-cmd .us { animation: blink1 .3s linear 1; }
+  #out[data-s='command'] .g-cmd svg { animation: flash .3s ease-out 1; }
+  .g-cmd svg { width: 12px; height: 14px; fill: var(--o); }
+  @keyframes nudge { 50% { transform: translateX(2px); } }
+  @keyframes blink1 { 50% { opacity: 0; } }
+  @keyframes flash { 40% { opacity: .2; } }
+  .g-q { position: relative; gap: 0; }
+  .g-q .qm { position: relative; z-index: 1; font-size: 16px; padding: 0 4px; }
+  .g-q .dots { display: grid; grid-template-columns: repeat(13, 3px); gap: 2px 2px; align-items: center; position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+  .g-q .dots i { width: 3px; height: 3px; border-radius: 50%; background: var(--o); opacity: .2; animation: dotwave 2s ease-in-out infinite; animation-delay: var(--d); }
+  .g-q .dots i.gap { visibility: hidden; animation: none; }
+  .g-q { width: 76px; justify-content: center; }
+  /* "Not sure": the pill is only the animation around the `?`, with room either side of it; the words sit in the pill below. */
+  #out[data-s='not_sure'] .cap { display: none; }
+  #out[data-s='not_sure'] { padding: 0 20px; }
+  #choices { display: none; box-sizing: border-box; height: 34px; padding: 0 16px; border-radius: 999px; align-items: center;
+    background: var(--face); border: var(--edge); color: var(--ink); box-shadow: var(--lift); white-space: nowrap;
+    font-size: 12px; font-weight: 600; animation: rise .2s var(--ease); }
+  #out[data-s='not_sure']:not([hidden]) + #choices { display: flex; }
+  @media (prefers-reduced-motion: reduce) {
+    #out, #out * { animation: none !important; }
+    .g-ok .tick { stroke-dashoffset: 0; } .g-ok .pulse { opacity: 0; }
+    .g-typing i { opacity: 1; }
+    .g-typing i:nth-child(1) { opacity: .4; } .g-typing i:nth-child(2) { opacity: .7; }
+    .g-q .dots i { opacity: .35; }
+  }
   @media (prefers-reduced-motion: reduce) {
     #pill, #close, #learn, #mic, #note { animation: none; }
     .wave i { transition: none; animation: none !important; }
@@ -152,6 +206,14 @@
   <span id="ready" hidden></span>
   <span class="round no" hidden role="button" data-button="1" title="Cancel (button 2)"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></span>
 </div>
+<div id="out" role="status" aria-live="polite" hidden data-s="">
+  <span class="g g-typing"><i></i><i></i><i></i><b></b></span>
+  <span class="g g-cmd"><span class="prompt"><span class="gt">&gt;</span><span class="us">_</span></span><svg viewBox="0 0 12 14"><path d="M7 0L0 8h5l-1 6 8-9H7z"/></svg></span>
+  <span class="g g-q"><span class="dots"></span><span class="qm">?</span></span>
+  <span class="g g-ok"><svg viewBox="0 0 20 20" aria-hidden="true"><circle class="pulse" cx="10" cy="10" r="8"/><circle class="disc" cx="10" cy="10" r="8"/><path class="tick" d="M6 10.5l2.7 2.7L14 7.5"/></svg></span>
+  <span class="cap"></span>
+</div>
+<div id="choices" role="status"></div>
 <div id="close" role="status" hidden>
   <span class="sci"></span>
   <p class="q"></p>
@@ -177,6 +239,28 @@
   const close = document.getElementById('close');
   const ready = document.getElementById('ready');
   const note = document.getElementById('note');
+  const out = document.getElementById('out');
+  // Not sure: 6 columns each side of the `?`, with 7 left empty around it so it has room (3 rows); a column's delay grows with its distance from the `?`.
+  out.querySelector('.dots').replaceChildren(...[0, 1, 2].flatMap((row) => Array.from({ length: 13 }, (_, c) => {
+    const d = Object.assign(document.createElement('i'), { className: Math.abs(c - 6) <= 3 ? 'gap' : '' });
+    d.style.setProperty('--d', (Math.abs(c - 6) * 0.2 + row * 0.1) + 's');
+    return d;
+  })));
+  const CAPTION = { typing: 'Typing', typed: 'Typed', done: 'Done', not_sure: 'Not sure' };
+  // Rust hides the window on its own timers (hud.rs) and the page is not told, so the page clears its
+  // outcome on the same schedule: otherwise the next show flashes the old "Done" until its event lands.
+  let outTimer = 0;
+  function showOutcome(state, label) {
+    clearTimeout(outTimer);
+    if (state === 'clear' || state === 'typed') { out.hidden = true; return; }
+    outTimer = setTimeout(() => { out.hidden = true; }, { done: 700, failed: 2600 }[state] ?? 15500);
+    pill.hidden = true; note.hidden = true;
+    out.dataset.s = state;
+    const failed = state === 'failed';
+    out.querySelector('.cap').textContent = failed || state === 'command' || (state === 'not_sure' && label) ? label : (CAPTION[state] ?? '');
+    if (state === 'not_sure') document.getElementById('choices').textContent = label || '';
+    out.hidden = false;
+  }
   const rounds = [...pill.querySelectorAll('.round')];
   const wave = pill.querySelector('.wave');
   const bars = [...wave.children];
@@ -286,6 +370,7 @@
   // A spoken command that did not run says why, for a few seconds (Rust hides the window after it).
   let noteTimer = 0;
   function showNote(text) {
+    out.hidden = true;
     note.querySelector('.q').textContent = text;
     pill.hidden = true;
     note.hidden = false;
@@ -296,6 +381,14 @@
   // The microphone level has an event of its own (main.rs), so the other windows are not woken 20 times a second.
   listen('voice-level', ({ payload: e }) => { if (!pill.hidden && !pill.classList.contains('thinking')) level(e.level); });
   listen('engine-event', ({ payload: e }) => {
+    // "Not sure": the three pad choices in the pill (the overlay labels show them too).
+    if (e.type === 'confirm' && e.choices && e.choices.length) {
+      answerLearn(true);
+      close.hidden = true; mic.hidden = true;
+      return showOutcome('not_sure', e.choices.map((c, i) => (i + 1) + ' ' + c).join('  ·  '));
+    }
+    if ((e.type === 'voice' && e.phase && e.phase !== 'idle') || e.type === 'confirm' || e.type === 'mic_offer') out.hidden = true;
+    if (e.type === 'voice_outcome') return showOutcome(e.state, e.label);
     if ((e.type === 'voice' && e.phase && e.phase !== 'idle') || e.type === 'confirm') answerLearn(true);
     if (e.type === 'voice') { if (e.phase && e.phase !== 'idle') { mic.hidden = true; note.hidden = true; } if (close.hidden) show(e.phase); }
     else if (e.type === 'voice_command' && (e.outcome === 'no_match' || e.outcome === 'blocked') && e.detail) showNote(e.detail);

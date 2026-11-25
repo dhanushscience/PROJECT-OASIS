@@ -12,6 +12,30 @@ pub(super) struct Pending {
     pub(super) until: Instant,
     /// A plugged-in microphone this question offers; approving switches to it instead of running `action`.
     pub(super) mic: Option<String>,
+    /// A "not sure" question (three choices) instead of run / cancel.
+    pub(super) unsure: Option<Unsure>,
+}
+
+/// What a "not sure" question keeps for its answer (`docs/VOICE_INTENT.md` §4.2).
+pub(super) struct Unsure {
+    pub(super) heard: Heard,
+    /// The window in front when the phrase was handled: "Type it" types only into this one.
+    pub(super) window: Option<ForegroundInfo>,
+    /// What the call was made on, for the learner.
+    pub(super) evidence: Option<Evidence>,
+}
+
+impl Pending {
+    /// What pad buttons 1 to 3 do in a "not sure" question; `None` for any other question.
+    pub(super) fn choices(&self) -> Option<[Choice; 3]> {
+        self.unsure.as_ref()?;
+        Some(if self.action.kind.is_empty() { [Choice::Type, Choice::Copy, Choice::Cancel] } else { [Choice::Run, Choice::Type, Choice::Cancel] })
+    }
+
+    /// The words on the three buttons; empty for any other question.
+    pub(super) fn choice_labels(&self) -> Vec<String> {
+        self.choices().map_or_else(Vec::new, |c| c.iter().map(|c| c.label(&self.label)).collect())
+    }
 }
 
 /// How long a new-microphone offer stays up.
@@ -19,6 +43,57 @@ pub(super) const MIC_OFFER_TIMEOUT: Duration = Duration::from_secs(12);
 
 /// How long an unanswered question stays on the pad.
 pub(super) const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long the "not sure" question waits; then it cancels and the words go to the clipboard (§9 Q4).
+pub(super) const NOT_SURE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// A "not sure" question: `action` / `label` is the command that came close (default: nothing matched).
+fn not_sure(action: ButtonAction, label: String, heard: Heard, window: Option<ForegroundInfo>, evidence: Option<Evidence>, now: Instant) -> Pending {
+    let question = if action.kind.is_empty() { "Didn't understand that as a command.".to_string() } else { format!("Did you mean “{label}”?") };
+    let mut ask = Pending { steps: steps_of(&action), action, summary: String::new(), heard: heard.text.clone(), label, until: now.plus(NOT_SURE_TIMEOUT), mic: None, unsure: None };
+    ask.unsure = Some(Unsure { heard, window, evidence });
+    let keys: Vec<String> = ask.choice_labels().iter().enumerate().map(|(i, l)| format!("Button {}: {l}", i + 1)).collect();
+    ask.summary = format!("{question}  {}", keys.join(" · "));
+    ask
+}
+
+/// The same window: the same program and title (a window handle is not read).
+fn same_window(a: &ForegroundInfo, b: &ForegroundInfo) -> bool {
+    a.pid == b.pid && a.process == b.process && a.window_title == b.window_title
+}
+
+/// The "not sure" question was answered with `choice` (or ran out of time). `front`: the window in
+/// front now. Nothing runs without button 1 on a command that came close.
+pub(super) fn answer_unsure(ctx: &SpokenContext<'_>, ask: Pending, choice: Choice, front: &ForegroundInfo) {
+    let shared = ctx.shared;
+    let Some(unsure) = ask.unsure else { return };
+    let share = oasis_settings::voice_commands::share_examples(ctx.settings);
+    on_answer(shared, &ask.heard, (!ask.action.kind.is_empty()).then_some(ask.label.as_str()), choice, unsure.evidence.as_ref(), share);
+    shared.emit(EngineEvent::ConfirmEnd { approved: !matches!(choice, Choice::Cancel | Choice::Timeout) });
+    shared.emit(EngineEvent::VoiceOutcome { state: "clear".into(), label: String::new() });
+    let copy = |text: &str| {
+        let _ = oasis_win::clipboard::set_text(&ask.heard);
+        shared.emit(EngineEvent::Note { text: text.into() });
+    };
+    match choice {
+        Choice::Run => {
+            let _ = shared.change(|s| {
+                s.trust_voice_targets(&ask.steps);
+                Ok(())
+            });
+            run_voice_action(shared, ctx.jobs, &ask.action, &ask.label, &ask.heard);
+        }
+        Choice::Type if unsure.window.as_ref().is_some_and(|w| same_window(w, front)) => {
+            let style = dictation_style(&mut crate::inbox::FrontSnapshot(Some(front.clone())));
+            let keep_on_clipboard = !unsure.heard.in_text_field();
+            type_dictation(ctx, unsure.heard, style, keep_on_clipboard);
+        }
+        Choice::Type => copy("Another window is in front now, so it was not typed. It is on the clipboard: press Ctrl+V where you want it."),
+        Choice::Copy => copy("It is on the clipboard: press Ctrl+V where you want it."),
+        Choice::Cancel => shared.emit(EngineEvent::VoiceCommand { heard: ask.heard.clone(), label: ask.label.clone(), outcome: "cancelled".into(), detail: "Cancelled.".into() }),
+        Choice::Timeout => copy("No answer, so nothing ran or was typed. What you said is on the clipboard."),
+    }
+}
 
 /// What the handlers of a spoken phrase need.
 pub(super) struct SpokenContext<'a> {
@@ -31,7 +106,9 @@ pub(super) struct SpokenContext<'a> {
 
 /// Something was said. `decide` (`docs/VOICE_DECISIONS.md` V3, V4) says whether it is typed, run,
 /// asked about or reported; this gathers what it needs from the PC and carries it out. Returns a
-/// question for the pad when the command needs approval or was a near miss.
+/// question for the pad when the command needs approval, or a "not sure" question when it was a
+/// near miss or was not understood.
+#[allow(clippy::too_many_arguments)] // each is a distinct probe or callback from the engine; a bundle struct would only rename them
 pub(super) fn handle_heard(
     ctx: &SpokenContext<'_>,
     foreground: &mut dyn ForegroundProbe,
@@ -42,14 +119,19 @@ pub(super) fn handle_heard(
     heard: Heard,
     now: Instant,
 ) -> Option<Pending> {
-    let in_text_field = heard.dictate;
+    let in_text_field = heard.in_text_field();
     let voice = VoiceSettings::from(ctx.settings);
     let router = voice_router_settings(ctx.settings);
     let glossary: Vec<GlossaryEntry> = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
     let trusted = trusted_targets(ctx.settings);
+    let front = foreground.current().ok();
+    let context = learn::context_of(front.as_ref().map_or("", |f| f.process.as_str()), in_text_field);
+    let now_ms = u64::try_from(now.0 / 1_000_000).unwrap_or(0);
+    let learning = ctx.shared.learning();
     let facts = Facts {
         transcript: &heard.text,
         in_text_field,
+        focus_unknown: heard.focus == Focus::Unknown,
         fragments: &voice.replacements,
         glossary: &glossary,
         allow_type_text: router.allow_type_text,
@@ -58,6 +140,7 @@ pub(super) fn handle_heard(
         live: ctx.shared.live.load(Ordering::SeqCst),
         trusted: &trusted,
         approval: approval_mode(ctx.settings),
+        learning: Some(Learning { learned: &learning.learned, context, now_ms }),
     };
     // The Desktop and open Explorer folders, read only for an open-style phrase (a few ms).
     let lower = heard.text.trim().to_lowercase();
@@ -88,6 +171,13 @@ pub(super) fn handle_heard(
     // A folder on screen exists though it is no program.
     let exists = |app: &str| launch_target_exists(app, &running, installed) || (app.ends_with('\\') && std::path::Path::new(app).is_dir());
     let decided = decide(&facts, &mut route_text, &exists, &starts_a_shell);
+    drop(learning);
+    let evidence = decided.evidence;
+    // A "not sure" question is being asked: the rate limits count it (§3.1).
+    let asking = |shared: &Shared| {
+        let pattern = evidence.as_ref().and_then(|e| e.pattern.as_deref()).unwrap_or("");
+        shared.learning().learned.asked(pattern, context, now_ms);
+    };
 
     let say = |outcome: &str, label: &str, detail: &str| {
         ctx.shared.emit(EngineEvent::VoiceCommand {
@@ -103,7 +193,7 @@ pub(super) fn handle_heard(
     }
     let decision = match decided.decision {
         Decision::Run { action, label } => Decision::Run { label: launched_name(&action, label, &heard.text), action },
-        Decision::Ask { action, label, summary } => Decision::Ask { label: launched_name(&action, label, &heard.text), action, summary },
+        Decision::Ask { action, label, summary, near_miss } => Decision::Ask { label: launched_name(&action, label, &heard.text), action, summary, near_miss },
         other => other,
     };
     let typed = match decision {
@@ -123,17 +213,24 @@ pub(super) fn handle_heard(
             run_voice_action(ctx.shared, ctx.jobs, &action, &label, &heard.text);
             false
         }
-        Decision::Ask { action, label, summary } => {
+        Decision::Ask { action, label, summary, near_miss } => {
             say("asking", &label, &summary);
+            // A near miss or close call is a "not sure" question (run / type / cancel); a command that
+            // needs approval (a risky or first-time one) still asks run / cancel.
+            if near_miss {
+                asking(ctx.shared);
+                return Some(not_sure(action, label, heard, foreground.current().ok(), evidence, now));
+            }
             let steps = steps_of(&action);
-            return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None });
+            return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
         }
         Decision::NoMatch { detail, log: line, copy_to_clipboard } => {
             say("no_match", "", &detail);
             log.write(&line);
+            // Not understood: ask (type it, copy it, cancel) rather than type it blind or drop it.
             if copy_to_clipboard {
-                let _ = oasis_win::clipboard::set_text(&heard.text);
-                ctx.shared.emit(EngineEvent::Note { text: "Didn't understand that as a command, so nothing was typed. It is on the clipboard in case it was meant as text.".into() });
+                asking(ctx.shared);
+                return Some(not_sure(ButtonAction::default(), String::new(), heard, foreground.current().ok(), evidence, now));
             }
             false
         }
@@ -247,7 +344,7 @@ pub(super) fn fire_due_reminders(shared: &Shared, jobs: &Jobs) {
         shared.emit(EngineEvent::Reminder { title, body });
         if shared.live.load(Ordering::SeqCst) {
             let action = ButtonAction { kind: ActionKind::Chime.as_str().into(), value: item.chimes().to_string(), steps: vec![] };
-            let _ = jobs.send(Job { action, button: -1, what: "sound the reminder".into(), allow_run_script: false, prepare: None });
+            let _ = jobs.send(Job { action, button: -1, what: "sound the reminder".into(), allow_run_script: false, prepare: None, outcome: Outcome::None });
         }
     }
 }
@@ -271,7 +368,8 @@ pub(super) fn run_voice_action(
     });
     if runs {
         let what = format!("{} {}", action.kind, action.value);
-        let _ = jobs.send(Job { action: action.clone(), button: -1, what, allow_run_script: false, prepare: None });
+        shared.emit(EngineEvent::VoiceOutcome { state: "command".into(), label: label.to_string() });
+        let _ = jobs.send(Job { action: action.clone(), button: -1, what, allow_run_script: false, prepare: None, outcome: Outcome::Command(label.to_string()) });
     }
 }
 

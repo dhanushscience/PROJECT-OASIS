@@ -7,8 +7,11 @@ license.workspace = true
 rust-version.workspace = true
 
 # Deliberately no dependencies. Like Oasis.Core (plain net8.0, no WPF/Win32/I/O), this crate
-# must build for every target, including the tests, with nothing but std.
+# must build for every target, including the tests, with nothing but std. The one exception is
+# optional: the `serde` feature derives (de)serialization for what learning keeps on disk
+# (`voice::command::learn`); oasis-platform turns it on to save that file.
 [dependencies]
+serde = { version = "1", features = ["derive"], optional = true }
 
 [lints]
 workspace = true

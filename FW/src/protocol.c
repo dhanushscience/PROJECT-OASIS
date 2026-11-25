@@ -99,6 +99,10 @@ void protocol_feed_rx(const uint8_t *data, size_t len) {
     }
     display_wake();
     display_mark_dirty();
+    // Chunk can never fit with its NUL terminator; drop it before taking the mutex.
+    if (len >= RX_BUF_SIZE) {
+        return;
+    }
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) != pdTRUE) {
         return;
     }

@@ -271,6 +271,7 @@ pub mod windows {
     pub fn parts(paths: &OasisPaths) -> PlatformResult<EngineParts<BleTransport>> {
         // The installed-app lists, read now in the background so no "open X" waits for them (W3).
         app_discovery::warm();
+        let typing_methods = paths.typing_methods();
         Ok(EngineParts {
             transport: BleTransport::new()?,
             foreground: Box::new(foreground_app()),
@@ -279,11 +280,11 @@ pub mod windows {
             spotify: Some(spotify_hub(paths)),
             meetings: Some(meetings_hub(paths)),
             buttons: Some(Box::new(oasis_platform::windows::key_buttons::KeyboardButtons::new())),
-            make_backend: Box::new(|context| {
-                Box::new(WindowsActions::new(
-                    context.security_log,
-                    context.allow_run_script,
-                ))
+            make_backend: Box::new(move |context| {
+                Box::new(
+                    WindowsActions::new(context.security_log, context.allow_run_script)
+                        .with_smart_typing(context.smart_typing.then(|| typing_methods.clone())),
+                )
             }),
         })
     }
@@ -366,7 +367,11 @@ pub mod windows {
                     None => Err("The Groq API key is not set. Add one in Settings → Voice, or choose the speech model on this computer.".into()),
                 }
             }),
-            editable_focus: Box::new(move || focus_reader.editable_focus(std::time::Duration::from_millis(250))),
+            editable_focus: Box::new(move || match focus_reader.editable_focus(std::time::Duration::from_millis(250)) {
+                Some(true) => oasis_core::voice::Focus::Editable,
+                Some(false) => oasis_core::voice::Focus::NotEditable,
+                None => oasis_core::voice::Focus::Unknown,
+            }),
             running_apps: Box::new(|| {
                 oasis_win::window::visible_windows()
                     .into_iter()
@@ -397,11 +402,69 @@ pub mod windows {
         Some(BridgeConfig { token, bundled_extension: bundled_source_candidates(&exe, &here), port })
     }
 
+    /// Builds before FND-OASIS-003 trusted a missing `profiles.sig` and never signed the starter
+    /// `profiles.json`. Once, on the first start of a build that requires the signature, sign such a
+    /// file (logged), then leave a marker: from then on a missing signature is an outside edit.
+    /// shortcut: the marker is a plain file the same user can delete, like the key (C# decision H1).
+    pub fn adopt_unsigned_profiles(paths: &OasisPaths) {
+        let marker = paths.profiles_signature().with_file_name("profiles.sig-required");
+        if marker.exists() {
+            return;
+        }
+        if let (Ok(text), false) = (std::fs::read_to_string(paths.profiles()), paths.profiles_signature().exists()) {
+            let log = oasis_platform::security_log::SecurityLog::at(paths.security_log());
+            if let Err(e) = integrity(paths).sign(&text) {
+                // No marker: try again next start rather than lock the user out.
+                return log.write(&format!("profiles.json has no signature and could not be signed: {e}"));
+            }
+            log.write("profiles.json had no signature (made by an older OASIS); signed it once. From now on a missing profiles.sig counts as an outside edit.");
+        }
+        let _ = oasis_platform::atomic_file::write_utf8(&marker, "profiles.sig is required from here on (FND-OASIS-003).\n");
+    }
+
     /// Config for this machine's data folder, or `None` if it has no home folder.
     pub fn config(live: bool) -> Option<EngineConfig> {
         let paths = super::detect_paths()?;
+        adopt_unsigned_profiles(&paths);
         let bridge = bridge_config(&paths);
-        Some(EngineConfig { integrity: Some(integrity(&paths)), paths, live, bridge, startup_setup_after: None, hold_keys_at_start: false })
+        let learning_integrity: Box<dyn SettingsIntegrity> = Box::new(HmacSigner::new(
+            paths.intent_learning_signature(),
+            DpapiKeyFile::new(paths.secrets_folder().join("profile_hmac.key")),
+        ));
+        Some(EngineConfig {
+            integrity: Some(integrity(&paths)),
+            learning_integrity: Some(learning_integrity),
+            paths,
+            live,
+            bridge,
+            startup_setup_after: None,
+            hold_keys_at_start: false,
+        })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn an_older_unsigned_file_is_signed_once_and_a_later_missing_signature_is_not_forgiven() {
+            let dir = std::env::temp_dir().join(format!("oasis-adopt-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let paths = OasisPaths::with_roots(&dir, &dir);
+            let json = r#"{"SchemaVersion":2}"#;
+            std::fs::write(paths.profiles(), json).unwrap();
+            assert!(!integrity(&paths).verify(json), "unsigned is untrusted");
+
+            adopt_unsigned_profiles(&paths);
+            assert!(integrity(&paths).verify(json), "the upgrade signed it");
+            assert!(std::fs::read_to_string(paths.security_log()).unwrap().contains("signed it once"));
+
+            std::fs::remove_file(paths.profiles_signature()).unwrap();
+            adopt_unsigned_profiles(&paths);
+            assert!(!paths.profiles_signature().exists(), "only once");
+            assert!(!integrity(&paths).verify(json));
+        }
     }
 }
 

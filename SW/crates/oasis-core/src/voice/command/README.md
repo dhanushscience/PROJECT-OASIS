@@ -35,6 +35,7 @@ Re-exports in `mod.rs`: `build_lexicon`, `LabeledAction`, `LexiconEntry`, `Lexic
 - Lock/theme phrases must be the whole utterance (`system.rs`).
 - In a focused text field only a short (≤ 6 words), bare, single-sentence command may run, and only on an exact router match with an existing target (`gate.rs`).
 - `decide` runs nothing and touches nothing: with no verified `profiles.json` it only reports; a launch that starts a shell is blocked; a launch target that is not on the PC is no command ("open the door" stays words); a miss is never lost (it is typed or copied).
+- Focus unknown (`Facts::focus_unknown`: the probe timed out or saw only a window or page container): plain talk that matched no command is typed whatever its length; a missed command, or a phrase addressed to OASIS, is still never typed.
 - With a text field in front, only a phrase that clears `intent::IN_TEXT_FIELD` runs; an unsure one is typed.
 - The fast router runs an action by itself only if the full safety check would run it without asking; anything else needs a pad press (button 1 runs, button 2 cancels) (`safety.rs`).
 - A transport word ("next", "stop", "volume 30") goes to Spotify only when the phrase names Spotify or Spotify is running (`spotify.rs`).

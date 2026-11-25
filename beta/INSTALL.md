@@ -36,6 +36,8 @@ The first OASIS pad that connects is remembered as *your* pad. After that, OASIS
 **It does not connect?**
 - Bluetooth off or missing: a banner at the top of the window says so.
 - Still "searching…" after a minute: switch the pad off and on again, and keep it close.
+- Right after a pad firmware update: the pad and Windows pair (encrypt the link) by themselves on the first connect. If the pad was reflashed with its memory erased, Windows may still hold the old pairing and refuse it: open Windows Settings → Bluetooth & devices, remove **OASIS_INTERFACE**, then switch the pad off and on.
+- **To pair with a new PC: hold Button 1 + 3 for 4 s.** Once the pad has paired with a PC, it only lets that PC (and up to two others it paired with) connect. Holding Button 1 and Button 3 together for 4 seconds opens it to any PC for 60 seconds; connect the new PC in that time. The same applies if you removed **OASIS_INTERFACE** from Windows Bluetooth settings on your own PC.
 - You want to use a different pad: quit OASIS, delete the file
   `%APPDATA%\ProjectOASIS\trusted_device.json`, and start OASIS again.
 

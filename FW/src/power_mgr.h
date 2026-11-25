@@ -22,4 +22,5 @@ void power_mgr_on_ble_sync(void);
 void power_mgr_on_connect(void);
 void power_mgr_on_disconnect(void);
 void power_mgr_on_button_activity(void);
+void power_mgr_start_pairing(void);
 void power_mgr_on_conn_profile_applied(ble_conn_profile_t profile);

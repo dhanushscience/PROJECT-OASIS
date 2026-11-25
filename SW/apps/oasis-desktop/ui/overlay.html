@@ -170,6 +170,7 @@
     use('press' + i, false);
   }
 
+  let choicesShown = false;
   listen('engine-event', ({ payload: e }) => {
     switch (e.type) {
       case 'pad_button':
@@ -193,9 +194,12 @@
       }
       case 'confirm': // the question itself is drawn by the HUD (with Mr. Science); the bars just wake
         use('confirm', true);
+        // "Not sure": each bar's label says what its button does (run / type / copy / cancel).
+        if (e.choices && e.choices.length) { choicesShown = true; setLabels(e.choices); stack.classList.add('showing'); }
         break;
       case 'confirm_end':
         use('confirm', false);
+        if (choicesShown) { choicesShown = false; stack.classList.remove('showing'); }
         break;
       case 'pad_lost':
         rows.forEach((row, i) => { row.classList.remove('press'); use('press' + i, false); });

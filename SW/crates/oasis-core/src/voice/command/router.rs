@@ -1175,6 +1175,9 @@ mod tests {
         // The old "paste <text>" route keeps its text; only the whole phrase "paste it" is Ctrl+V.
         assert_eq!(run("paste hello world").action, Some(action("PasteText", "hello world")));
         assert_eq!(run("paste it").action, Some(shortcut("Ctrl+V")));
+        for said in ["Paste here.", "paste it here", "paste this", "paste that here"] {
+            assert_eq!(run(said).action, Some(shortcut("Ctrl+V")), "{said}");
+        }
         assert_eq!(run("paste this later").action, Some(action("PasteText", "this later")));
     }
 

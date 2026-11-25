@@ -65,14 +65,17 @@ pub fn gestures_active(
     state: &YouTubeWatchState,
     context: &ForegroundContext,
 ) -> bool {
-    if !gestures_enabled(settings) || state.is_short {
+    if !gestures_enabled(settings) || !is_youtube_foreground(context) {
         return false;
     }
     let token = state.current_when_token();
-    if token == ConfigWhen::ENDED || token == ConfigWhen::SHORTS {
-        return false;
+    // A /watch address proves a normal video, so a Shorts flag left over from the last Short
+    // (the extension has not yet reported the new video) must not switch the hold-for-2x off.
+    let url = context.url.to_ascii_lowercase();
+    if url.contains("/watch") && !url.contains("/shorts/") {
+        return token != ConfigWhen::ENDED;
     }
-    if !is_youtube_foreground(context) {
+    if state.is_short || token == ConfigWhen::ENDED || token == ConfigWhen::SHORTS {
         return false;
     }
     if token == ConfigWhen::PLAYING {
@@ -161,6 +164,15 @@ mod tests {
         }
         assert_eq!(bridge_port(&settings(json!({ "BrowserBridgePort": 4000 }))), 4000);
         assert!(!bridge_enabled(&settings(json!({ "BrowserBridgeEnabled": false }))));
+    }
+
+    #[test]
+    fn a_stale_shorts_flag_does_not_stop_hold_for_2x_on_a_watch_page() {
+        let s = Settings::default();
+        let mut stale = playing();
+        stale.is_short = true;
+        assert!(gestures_active(&s, &stale, &page("https://www.youtube.com/watch?v=abc", "T - YouTube")));
+        assert!(!gestures_active(&s, &stale, &page("https://www.youtube.com/shorts/abc", "S - YouTube")));
     }
 
     #[test]

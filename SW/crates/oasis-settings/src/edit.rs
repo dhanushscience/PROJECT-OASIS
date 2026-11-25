@@ -55,7 +55,7 @@ pub const MAX_MATCH: usize = 200;
 /// A name or condition no longer than `max` characters, or the reason it is refused.
 fn check_length(text: &str, max: usize, what: &str) -> Result<(), EditError> {
     if text.chars().count() > max {
-        return invalid(&format!("{what} can be at most {max} characters."));
+        return invalid(format!("{what} can be at most {max} characters."));
     }
     Ok(())
 }

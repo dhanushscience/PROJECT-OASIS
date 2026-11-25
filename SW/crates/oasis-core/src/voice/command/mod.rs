@@ -13,6 +13,7 @@
 //! | [`gate`] | New: is a phrase text to type or a command (`docs/VOICE_DECISIONS.md` V3, V4) |
 //! | [`decide`] | New: the whole type-or-run call for one phrase, from facts the engine gathers |
 //! | [`intent`] | New: how sure a routed phrase is a command, from the transcript and its target |
+//! | [`learn`] | New: what the user's answers taught (phrase memory, weights, ask zone; VOICE_INTENT §5) |
 //! | [`web_search`] | `Oasis.Core/Intent/WebSearchPhrase.cs`, `WebSearchIntentParser.cs` |
 //! | [`reminders`] | alarm, timer, reminder and cancel phrases of `SystemCommandPhrase.cs` |
 //! | [`system`] | lock and theme phrases of `Oasis.Core/SystemControl/SystemCommandPhrase.cs` |
@@ -25,6 +26,7 @@ pub mod decide;
 pub mod edit;
 pub mod gate;
 pub mod intent;
+pub mod learn;
 pub mod lexicon;
 pub mod on_screen;
 pub mod reminders;

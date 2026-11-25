@@ -31,7 +31,7 @@
 .dialog .chip { display: inline-flex; align-items: center; height: 24px; padding: 0 10px; border-radius: var(--r-pill); background: var(--hair); color: var(--ink); font: 500 12px var(--mono); }
 .dialog .chip.dark { background: var(--ink); color: var(--inv); font-weight: 600; letter-spacing: .04em; }
 
-/* ---- a group's heading (Head.svelte, legacy headNode): a numbered title and one line on the left,
+/* ---- a group's heading (Head.svelte): a numbered title and one line on the left,
    then its own switch or buttons */
 .dialog .pane { counter-reset: grp; }
 .dialog .ghead.hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px 22px; padding: 14px 0 10px; min-height: 0; }

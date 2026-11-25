@@ -8,6 +8,7 @@
   import SettingsDialog from './components/SettingsDialog.svelte';
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import UpdatePrompt from './components/UpdatePrompt.svelte';
+  import PadPairPrompt from './components/PadPairPrompt.svelte';
   import PrivacyAsk from './components/PrivacyAsk.svelte';
   import { settingsUi, openSettings } from './settings.svelte.js';
   import ModelsStrip from './components/ModelsStrip.svelte';
@@ -20,6 +21,8 @@
   import InsightsScreen from './components/InsightsScreen.svelte';
   import { startStatus } from './status.svelte.js';
   import { startPad } from './pad.svelte.js';
+  import { startActivity } from './activity.svelte.js';
+  import Notices from './components/Notices.svelte';
 
   // Order is by use; Settings sits apart (DESIGN.md section 0) and opens as a pop-up over the window.
   const sections = [
@@ -41,35 +44,23 @@
   const ORDER = sections.filter((s) => s.id && s.id !== 'settings').map((s) => s.id);
   /** Where a section sits relative to the open one: the others wait above or below it and drift in or out that way. */
   const pos = (/** @type {string} */ id) => (id === current ? 'on' : ORDER.indexOf(id) < ORDER.indexOf(current) ? 'before' : 'after');
-  /** @type {((name: string) => void) | null} */
-  let openLegacy = null;
-
   /** @param {string} id */
   function pick(id) {
     menu = false;
     // Settings is a pop-up, not a section; Input is one of its parts (the pad card opens it there).
     if (id === 'settings' || id === 'input') return openSettings(id === 'input' ? 'input' : undefined);
     current = id;
-    openLegacy?.(id);
   }
 
   /** Settings › Voice models, from the top strip's Details or the pop-up's "Choose a different set". */
   const openModels = () => openSettings('models');
 
-  // The old script fills its settings fields when the pop-up opens.
-  $effect(() => { if (settingsUi.open) openLegacy?.('settings'); });
-
-  onMount(async () => {
+  onMount(() => {
     startStatus();
     startModels();
     startRestart();
     startPad();
-    // The old script finds its elements by id when it loads, so it loads once they exist.
-    if (window.__TAURI__) {
-      const legacy = await import('./legacy/legacy.js');
-      openLegacy = legacy.openSection;
-      openLegacy(current);
-    }
+    if (window.__TAURI__) startActivity();
   });
 </script>
 
@@ -109,18 +100,19 @@
           <p>Hold your talk button and speak: it is typed where the cursor is, or runs as a command. Teach it the words it gets wrong below.</p>
           <div class="voicetalk"><VoiceScreen part="talk" /></div>
         </div>
-        <!-- the old status script still writes here; the new screen shows the same state itself -->
-        <span hidden><span id="voiceText"></span><span id="voiceHint"></span></span>
         <VoiceScreen />
       </section>
 
       <section class="panel tight {pos('insights')}" aria-label="Insights" inert={current !== 'insights'}>
         <div class="lab">Section</div>
-        <div class="titlerow">
-          <h1>Insights</h1>
-          <p>Everything you have dictated, newest first. Hover a line to play what you said or copy the text.</p>
-        </div>
-        <InsightsScreen active={current === 'insights'} />
+        <InsightsScreen active={current === 'insights'}>
+          {#snippet title()}
+            <div class="titlerow">
+              <h1>Insights</h1>
+              <p>Everything you have dictated, newest first. Hover a line to play what you said or copy the text.</p>
+            </div>
+          {/snippet}
+        </InsightsScreen>
       </section>
     </main>
   </div>
@@ -129,9 +121,13 @@
 <SettingsDialog />
 <ConfirmDialog />
 <UpdatePrompt />
+<PadPairPrompt />
 <PrivacyAsk />
+<Notices />
 
 <style>
+  /* `hidden` always hides, whatever display a class gives the element */
+  :global([hidden]) { display: none !important; }
   .window { width: 100vw; height: 100dvh; padding: 12px 28px 28px 12px; display: flex; gap: 12px; }
   /* narrow: the navigation is a drawer over the screen, closed until the menu button opens it */
   .narrow .left { position: fixed; z-index: 30; left: 0; top: 0; bottom: 0; width: 248px; padding: 56px 20px 18px 12px; background: var(--bg); box-shadow: 8px 0 28px var(--shadow); transform: translateX(-110%); transition: transform .26s var(--ease); }

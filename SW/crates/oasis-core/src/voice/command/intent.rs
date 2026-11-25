@@ -59,40 +59,58 @@ const TALK: [&str; 52] = [
 ];
 
 /// Action words the router knows that [`looks_like_command`] does not list.
-const MORE_VERBS: [&str; 12] = ["move", "snap", "put", "send", "search", "lock", "set", "turn", "join", "restore", "show", "new"];
+pub(super) const MORE_VERBS: [&str; 12] = ["move", "snap", "put", "send", "search", "lock", "set", "turn", "join", "restore", "show", "new"];
 
-/// The evidence for "command", in log-odds, and the call.
-/// `edit_commands` is the Voice setting that turns on [`super::edit`].
-pub fn judge(transcript: &str, phrase: &Phrase, found: Found, tier: SafetyTier, in_text_field: bool, edit_commands: bool) -> Verdict {
+/// How many pieces of evidence [`features`] gives.
+pub const N_FEATURES: usize = 11;
+/// The evidence values of one phrase; the log-odds are their dot product with [`Weights`].
+pub type Features = [f64; N_FEATURES];
+/// One weight per feature; [`DEFAULT_WEIGHTS`] are the hand-set ones, `learn` moves them.
+pub type Weights = [f64; N_FEATURES];
+/// Index of the safety-tier feature: fixed, learning never moves it (VOICE_INTENT I5).
+pub const RISKY: usize = 10;
+/// In order: bias, addressed, verb first, no verb first, carrier, window target, talk words, length
+/// (its log-odds), several sentences, what was found (its log-odds), not safe.
+pub const DEFAULT_WEIGHTS: Weights = [-1.0, 5.0, 1.5, -2.5, -2.0, 1.5, -1.5, 1.0, -2.0, 1.0, -0.5];
+
+/// The evidence for "command" as values; [`judge_with`] weighs them.
+pub fn features(transcript: &str, phrase: &Phrase, found: Found, tier: SafetyTier) -> Features {
     let command = normalize(&phrase.command);
     let first = command.split(' ').next().unwrap_or("");
     let verb_first = looks_like_command(&command) || MORE_VERBS.contains(&first);
     let spoken = without_address(transcript).to_lowercase();
     let talk = spoken.split(|c: char| !(c.is_alphanumeric() || c == '\'')).filter(|w| TALK.contains(w)).count().min(3);
-    let window = super::window_cmd::plan(&command).is_some();
-
-    let mut logit = -1.0;
-    logit += if phrase.addressed { 5.0 } else { 0.0 };
-    logit += if verb_first { 1.5 } else { -2.5 };
-    logit -= if phrase.carrier { 2.0 } else { 0.0 };
     // "close the window": the screen itself is the target, which a sentence to a person rarely is.
-    logit += if window { 1.5 } else { 0.0 };
-    logit -= 1.5 * talk as f64;
-    logit += match phrase.words {
+    let window = super::window_cmd::plan(&command).is_some();
+    let length = match phrase.words {
         0..=3 => 1.0,
         4..=6 => 0.0,
         7..=8 => -1.5,
         n => -3.0 - 0.25 * (n - 9) as f64,
     };
-    logit -= if phrase.single_sentence { 0.0 } else { 2.0 };
-    logit += match found {
+    let found = match found {
         Found::Known(score) => 3.0 * score.clamp(0.0, 1.0),
         Found::FreeText => 1.0,
         Found::Missing => -2.0,
         Found::Nothing => -3.0,
     };
+    let bit = |b: bool| if b { 1.0 } else { 0.0 };
     // Closing or locking asks first anyway; in a text field it also needs a little more evidence.
-    logit -= if tier == SafetyTier::Safe { 0.0 } else { 0.5 };
+    [1.0, bit(phrase.addressed), bit(verb_first), bit(!verb_first), bit(phrase.carrier), bit(window), talk as f64, length, bit(!phrase.single_sentence), found, bit(tier != SafetyTier::Safe)]
+}
+
+/// The evidence for "command", in log-odds, and the call, with the hand-set weights.
+/// `edit_commands` is the Voice setting that turns on [`super::edit`].
+pub fn judge(transcript: &str, phrase: &Phrase, found: Found, tier: SafetyTier, in_text_field: bool, edit_commands: bool) -> Verdict {
+    judge_with(transcript, phrase, found, tier, in_text_field, edit_commands, &DEFAULT_WEIGHTS)
+}
+
+/// [`judge`] with the given weights (learned ones from `learn::Learned::weights_for`).
+pub fn judge_with(transcript: &str, phrase: &Phrase, found: Found, tier: SafetyTier, in_text_field: bool, edit_commands: bool, weights: &Weights) -> Verdict {
+    let command = normalize(&phrase.command);
+    let x = features(transcript, phrase, found, tier);
+    // Summed in feature order so the default weights give exactly the old hand-written sum.
+    let logit = x.iter().zip(weights).fold(0.0, |sum, (x, w)| sum + w * x);
 
     let mut p_command = 1.0 / (1.0 + (-logit).exp());
     // "copy", "undo", "ctrl z" said on their own, not to someone: that is what they are for, also

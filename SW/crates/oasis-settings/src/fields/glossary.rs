@@ -90,6 +90,17 @@ my name = Dhanush"));
     }
 
     #[test]
+    fn the_emoji_level_shows_light_untouched_and_round_trips() {
+        let mut s = Settings::default();
+        assert_eq!(field(&s, "voice.emoji_level").value, json!(1));
+        assert_eq!(crate::voice::VoiceSettings::from(&s).emoji_level, None);
+        set(&mut s, "voice.emoji_level", json!(4)).unwrap();
+        assert_eq!(field(&s, "voice.emoji_level").value, json!(4));
+        assert_eq!(crate::voice::VoiceSettings::from(&s).emoji_level, Some(4));
+        assert!(set(&mut s, "voice.emoji_level", json!(5)).is_err());
+    }
+
+    #[test]
     fn a_word_fixed_by_hand_joins_the_glossary_in_place_of_an_older_one() {
         let mut s = Settings::default();
         set(&mut s, "voice.dictation_glossary", json!("keycat = Kicad\nfoo = Foo")).unwrap();

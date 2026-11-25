@@ -2377,6 +2377,7 @@ dependencies = [
  "oasis-protocol",
  "tokio",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -2396,6 +2397,9 @@ dependencies = [
 [[package]]
 name = "oasis-core"
 version = "0.1.0"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "oasis-desktop"

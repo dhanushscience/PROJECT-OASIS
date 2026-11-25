@@ -22,6 +22,8 @@
 //! | [`audio`] | `NoiseGate.cs`, `EnergyVadPolicy.cs` | Noise gate and silence/valley cut points |
 
 pub mod audio;
+pub mod emoji;
+pub mod emotion;
 pub mod filler;
 pub mod fixes;
 pub mod formatter;
@@ -86,15 +88,17 @@ pub struct CleanupContext {
     pub glossary: Vec<GlossaryEntry>,
     /// Capital letters, closing full stop and list layout; only for a final transcript.
     pub apply_formatting: bool,
+    /// Emoji added to dictation; Off by default.
+    pub emoji_level: emoji::EmojiLevel,
 }
 
 impl CleanupContext {
     pub fn command() -> Self {
-        Self { mode: CleanupMode::Command, style: style::Style::Default, glossary: Vec::new(), apply_formatting: false }
+        Self { mode: CleanupMode::Command, style: style::Style::Default, glossary: Vec::new(), apply_formatting: false, emoji_level: emoji::EmojiLevel::Off }
     }
 
     pub fn dictate(apply_formatting: bool) -> Self {
-        Self { mode: CleanupMode::Dictate, style: style::Style::Default, glossary: Vec::new(), apply_formatting }
+        Self { mode: CleanupMode::Dictate, style: style::Style::Default, glossary: Vec::new(), apply_formatting, emoji_level: emoji::EmojiLevel::Off }
     }
 }
 

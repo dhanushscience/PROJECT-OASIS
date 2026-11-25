@@ -10,7 +10,7 @@
 //! oasis address [PROCESS]                                         read a browser's address bar and show the profile it picks
 //! oasis run [--dry-run] [SECONDS]                                pad → profiles → actions, for real (Windows)
 //! oasis ble-scan [SECONDS]                                        list pads in range (changes nothing)
-//! oasis ble-listen [SECONDS]                                      connect to the pad and print what it sends
+//! oasis ble-listen [SECONDS] [PAIR_ID]                            connect to the pad and print what it sends
 //! ```
 //!
 //! `replay` reads lines of `<ms> <wire message>` (from FILE or stdin), e.g.

@@ -29,12 +29,16 @@ enum Mode {
     Mic = 6,
     /// Why a spoken command did not run; hides itself after [`NOTE_FOR`].
     Note = 7,
+    /// What became of a spoken phrase: typing, a command running, not sure; then a tick or a failure line.
+    Out = 8,
 }
 
 /// How long a "did not run" note stays up.
 const NOTE_FOR: std::time::Duration = std::time::Duration::from_millis(4000);
 /// Counts notes, so an older note's timer does not hide a newer one.
 static NOTE_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// How long a dictation must still be working before the "Typing" pill shows (most finish sooner).
+const TYPING_SHOWN_AFTER: std::time::Duration = std::time::Duration::from_millis(600);
 static MODE: AtomicU8 = AtomicU8::new(Mode::Hidden as u8);
 
 /// How the pop-up is drawn: lying across (Bottom) or standing up (Left/Right, the "vertical pop-up"
@@ -67,6 +71,7 @@ impl Mode {
             Mode::Close | Mode::Hidden => (480.0, 90.0),
             Mode::Learn => (340.0, 130.0),
             Mode::Mic | Mode::Note => (480.0, 90.0),
+            Mode::Out => (480.0, 130.0), // room for the "not sure" pill and the choices pill under it
         }
     }
 }
@@ -111,7 +116,7 @@ pub fn end_learn<R: Runtime>(app: &AppHandle<R>) {
 
 /// React to an engine event: show, move or hide the window. The page reacts to the same event itself.
 pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::EngineEvent) {
-    use oasis_engine::EngineEvent::{Confirm, ConfirmEnd, MicOffer, Voice, VoiceCommand};
+    use oasis_engine::EngineEvent::{Confirm, ConfirmEnd, MicOffer, Voice, VoiceCommand, VoiceOutcome};
     let wanted = match event {
         Voice { phase } => {
             // The question stays up over the pill; voice events do not close it.
@@ -131,10 +136,12 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
                 p if p.starts_with("getting_ready:") => Mode::Ready,
                 // an idle voice does not take the offer down; it ends on its own answer
                 // nor the note saying why a command did not run: it goes after NOTE_FOR
-                _ if matches!(MODE.load(Ordering::Relaxed), m if m == Mode::Learn as u8 || m == Mode::Mic as u8 || m == Mode::Note as u8) => return,
+                _ if matches!(MODE.load(Ordering::Relaxed), m if m == Mode::Learn as u8 || m == Mode::Mic as u8 || m == Mode::Note as u8 || m == Mode::Out as u8) => return,
                 _ => Mode::Hidden,
             }
         }
+        // "Not sure": the pill shows the three choices; it ends with the outcome `clear`.
+        Confirm { choices, .. } if !choices.is_empty() => Mode::Out,
         Confirm { .. } => Mode::Close,
         MicOffer { .. } => Mode::Mic,
         // "Nothing is selected", "no app called …": said on screen, not only in the log. A question
@@ -153,6 +160,59 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
             });
             Mode::Note
         }
+        // The outcome of a phrase: stays up while it runs, then a tick (or the failure line) for a moment.
+        // A question or offer already up keeps the window.
+        VoiceOutcome { state, .. } => {
+            if matches!(MODE.load(Ordering::Relaxed), m if m == Mode::Close as u8 || m == Mode::Mic as u8 || m == Mode::Learn as u8) {
+                return;
+            }
+            let this = NOTE_COUNT.fetch_add(1, Ordering::Relaxed) + 1;
+            // Dictation shows no stages (a wait under about a second feels longer with three changes on
+            // screen, and the text landing is its own confirmation): "typing" appears only if it is still
+            // going after TYPING_SHOWN_AFTER, and "typed" just takes it away. A command keeps its glyph
+            // and a short tick, because nothing else on screen says it ran.
+            if state == "typing" {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(TYPING_SHOWN_AFTER);
+                    let busy = |m: u8| m == Mode::Close as u8 || m == Mode::Mic as u8 || m == Mode::Learn as u8;
+                    if NOTE_COUNT.load(Ordering::Relaxed) != this || busy(MODE.load(Ordering::Relaxed)) {
+                        return;
+                    }
+                    MODE.store(Mode::Out as u8, Ordering::Relaxed);
+                    let _ = apply(&app, Mode::Out);
+                    std::thread::sleep(std::time::Duration::from_secs(15)); // a safety net so it cannot stick
+                    if NOTE_COUNT.load(Ordering::Relaxed) == this && MODE.compare_exchange(Mode::Out as u8, Mode::Hidden as u8, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                        let _ = apply(&app, Mode::Hidden);
+                    }
+                });
+                return;
+            }
+            if state == "typed" {
+                if MODE.compare_exchange(Mode::Out as u8, Mode::Hidden as u8, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                    let _ = apply(app, Mode::Hidden);
+                }
+                return;
+            }
+            // Terminal states hide after a moment; a running one has a long safety net so it cannot stick.
+            let after = match state.as_str() {
+                "done" => 600,
+                "failed" => 2500,
+                "clear" => 0,
+                _ => 15000,
+            };
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(after));
+                if NOTE_COUNT.load(Ordering::Relaxed) == this && MODE.compare_exchange(Mode::Out as u8, Mode::Hidden as u8, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
+                    let _ = apply(&app, Mode::Hidden);
+                }
+            });
+            if state == "clear" {
+                return;
+            }
+            Mode::Out
+        }
         ConfirmEnd { .. } if matches!(MODE.load(Ordering::Relaxed), m if m == Mode::Close as u8 || m == Mode::Mic as u8) => Mode::Hidden,
         _ => return,
     };
@@ -167,7 +227,8 @@ fn apply<R: Runtime>(app: &AppHandle<R>, mode: Mode) -> tauri::Result<()> {
     };
     // What was last put on screen: an event that changes nothing (every "listening" tick) must not
     // touch the window again, each such call restyles it and can flash the system frame.
-    static SHOWN: std::sync::Mutex<Option<(u8, i32, i32, u32, u32)>> = std::sync::Mutex::new(None);
+    type Shown = (u8, i32, i32, u32, u32);
+    static SHOWN: std::sync::Mutex<Option<Shown>> = std::sync::Mutex::new(None);
     if mode == Mode::Hidden {
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
         return window.hide();

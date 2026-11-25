@@ -128,4 +128,4 @@ Bug reports are the most useful thing right now: [beta/FEEDBACK.md](beta/FEEDBAC
 
 ## Licence
 
-[Apache-2.0](LICENSE). The speech and polish models are downloaded separately and keep their own licences (see the release notes). Made by [Dhanush Science](https://github.com/dhanushscience).
+[Apache-2.0](LICENSE). The speech and polish models are downloaded separately and keep their own licences (see the release notes). The built-in emoji mood classifier was trained on [GoEmotions](https://github.com/google-research/google-research/tree/master/goemotions) (Apache-2.0); see `SW/crates/oasis-core/assets/emotion.NOTICE.txt`. Made by [Dhanush Science](https://github.com/dhanushscience).

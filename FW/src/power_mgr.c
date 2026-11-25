@@ -111,7 +111,27 @@ void power_mgr_on_conn_profile_applied(ble_conn_profile_t profile) {
     (void)profile;
 }
 
+static uint32_t s_pairing_enter_ms = 0;
+
+void power_mgr_start_pairing(void) {
+    const uint32_t now_ms = buttons_millis();
+    s_pairing_enter_ms = now_ms;
+    ble_uart_set_pairing_mode(true);
+    if (ble_uart_is_connected()) {
+        return; /* window still runs: if this link drops in time, the pad advertises openly */
+    }
+    if (s_state == POWER_STATE_ADV_FAST) {
+        s_state_enter_ms = now_ms; /* keep fast advertising for the whole window */
+    } else {
+        enter_state(POWER_STATE_ADV_FAST, now_ms);
+    }
+}
+
 void power_mgr_tick(uint32_t now_ms) {
+    if (ble_uart_pairing_mode() && now_ms - s_pairing_enter_ms >= PAIRING_WINDOW_MS) {
+        ble_uart_set_pairing_mode(false);
+    }
+
     if (ble_uart_is_connected()) {
         if (s_state == POWER_STATE_CONNECTED_ACTIVE &&
             now_ms - s_last_button_ms >= CONN_IDLE_AFTER_MS) {

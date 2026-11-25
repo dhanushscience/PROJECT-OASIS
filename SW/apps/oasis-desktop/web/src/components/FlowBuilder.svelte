@@ -6,6 +6,7 @@
   import ActionField from './ActionField.svelte';
   import Select from './Select.svelte';
   import ScriptEditor from './ScriptEditor.svelte';
+  import { settingsUi, openSettings } from '../settings.svelte.js';
 
   /**
    * The automation builder: blocks on a canvas, joined by wires like n8n. Each block has two exits,
@@ -82,6 +83,17 @@
   /** the sounds a block can play: [id, name, is a "worked" sound] */
   let sounds = $state(/** @type {[string, string, boolean][]} */ ([]));
   const play = (/** @type {string} */ id) => invoke('play_sound', { id }).catch(() => {});
+  // Scripts can do anything a program can, so "Allow scripts" in Settings is off until the user says so.
+  // Until it is on, the script entries are greyed and a click explains and leads to the switch.
+  let scriptsOn = $state(true); // true until known: a failed read must not lock the builder
+  let needScripts = $state(false);
+  const loadScriptsOn = () => invoke('settings_fields').then((/** @type {any} */ r) => {
+    const f = r.sections.flatMap((/** @type {any} */ s) => s.fields).find((/** @type {any} */ f) => f.id === 'general.allow_scripts');
+    if (f) scriptsOn = !!f.value;
+  }).catch(() => {});
+  // read again whenever the Settings pop-up shuts: the user may just have switched it on
+  $effect(() => { if (!settingsUi.open) loadScriptsOn(); });
+  function goAllowScripts() { needScripts = false; openSettings('general', '', 'Allow scripts'); }
   onMount(() => { loadQuick(); invoke('sound_list').then((/** @type {[string, string, boolean][]} */ l) => (sounds = l)).catch(() => {}); });
 
   // ---- saving: "Button pressed" leads to the first step in the list, the rest keep their order
@@ -333,7 +345,8 @@
     <div class="title"><span class="lab">Button {button + 1} · Steps</span><h3>What happens when it is pressed</h3></div>
     <div class="switch" role="radiogroup" aria-label="Build with">
       <button role="radio" aria-checked={mode === 'flow'} class:on={mode === 'flow'} onclick={() => (mode = 'flow')}>Blocks</button>
-      <button role="radio" aria-checked={mode === 'script'} class:on={mode === 'script'} onclick={() => (mode = 'script')}>Script</button>
+      <button role="radio" aria-checked={mode === 'script'} class:on={mode === 'script'} class:locked={!scriptsOn} aria-disabled={!scriptsOn}
+        onclick={() => (scriptsOn ? (mode = 'script') : (needScripts = true))}>Script</button>
     </div>
     <button class="x" aria-label="Close" onclick={close}><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
   </header>
@@ -343,7 +356,9 @@
       <nav class="palette" aria-label="Blocks">
         <span class="lab">Add a block</span>
         {#each BLOCKS as b}
-          <button class="pick" title="Click to add, or drag it onto the canvas" onpointerdown={(e) => downPick(e, b.kind)} onclick={() => { if (!justDropped) add(b.kind); }}>
+          {@const locked = b.kind === 'AutoHotkey' && !scriptsOn}
+          <button class="pick" class:locked aria-disabled={locked} title={locked ? 'Scripts are not allowed yet' : 'Click to add, or drag it onto the canvas'}
+            onpointerdown={(e) => { if (!locked) downPick(e, b.kind); }} onclick={() => { if (locked) needScripts = true; else if (!justDropped) add(b.kind); }}>
             <span class="ico"><svg viewBox="0 0 24 24">{@html ICON[b.kind]}</svg></span>
             <span class="pt"><b>{b.name}</b><small>{b.hint}</small></span>
           </button>
@@ -500,6 +515,19 @@
   </footer>
 </div>
 
+{#if needScripts}
+  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+  <div class="gatescrim" onclick={() => (needScripts = false)}></div>
+  <div class="gate" role="alertdialog" aria-labelledby="gate-t" aria-describedby="gate-d">
+    <b id="gate-t">Scripts are not allowed yet</b>
+    <p id="gate-d">A script can do anything a program can, so it stays off until you allow it. Turn on <b>Allow scripts</b> in Settings to use it. Your steps here are kept.</p>
+    <div class="gbtns">
+      <button class="ghost" onclick={() => (needScripts = false)}>Not now</button>
+      <button class="save" onclick={goAllowScripts}>Go to Settings</button>
+    </div>
+  </div>
+{/if}
+
 {#if carry?.moved}
   <div class="carried" style="left: {carry.x}px; top: {carry.y}px"><span class="ico"><svg viewBox="0 0 24 24">{@html ICON[carry.kind]}</svg></span><b>{NAME[carry.kind]}</b></div>
 {/if}
@@ -527,6 +555,15 @@
   .palette .lab { margin: 0 6px 4px; }
   .pick { display: flex; align-items: center; gap: 10px; padding: 8px; border: 1px solid transparent; border-radius: var(--r-row); background: transparent; color: var(--ink); text-align: left; transition: background-color .2s var(--ease), border-color .2s var(--ease); }
   .pick:hover { background: var(--sunk, var(--hair)); border-color: var(--line); }
+  .pick.locked, .switch button.locked { opacity: .45; filter: grayscale(1); cursor: not-allowed; }
+  .gatescrim { position: fixed; inset: 0; z-index: 70; background: rgba(0, 0, 0, .2); }
+  .gate { position: fixed; z-index: 71; top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(400px, calc(100vw - 40px)); padding: 24px; border-radius: var(--r-panel); border: 1px solid var(--line); background: var(--surface); box-shadow: 0 24px 60px var(--shadow); display: flex; flex-direction: column; gap: 8px; }
+  .gate > b { font-size: 18px; font-weight: 700; letter-spacing: -.02em; }
+  .gate p { margin: 0; font-size: 14px; line-height: 1.5; color: var(--muted); }
+  .gate p b { color: var(--ink); font-weight: 600; }
+  .gbtns { display: flex; justify-content: flex-end; gap: 10px; margin-top: 12px; }
+  .gbtns button { height: 38px; padding: 0 18px; border-radius: var(--r-pill); font-size: 13px; font-weight: 600; }
+  .gbtns .ghost { color: var(--ink); border-width: 1px; }
   .pt { display: flex; flex-direction: column; min-width: 0; }
   .pt b { font-size: 13px; font-weight: 600; }
   .pt small { font-size: 11px; color: var(--muted); }

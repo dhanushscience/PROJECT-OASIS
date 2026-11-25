@@ -16,6 +16,8 @@
     Off: { tone: 'off', text: 'Interface off', sub: 'switched off in Input' },
   };
   const WAKE = 'If it stays like this, press a button on the OASIS interface to wake it.';
+  // A refused link says why instead (e.g. hold Button 1 + 3 to pair again).
+  const hint = $derived(status.engine?.pad_refused ?? WAKE);
 
   const engine = $derived(status.engine);
   const known = $derived(
@@ -38,7 +40,7 @@
   );
 </script>
 
-<button type="button" class="card" class:low data-guide="device" aria-label={label} title={pad && engine?.pad === 'Scanning' ? WAKE : 'Open Input'} onclick={() => onpick?.('input')}>
+<button type="button" class="card" class:low data-guide="device" aria-label={label} title={pad && engine?.pad === 'Scanning' ? hint : 'Open Input'} onclick={() => onpick?.('input')}>
   <span class="col">
     <span class="lab">{pad ? 'Battery' : 'Keyboard'}</span>
     {#if pad}
@@ -62,7 +64,7 @@
     </span>
     <span class="cap">{pad && keys ? 'Interface + Keys' : pad ? 'Interface' : 'Keys'}</span>
   </span>
-  <span id="padHint" class="sr">{pad && engine?.pad === 'Scanning' ? WAKE : ''}</span>
+  <span id="padHint" class="sr">{pad && engine?.pad === 'Scanning' ? hint : ''}</span>
 </button>
 
 <style>

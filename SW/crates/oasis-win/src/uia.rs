@@ -37,7 +37,8 @@ struct FieldsRequest {
 enum Request {
     Fields(FieldsRequest),
     /// Is keyboard focus in a text field of some other program?
-    EditableFocus(Sender<bool>),
+    /// `None`: it could not tell (see [`classify_untyped`]).
+    EditableFocus(Sender<Option<bool>>),
     /// The whole text of the field that has keyboard focus.
     FocusedText(Sender<Option<String>>),
     /// The focused control and its ancestors in a window (panel detection).
@@ -79,7 +80,7 @@ impl FieldReader {
                             let _ = reply.send(nodes);
                         }
                         Request::EditableFocus(reply) => {
-                            let _ = reply.send(worker_editable_focus(&mut automation).unwrap_or(false));
+                            let _ = reply.send(worker_editable_focus(&mut automation).unwrap_or(None));
                         }
                         Request::FocusedText(reply) => {
                             let _ = reply.send(worker_focused_text(&mut automation).ok().flatten());
@@ -163,13 +164,13 @@ impl FieldReader {
     /// Whether keyboard focus is on, or inside, an editable text field of another program (the
     /// target for dictation). Port of `Services/Voice/EditableFocusProbe.cs`. False if UI
     /// Automation does not answer within `timeout`: a slow or hung program must never delay a
-    /// push-to-talk press.
-    pub fn editable_focus(&self, timeout: Duration) -> bool {
+    /// push-to-talk press. `Some(true)` / `Some(false)`: a text field / plainly something else;
+    /// `None`: it could not tell (no answer in time, an error, or only a window or page container
+    /// has the focus, as in a browser page before its accessibility tree is up).
+    pub fn editable_focus(&self, timeout: Duration) -> Option<bool> {
         let (reply, answer) = mpsc::channel();
-        if self.requests.send(Request::EditableFocus(reply)).is_err() {
-            return false;
-        }
-        answer.recv_timeout(timeout).unwrap_or(false)
+        self.requests.send(Request::EditableFocus(reply)).ok()?;
+        answer.recv_timeout(timeout).ok().flatten()
     }
 
     /// The whole text of the focused text field of another program, to see what the person changed
@@ -220,28 +221,43 @@ fn ensure_automation(automation: &mut Option<IUIAutomation>) -> windows::core::R
 }
 
 #[allow(unsafe_code)]
-fn worker_editable_focus(automation: &mut Option<IUIAutomation>) -> windows::core::Result<bool> {
+fn worker_editable_focus(automation: &mut Option<IUIAutomation>) -> windows::core::Result<Option<bool>> {
     let ui = ensure_automation(automation)?;
     // SAFETY: element calls on live elements from this thread; any failure is a "no".
     unsafe {
         let focused = ui.GetFocusedElement()?;
         if belongs_to_this_program(ui, &focused) {
-            return Ok(false);
+            return Ok(Some(false));
         }
         if is_editable(&focused) {
-            return Ok(true);
+            return Ok(Some(true));
         }
+        let control = focused.CurrentControlType().map(|t| t.0).unwrap_or(0);
         let walker = ui.RawViewWalker()?;
         let mut current = focused;
         for depth in 0..MAX_ANCESTOR_DEPTH {
             let Ok(parent) = walker.GetParentElement(&current) else { break };
             if depth > 0 && is_editable(&parent) {
-                return Ok(true);
+                return Ok(Some(true));
             }
             current = parent;
         }
+        Ok(classify_untyped(control))
     }
-    Ok(false)
+}
+
+/// UI Automation control types that are plainly not a place to type: a button, a menu entry, a
+/// list or tree item, a tab, a link, a slider and the like.
+const NOT_TEXT: [i32; 15] = [
+    50000, 50002, 50005, 50006, 50007, 50009, 50010, 50011, 50015, 50018, 50019, 50021, 50023, 50024, 50031,
+];
+
+/// What a focused control that is not editable says about the caret: `Some(false)` for a control
+/// that is plainly not text, `None` (unknown) for anything else (a window, a pane, a custom control,
+/// a group: what a browser or Electron page reports before its accessibility tree is up, though a
+/// caret may blink in it).
+fn classify_untyped(control: i32) -> Option<bool> {
+    NOT_TEXT.contains(&control).then_some(false)
 }
 
 /// Longest field text read; a bigger document is skipped.
@@ -296,7 +312,16 @@ unsafe fn is_editable(element: &windows::Win32::UI::Accessibility::IUIAutomation
             return true;
         }
         let class = element.CurrentClassName().map(|c| c.to_string().to_lowercase()).unwrap_or_default();
-        class.contains("richedit") || class.contains("textbox") || class == "edit" || class.contains("scintilla") || class.contains("notepad")
+        if class.contains("richedit") || class.contains("textbox") || class == "edit" || class.contains("scintilla") || class.contains("notepad") {
+            return true;
+        }
+        // Chat boxes and editors built on Electron, the browser or a custom toolkit often report a
+        // plain control type but a writable value: that is a place that takes typed text.
+        element
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .and_then(|pattern| pattern.cast::<IUIAutomationValuePattern>())
+            .and_then(|value| value.CurrentIsReadOnly())
+            .is_ok_and(|read_only| !read_only.as_bool())
     }
 }
 
@@ -326,6 +351,17 @@ unsafe fn belongs_to_this_program(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_plainly_non_text_controls_say_no_the_rest_cannot_tell() {
+        for button_menu_item_link in [50000, 50011, 50005, 50007, 50019] {
+            assert_eq!(classify_untyped(button_menu_item_link), Some(false), "{button_menu_item_link}");
+        }
+        // Window, pane, custom, group, text, document, none: the caret may still be in a box.
+        for container in [50032, 50033, 50025, 50026, 50020, 50030, 0] {
+            assert_eq!(classify_untyped(container), None, "{container}");
+        }
+    }
 
     #[test]
     fn a_window_that_does_not_exist_gives_no_fields_and_does_not_hang() {

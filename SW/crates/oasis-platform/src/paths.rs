@@ -96,6 +96,20 @@ impl OasisPaths {
     pub fn profiles_signature(&self) -> PathBuf {
         self.profiles_dir.join("profiles.sig")
     }
+    /// What OASIS learned from "command or text?" answers, beside the profiles, signed like them.
+    pub fn intent_learning(&self) -> PathBuf {
+        self.profiles_dir.join("intent_learning.json")
+    }
+    pub fn intent_learning_signature(&self) -> PathBuf {
+        self.profiles_dir.join("intent_learning.sig")
+    }
+    /// Opt-in anonymous command examples (`intent_examples`), and the random install id beside them.
+    pub fn intent_examples(&self) -> PathBuf {
+        self.profiles_dir.join("intent_examples.jsonl")
+    }
+    pub fn intent_examples_id(&self) -> PathBuf {
+        self.profiles_dir.join("intent_examples.id")
+    }
     pub fn ble_log(&self) -> PathBuf {
         self.app_data_root.join("ble_log.txt")
     }
@@ -119,6 +133,10 @@ impl OasisPaths {
     /// for tuning the rules (owner, 2026-11-12).
     pub fn dictation_trace_log(&self) -> PathBuf {
         self.app_data_root.join("dictation-trace.log")
+    }
+    /// Smart typing's per-program memory: paste or direct typing (program names and counts only).
+    pub fn typing_methods(&self) -> PathBuf {
+        self.app_data_root.join("typing_methods.json")
     }
     pub fn crash_log(&self) -> PathBuf {
         self.app_data_root.join("crash.log")

@@ -34,6 +34,9 @@ pub(super) struct Shared {
     pub(super) use_counts: Mutex<UseCounts>,
     /// The loop's inbox: it sleeps until something arrives here or the next thing is due.
     pub(super) inbox: Sender<Input>,
+    /// What the "not sure" answers taught (`docs/VOICE_INTENT.md` §5). Locked on its own, never
+    /// while `settings` or `store` is held.
+    pub(super) learning: Mutex<LearnStore>,
 }
 
 impl Shared {
@@ -56,6 +59,10 @@ impl Shared {
 
     pub(super) fn store(&self) -> MutexGuard<'_, ProfileStore> {
         self.store.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn learning(&self) -> MutexGuard<'_, LearnStore> {
+        self.learning.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Apply an edit to a copy, save it, and only then put it in force (see `EngineHandle::change`).
@@ -118,6 +125,18 @@ impl Shared {
 
 // ---- the handle ------------------------------------------------------------------------------
 
+/// One thing learned, for Insights: `pattern` ("set volume to <N>") in `context` (Desktop, Chat,
+/// Mail, Editor, Browser, Other) was answered `label` (Command or Text) `count` times in a row;
+/// `decided`: no longer asked.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct LearnedEntry {
+    pub pattern: String,
+    pub context: String,
+    pub label: String,
+    pub count: u32,
+    pub decided: bool,
+}
+
 pub struct EngineHandle {
     shared: Arc<Shared>,
     thread: Option<JoinHandle<()>>,
@@ -147,7 +166,7 @@ impl EngineHandle {
             return Err("This button has nothing to run yet.".into());
         }
         let what = format!("{} {}", action.kind, action.value);
-        let job = Job { action, button: button as i32, what, allow_run_script: settings.allow_run_script_actions, prepare: None };
+        let job = Job { action, button: button as i32, what, allow_run_script: settings.allow_run_script_actions, prepare: None, outcome: Outcome::None };
         self.jobs.as_ref().ok_or("OASIS is stopping.")?.send(job).map_err(|_| "OASIS is stopping.".to_string())
     }
 
@@ -217,6 +236,28 @@ impl EngineHandle {
         self.shared.reload_from_disk()
     }
 
+    /// The person approved pairing with the pad of a `PadFound`: it connects and is remembered.
+    pub fn pair_pad(&self, id: &str) {
+        let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Pair(id.to_string())));
+    }
+
+    /// The person said no to the pad of a `PadFound`: it is not offered again until OASIS restarts.
+    pub fn ignore_pad(&self, id: &str) {
+        let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Ignore(id.to_string())));
+    }
+
+    /// "Pair again": forget the trusted pad (and Windows' stale pairing with it) so the pads in
+    /// range are offered. The only way a trusted pad is replaced, and only on the person's choice.
+    pub fn forget_pad(&self) {
+        let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Forget));
+    }
+
+    /// The picker was opened by hand (`on`) or closed: while on, the pads in range are offered even with a
+    /// trusted pad (which is let go of for the time being, and never replaced unless `pair_pad` is chosen).
+    pub fn browse_pads(&self, on: bool) {
+        let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Browse(on)));
+    }
+
     /// A microphone was plugged in: ask on the pad and the HUD whether to use it.
     pub fn offer_microphone(&self, name: &str) {
         let _ = self.shared.inbox.send(Input::MicOffer(name.to_string()));
@@ -243,6 +284,74 @@ impl EngineHandle {
             text: "Accepted the edited profiles.json. It will be signed again the next time settings are saved."
                 .into(),
         });
+    }
+
+    /// What OASIS learned from "not sure" answers, for Insights.
+    pub fn learned_entries(&self) -> Vec<LearnedEntry> {
+        self.shared
+            .learning()
+            .learned
+            .entries()
+            .iter()
+            .map(|e| LearnedEntry {
+                pattern: e.pattern.clone(),
+                context: format!("{:?}", e.context),
+                label: format!("{:?}", e.label),
+                count: e.count,
+                decided: e.decided(),
+            })
+            .collect()
+    }
+
+    /// Forget one learned entry (`context` as `learned_entries` names it). `false` if there was none.
+    pub fn forget_learned(&self, pattern: &str, context: &str) -> bool {
+        use oasis_core::voice::command::learn::Context;
+        let all = [Context::Desktop, Context::Chat, Context::Mail, Context::Editor, Context::Browser, Context::Other];
+        let Some(context) = all.into_iter().find(|c| format!("{c:?}") == context) else { return false };
+        let mut store = self.shared.learning();
+        let forgot = store.learned.forget(pattern, context);
+        if forgot {
+            store.save(&self.shared.paths);
+        }
+        forgot
+    }
+
+    /// Forget everything learned: back to the hand-set rules.
+    pub fn reset_learned(&self) {
+        let mut store = self.shared.learning();
+        store.learned.reset();
+        store.save(&self.shared.paths);
+    }
+
+    /// Apps OASIS types into directly (program name, pastes ignored), for Insights.
+    pub fn typed_directly(&self) -> Vec<(String, u32)> {
+        oasis_platform::smart_typing::TypingMemory::load(&self.shared.paths.typing_methods()).direct_apps()
+    }
+
+    /// Forget one app (`None`: all), so it is pasted into again.
+    pub fn forget_typing(&self, app: Option<&str>) -> std::io::Result<()> {
+        let path = self.shared.paths.typing_methods();
+        let mut memory = oasis_platform::smart_typing::TypingMemory::load(&path);
+        match app {
+            Some(app) => drop(memory.forget(app)),
+            None => memory.forget_all(),
+        }
+        memory.save(&path)
+    }
+
+    /// How many anonymous examples are kept for export.
+    pub fn examples_count(&self) -> usize {
+        oasis_platform::intent_examples::count(&self.shared.paths)
+    }
+
+    /// Write the examples to one file the tester sends by hand. Returns how many.
+    pub fn export_examples(&self, path: &std::path::Path) -> Result<usize, String> {
+        oasis_platform::intent_examples::export(&self.shared.paths, path).map_err(|e| e.to_string())
+    }
+
+    /// Delete the kept examples.
+    pub fn clear_examples(&self) -> Result<(), String> {
+        oasis_platform::intent_examples::clear(&self.shared.paths).map_err(|e| e.to_string())
     }
 
     /// Stop the loop and wait for it. Safe to call twice.
@@ -276,6 +385,8 @@ where
     let (store, settings, verified) = load_settings(&mut config, &emit)?;
     let (inbox_tx, loop_inbox) = mpsc::channel::<Input>();
 
+    let trust = TrustedDevice::load(config.paths.trusted_device());
+    let pad_trusted = trust.has_trusted_device();
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         live: AtomicBool::new(config.live && verified),
@@ -287,6 +398,7 @@ where
             profiles_loaded: settings.profiles.len(),
             live: config.live && verified,
             integrity_ok: verified,
+            pad_trusted,
             ..EngineStatus::default()
         }),
         settings: Mutex::new(settings),
@@ -297,6 +409,7 @@ where
         meetings: parts.meetings.clone(),
         reminders: Mutex::new(Reminders::load(config.paths.profiles().with_file_name("reminders.txt"))),
         use_counts: Mutex::new(UseCounts::load(config.paths.profiles().with_file_name("profile_use.json"))),
+        learning: Mutex::new(LearnStore::load(&config.paths, config.learning_integrity.take())),
         paths: config.paths.clone(),
         emit,
         inbox: inbox_tx,
@@ -309,10 +422,7 @@ where
         });
     }
 
-    let connector = PadConnector::new(
-        parts.transport,
-        TrustedDevice::load(config.paths.trusted_device()),
-    );
+    let connector = PadConnector::new(parts.transport, trust);
     let (ordered_tx, inbox) = mpsc::channel::<Job>();
     let (free_tx, free_inbox) = mpsc::channel::<Job>();
     let jobs = Jobs { ordered: ordered_tx, free: free_tx };

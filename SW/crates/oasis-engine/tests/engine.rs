@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use oasis_core::actions::{ActionBackend, MouseClick};
 use oasis_core::shortcut::Chord;
+use oasis_core::voice::Focus;
 use oasis_engine::{
     BridgeConfig,
     start, BackendContext, EngineConfig, EngineError, EngineEvent, EngineHandle, EngineParts,
@@ -228,6 +229,19 @@ impl ButtonSource for FakeButtons {
     }
 }
 
+/// A fixed key, so a test can sign (or tamper with) `intent_learning.json` itself.
+struct TestKey;
+
+impl oasis_platform::integrity::KeyProvider for TestKey {
+    fn key(&self) -> std::io::Result<Vec<u8>> {
+        Ok((1..=32).collect())
+    }
+}
+
+fn learning_signer(paths: &OasisPaths) -> oasis_platform::integrity::HmacSigner<TestKey> {
+    oasis_platform::integrity::HmacSigner::new(paths.intent_learning_signature(), TestKey)
+}
+
 struct Signature(bool);
 
 impl SettingsIntegrity for Signature {
@@ -278,6 +292,23 @@ impl Harness {
         signature_ok: bool,
         voice: Option<oasis_engine::VoiceParts>,
     ) -> Harness {
+        Harness::start_in(temp_paths(name, Some(profiles)), name, profiles, live, signature_ok, voice)
+    }
+
+    /// As `start_full`, in a data folder that is already there (and kept).
+    fn start_in(
+        paths: OasisPaths,
+        name: &str,
+        profiles: &str,
+        live: bool,
+        signature_ok: bool,
+        voice: Option<oasis_engine::VoiceParts>,
+    ) -> Harness {
+        // The fake pad is the trusted one, unless the test is about a pad that is not ("untrusted-…").
+        let untrusted = name.starts_with("untrusted-");
+        if !untrusted {
+            fs::write(paths.trusted_device(), r#"{"Address":"100"}"#).unwrap();
+        }
         let pad = FakePad::default();
         let keys = FakeButtons::default();
         let foreground = FakeForeground(Arc::new(Mutex::new(("notepad".into(), "Untitled".into(), String::new(), String::new()))));
@@ -305,11 +336,11 @@ impl Harness {
             make_backend: Box::new(move |_: BackendContext| Box::new(Recorder(Arc::clone(&log)))),
         };
         let sink = Arc::clone(&events);
-        let paths = temp_paths(name, Some(profiles));
         let engine = start(
             EngineConfig {
                 paths: paths.clone(),
                 integrity: Some(Box::new(Signature(signature_ok))),
+                learning_integrity: Some(Box::new(learning_signer(&paths))),
                 live,
                 bridge: profiles.contains("BrowserBridgePort").then(|| BridgeConfig {
                     token: "test-token".into(),
@@ -326,7 +357,9 @@ impl Harness {
         .expect("the engine starts");
 
         let harness = Harness { engine, paths, pad, keys, foreground, actions, events };
-        harness.wait(|h| h.engine.status().pad_name.is_some(), "the pad to connect");
+        if !untrusted {
+            harness.wait(|h| h.engine.status().pad_name.is_some(), "the pad to connect");
+        }
         harness
     }
 
@@ -379,6 +412,20 @@ impl Harness {
 }
 
 // ---- tests ---------------------------------------------------------------------------------
+
+#[test]
+fn an_untrusted_pad_is_offered_and_connects_only_once_the_person_pairs_it() {
+    let h = Harness::start("untrusted-pair", true, true);
+    let found = |h: &Harness| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::PadFound { id, .. } if id == "100"));
+    h.wait(found, "the pad to be offered");
+    thread::sleep(Duration::from_millis(300));
+    assert!(h.engine.status().pad_name.is_none(), "nothing connects before the person says yes");
+    assert!(!h.paths.trusted_device().exists());
+
+    h.engine.pair_pad("100");
+    h.wait(|h| h.engine.status().pad_name.is_some(), "the pad to connect");
+    assert!(fs::read_to_string(h.paths.trusted_device()).unwrap().contains("\"100\""), "remembered");
+}
 
 #[test]
 fn a_tap_runs_the_bound_action_exactly_once() {
@@ -759,7 +806,7 @@ fn without_a_profiles_file_there_is_a_clear_error() {
         meetings: None,
         buttons: None,
     };
-    let config = EngineConfig { paths: temp_paths("nofile", None), integrity: None, live: true, bridge: None, startup_setup_after: None, hold_keys_at_start: false };
+    let config = EngineConfig { paths: temp_paths("nofile", None), integrity: None, learning_integrity: None, live: true, bridge: None, startup_setup_after: None, hold_keys_at_start: false };
     match start(config, parts, |_| {}) {
         Err(EngineError::NoProfiles(path)) => assert!(path.ends_with("profiles.json")),
         other => panic!("expected NoProfiles, got {:?}", other.err()),
@@ -1184,7 +1231,7 @@ fn start_voiced(name: &str, live: bool, enabled: bool, heard_ms: usize, says: &s
             *loads_for.lock().unwrap() += 1;
             Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))
         }),
-        editable_focus: Box::new(|| true),
+        editable_focus: Box::new(|| Focus::Editable),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1236,6 +1283,7 @@ fn holding_the_talk_button_records_transcribes_and_types_what_was_said() {
 /// The pill is up before the focus question is asked (it can take 250 ms), so the user sees at once
 /// that they can talk; the decision it feeds is unchanged.
 #[test]
+#[allow(clippy::type_complexity)]
 fn the_pill_shows_before_the_focus_is_asked() {
     // The harness's event list, handed to the focus probe once the engine is up.
     let events: Arc<Mutex<Option<Arc<Mutex<Vec<EngineEvent>>>>>> = Arc::default();
@@ -1252,7 +1300,7 @@ fn the_pill_shows_before_the_focus_is_asked() {
             let list = seen.lock().unwrap().clone().expect("the engine is up");
             let shown = list.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Voice { phase } if phase == "listening"));
             asked.lock().unwrap().get_or_insert(shown);
-            true
+            Focus::Editable
         }),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
@@ -1402,7 +1450,7 @@ fn a_video_playing_in_the_browser_is_paused_while_talking_and_resumed_after() {
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Next.".into())))),
-        editable_focus: Box::new(|| true),
+        editable_focus: Box::new(|| Focus::Editable),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1452,7 +1500,7 @@ fn start_commands(name: &str, live: bool, extra: &str, says: &str) -> Voiced {
             *loads_for.lock().unwrap() += 1;
             Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))
         }),
-        editable_focus: Box::new(|| true),
+        editable_focus: Box::new(|| Focus::Editable),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1613,7 +1661,7 @@ fn a_command_does_not_run_when_the_settings_signature_is_bad() {
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Mute.".into())))),
-        editable_focus: Box::new(|| false),
+        editable_focus: Box::new(|| Focus::NotEditable),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1813,9 +1861,10 @@ fn saying_join_my_meeting_opens_the_meeting_that_is_starting() {
     v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Note { text } if text == "Joining Standup")), "the note");
 }
 
-/// The pretend PC's programs: everything is "installed" except names with "door" or "zzq" in them.
+/// The pretend PC's programs: everything is "installed" except names with "door", "zzq" or
+/// "blutooth" in them ("open blutooth" is a near miss of Bluetooth settings).
 fn pretend_installed(name: &str) -> bool {
-    !name.contains("door") && !name.contains("zzq")
+    !name.contains("door") && !name.contains("zzq") && !name.contains("blutooth")
 }
 
 /// Voice with a text field focused or not, and these programs open: `(process, window title)`.
@@ -1824,6 +1873,18 @@ fn start_gate(name: &str, text_field: bool, open: &[(&str, &str)], says: &str) -
 }
 
 fn start_gate_with(name: &str, profiles: &str, text_field: bool, open: &[(&str, &str)], says: &str) -> Voiced {
+    start_gate_seeded(name, profiles, text_field, open, says, |_| {})
+}
+
+/// As `start_gate_with`, with `seed` run on the data folder before the engine starts.
+fn start_gate_seeded(name: &str, profiles: &str, text_field: bool, open: &[(&str, &str)], says: &str, seed: impl FnOnce(&OasisPaths)) -> Voiced {
+    let focus = if text_field { Focus::Editable } else { Focus::NotEditable };
+    start_gate_probe(name, profiles, Box::new(move || focus), open, says, seed)
+}
+
+/// As `start_gate_seeded`, with the focus probe given: it answers once at the press and, when that was
+/// `Unknown`, once more when the phrase is handed over.
+fn start_gate_probe(name: &str, profiles: &str, probe: Box<dyn Fn() -> Focus + Send>, open: &[(&str, &str)], says: &str, seed: impl FnOnce(&OasisPaths)) -> Voiced {
     let mic = Arc::new(Mutex::new(MicLog::default()));
     let stt_calls = Arc::new(Mutex::new(0));
     let loads = Arc::new(Mutex::new(0));
@@ -1836,13 +1897,15 @@ fn start_gate_with(name: &str, profiles: &str, text_field: bool, open: &[(&str, 
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))),
-        editable_focus: Box::new(move || text_field),
+        editable_focus: probe,
         running_apps: Box::new(move || running.clone()),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
         app_names: Box::new(Vec::new),
     };
-    let h = Harness::start_full(name, profiles, true, true, Some(parts));
+    let paths = temp_paths(name, Some(profiles));
+    seed(&paths);
+    let h = Harness::start_in(paths, name, profiles, true, true, Some(parts));
     Voiced { h, mic, stt_calls, loads }
 }
 
@@ -1975,6 +2038,216 @@ fn with_no_text_field_quit_closes_an_open_program() {
     assert_eq!(v.h.expect_actions(1), ["close Spotify"]);
 }
 
+// ---- the "not sure" question (VOICE_INTENT §4.2) ----------------------------------------------
+
+/// Say `said` with no text field, wait for the "not sure" question, and return its three labels.
+fn ask_not_sure(name: &str, said: &str) -> Voiced {
+    let v = start_gate(name, false, &[], said);
+    hold_to_talk(&v.h);
+    v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Confirm { choices, .. } if !choices.is_empty())), "the not-sure question");
+    let outcomes = |h: &Harness| h.events.lock().unwrap().iter().filter_map(|e| if let EngineEvent::VoiceOutcome { state, .. } = e { Some(state.clone()) } else { None }).collect::<Vec<_>>();
+    assert!(outcomes(&v.h).contains(&"not_sure".to_string()), "the pill says not sure: {:?}", outcomes(&v.h));
+    thread::sleep(Duration::from_millis(200));
+    assert!(v.h.actions().is_empty(), "nothing runs or is typed before the answer: {:?}", v.h.actions());
+    v
+}
+
+fn choices(h: &Harness) -> Vec<String> {
+    h.events.lock().unwrap().iter().find_map(|e| if let EngineEvent::Confirm { choices, .. } = e { Some(choices.clone()) } else { None }).unwrap_or_default()
+}
+
+fn answered(h: &Harness, choice: &str) -> bool {
+    fs::read_to_string(h.paths.security_log()).unwrap_or_default().contains(&format!("→ {choice}"))
+}
+
+fn ended(h: &Harness, approved: bool) -> bool {
+    let events = h.events.lock().unwrap();
+    events.iter().any(|e| matches!(e, EngineEvent::ConfirmEnd { approved: a } if *a == approved))
+        && events.iter().any(|e| matches!(e, EngineEvent::VoiceOutcome { state, .. } if state == "clear"))
+}
+
+fn noted(h: &Harness, part: &str) -> bool {
+    h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Note { text } if text.contains(part)))
+}
+
+#[test]
+fn a_near_miss_asks_run_type_or_cancel_and_button_1_runs_it() {
+    let v = ask_not_sure("unsure-run", "Open blutooth.");
+    assert_eq!(choices(&v.h), ["Run “BLUETOOTH SETTINGS”", "Type it", "Cancel"]);
+    press(&v.h, 0);
+    assert_eq!(v.h.expect_actions(1), ["url ms-settings:bluetooth"]);
+    assert!(ended(&v.h, true) && answered(&v.h, "Run"));
+}
+
+#[test]
+fn a_near_miss_answered_type_it_types_into_the_same_window() {
+    let v = ask_not_sure("unsure-type", "Open blutooth.");
+    press(&v.h, 1);
+    v.h.wait(|h| h.actions().iter().any(|a| a.starts_with("paste")), "the words to be typed");
+    assert_eq!(v.h.actions(), ["paste Open blutooth. "], "typed, nothing run");
+    assert!(ended(&v.h, true) && answered(&v.h, "Type"));
+}
+
+#[test]
+fn nothing_matched_asks_type_copy_or_cancel_and_copy_it_only_copies() {
+    let v = ask_not_sure("unsure-copy", "Open the door.");
+    assert_eq!(choices(&v.h), ["Type it", "Copy it", "Cancel"]);
+    press(&v.h, 1);
+    v.h.wait(|h| noted(h, "clipboard"), "the clipboard note");
+    thread::sleep(Duration::from_millis(300));
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+    assert!(ended(&v.h, true) && answered(&v.h, "Copy"));
+}
+
+#[test]
+fn button_3_cancels_the_not_sure_question() {
+    let v = ask_not_sure("unsure-cancel", "Open blutooth.");
+    press(&v.h, 2);
+    v.h.wait(|h| ended(h, false), "the question to end");
+    thread::sleep(Duration::from_millis(300));
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+    assert!(commands(&v.h).contains(&("BLUETOOTH SETTINGS".to_string(), "cancelled".to_string())));
+    assert!(answered(&v.h, "Cancel"));
+}
+
+#[test]
+fn an_unanswered_not_sure_question_cancels_after_10_seconds_and_keeps_the_words() {
+    let v = ask_not_sure("unsure-timeout", "Open blutooth.");
+    let asked = Instant::now();
+    v.h.wait(|h| ended(h, false), "the question to time out");
+    assert!(asked.elapsed() >= Duration::from_secs(9), "waited {:?}", asked.elapsed());
+    // The note and the answer are emitted just after the question ends: wait for them, not race them.
+    v.h.wait(|h| noted(h, "on the clipboard") && answered(h, "Timeout"), "the clipboard note and the timeout answer");
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+}
+
+#[test]
+fn type_it_does_not_type_into_another_window() {
+    let v = ask_not_sure("unsure-window", "Open the door.");
+    v.h.focus("chrome", "Inbox - Google Chrome", "");
+    press(&v.h, 0);
+    v.h.wait(|h| noted(h, "Another window"), "the note");
+    thread::sleep(Duration::from_millis(300));
+    assert!(v.h.actions().is_empty(), "nothing typed into the other window: {:?}", v.h.actions());
+    assert!(answered(&v.h, "Type"));
+}
+
+// ---- learning from the answers (VOICE_INTENT §5) ------------------------------------------------
+
+fn questions(h: &Harness) -> usize {
+    h.events.lock().unwrap().iter().filter(|e| matches!(e, EngineEvent::Confirm { choices, .. } if !choices.is_empty())).count()
+}
+
+/// Say it again on the same engine and wait for question number `n`.
+fn asked_again(v: &Voiced, n: usize) {
+    hold_to_talk(&v.h);
+    v.h.wait(|h| questions(h) == n, "the question again");
+}
+
+#[test]
+fn two_same_answers_and_the_third_time_runs_without_asking() {
+    let v = ask_not_sure("learn-two", "Open blutooth.");
+    press(&v.h, 0);
+    v.h.wait(|h| h.actions().len() == 1, "the first run");
+    asked_again(&v, 2);
+    press(&v.h, 0);
+    v.h.wait(|h| h.actions().len() == 2, "the second run");
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(3), ["url ms-settings:bluetooth"; 3]);
+    assert_eq!(questions(&v.h), 2, "the third time was not asked");
+    let learned = v.h.engine.learned_entries();
+    assert!(learned.len() == 1 && learned[0].decided && learned[0].label == "Command" && learned[0].context == "Desktop", "{learned:?}");
+    assert!(v.h.paths.intent_learning().exists() && v.h.paths.intent_learning_signature().exists(), "saved and signed");
+    assert!(!v.h.paths.intent_examples().exists(), "sharing is off by default: no example kept");
+    // Insights can forget it: asked again.
+    assert!(v.h.engine.forget_learned(&learned[0].pattern, "Desktop"));
+    asked_again(&v, 3);
+}
+
+#[test]
+fn an_opposite_answer_puts_it_back_to_asking() {
+    let v = ask_not_sure("learn-opposite", "Open blutooth.");
+    press(&v.h, 0);
+    v.h.wait(|h| h.actions().len() == 1, "the run");
+    asked_again(&v, 2);
+    press(&v.h, 1);
+    v.h.wait(|h| h.actions().len() == 2, "the words to be typed");
+    asked_again(&v, 3);
+    let learned = v.h.engine.learned_entries();
+    assert!(learned.len() == 1 && !learned[0].decided && learned[0].label == "Text", "{learned:?}");
+}
+
+#[test]
+fn cancel_teaches_nothing() {
+    let v = ask_not_sure("learn-cancel", "Open blutooth.");
+    let cancels = |h: &Harness| commands(h).iter().filter(|(_, outcome)| outcome == "cancelled").count();
+    press(&v.h, 2);
+    v.h.wait(|h| cancels(h) == 1, "the cancel");
+    asked_again(&v, 2);
+    press(&v.h, 2);
+    v.h.wait(|h| cancels(h) == 2, "the second cancel");
+    asked_again(&v, 3);
+    assert!(v.h.engine.learned_entries().is_empty());
+    assert!(!v.h.paths.intent_learning().exists(), "nothing learned, nothing written");
+    assert!(v.h.actions().is_empty());
+}
+
+/// Save a learning file in which each pattern was answered "command" many times on the desktop.
+fn seed_learning(paths: &OasisPaths, patterns: &[&str]) {
+    use oasis_core::voice::command::learn::{Context, Label, Learned, Signal};
+    let mut l = Learned::default();
+    for p in patterns {
+        for _ in 0..50 {
+            l.answer(Some(p), Context::Desktop, &[1.0; oasis_core::voice::command::intent::N_FEATURES], Label::Command, Signal::Choice);
+        }
+    }
+    oasis_platform::intent_learning::save(paths, &learning_signer(paths), &l).unwrap();
+}
+
+#[test]
+fn a_risky_action_still_asks_after_any_amount_of_learning() {
+    let seed = |p: &OasisPaths| seed_learning(p, &["<APP>", "quit <APP>", "quit spotify"]);
+    let v = start_gate_seeded("learn-risky", &voice_profiles(true), false, &[("Spotify", "Spotify Premium")], "Quit Spotify.", seed);
+    assert!(v.h.engine.learned_entries().iter().all(|e| e.decided), "the file was loaded");
+    say_and_settle(&v);
+    v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Confirm { .. })), "the question");
+    thread::sleep(Duration::from_millis(300));
+    assert!(v.h.actions().is_empty(), "nothing closes before the answer: {:?}", v.h.actions());
+}
+
+#[test]
+fn a_learning_file_changed_outside_oasis_starts_empty() {
+    let seed = |p: &OasisPaths| {
+        seed_learning(p, &["open <APP>"]);
+        let text = fs::read_to_string(p.intent_learning()).unwrap().replace("\"Command\"", "\"Text\"");
+        fs::write(p.intent_learning(), text).unwrap();
+    };
+    let v = start_gate_seeded("learn-tamper", &voice_profiles(true), false, &[], "Open blutooth.", seed);
+    assert!(v.h.engine.learned_entries().is_empty());
+    let log = fs::read_to_string(v.h.paths.security_log()).unwrap_or_default();
+    assert!(log.contains("changed outside OASIS"), "{log}");
+}
+
+#[test]
+fn with_sharing_on_an_answer_keeps_one_example_without_the_words() {
+    let profiles = voice_profiles(true).replace("\"Enabled\": true,", "\"Enabled\": true, \"ShareExamples\": true,");
+    let v = start_gate_with("learn-share", &profiles, false, &[], "Open blutooth.");
+    hold_to_talk(&v.h);
+    v.h.wait(|h| questions(h) == 1, "the question");
+    press(&v.h, 0);
+    v.h.wait(|h| h.engine.examples_count() == 1, "the example");
+    let text = fs::read_to_string(v.h.paths.intent_examples()).unwrap();
+    assert!(!text.contains("Open blutooth."), "{text}");
+    let record: serde_json::Value = serde_json::from_str(text.trim()).unwrap();
+    let mut keys: Vec<&str> = record.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["app_version", "chosen", "confidence", "context", "features", "install_id", "pattern", "predicted", "signal"]);
+    let out = v.h.paths.intent_examples().with_file_name("export.json");
+    assert_eq!(v.h.engine.export_examples(&out), Ok(1));
+    v.h.engine.clear_examples().unwrap();
+    assert_eq!(v.h.engine.examples_count(), 0);
+}
+
 /// Voice settings with two fragments, and `extra` more fields in the Voice section.
 fn fragment_profiles(extra: &str) -> String {
     voice_profiles(true).replace(
@@ -2063,7 +2336,7 @@ fn start_talking(name: &str, pause_ms: usize, pieces: &Arc<Mutex<Vec<usize>>>, s
         make_mic: Box::new(move |_| Box::new(TalkingMic(false, pause_ms))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(PieceStt(Arc::clone(&for_stt), script.clone())))),
-        editable_focus: Box::new(|| true),
+        editable_focus: Box::new(|| Focus::Editable),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -2104,12 +2377,14 @@ fn a_long_pause_alone_is_not_a_new_paragraph() {
 
 #[test]
 fn dictation_follows_the_style_of_the_app_in_front() {
-    let chat = start_gate("style-chat", true, &[], "sounds good see you there");
+    // Emoji off, so the chat-app default (Light) does not add a sign-off to the phrase.
+    let no_emoji = voice_profiles(true).replace("\"Enabled\": true,", "\"Enabled\": true, \"EmojiLevel\": 0,");
+    let chat = start_gate_with("style-chat", &no_emoji, true, &[], "sounds good see you there");
     chat.h.focus("WhatsApp", "WhatsApp", "");
     say_and_settle(&chat);
     assert_eq!(chat.h.actions(), ["paste Sounds good see you there "], "no closing full stop in chat");
 
-    let code = start_gate("style-code", true, &[], "let total equals two");
+    let code = start_gate_with("style-code", &no_emoji, true, &[], "let total equals two");
     code.h.focus("cmd", "Command Prompt", "");
     say_and_settle(&code);
     assert_eq!(code.h.actions(), ["paste let total equals two "], "exact in a terminal");
@@ -2267,4 +2542,33 @@ fn open_the_chrome_window_opens_chrome() {
     let v = start_commands("win-open-the", true, COMMAND_MODE, "Open the Chrome window.");
     hold_to_talk(&v.h);
     assert_eq!(v.h.expect_actions(1), ["app chrome"]);
+}
+
+#[test]
+fn with_the_focus_unknown_short_plain_talk_is_typed_but_a_missed_command_is_not() {
+    let unknown = || -> Box<dyn Fn() -> Focus + Send> { Box::new(|| Focus::Unknown) };
+    // The owner's report: the caret blinks, the probe cannot see the box, "heard" showed and nothing typed.
+    let v = start_gate_probe("focus-unknown-typed", &voice_profiles(true), unknown(), &[], "Is it working.", |_| {});
+    say_and_settle(&v);
+    assert_eq!(v.h.actions(), ["paste Is it working? "]);
+    // A command that missed is still never typed.
+    let v = start_gate_probe("focus-unknown-door", &voice_profiles(true), unknown(), &[], "Open the door.", |_| {});
+    say_and_settle(&v);
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+    assert_eq!(commands(&v.h), [(String::new(), "no_match".to_string())]);
+}
+
+#[test]
+fn the_second_look_at_an_unknown_focus_finds_the_text_box() {
+    // Unknown at the press (the app was still opening), a text field by the time the phrase is in:
+    // "Open the door." is then text in a field, as it is in any text field.
+    let calls = Arc::new(Mutex::new(0));
+    let probe: Box<dyn Fn() -> Focus + Send> = Box::new(move || {
+        let mut n = calls.lock().unwrap();
+        *n += 1;
+        if *n == 1 { Focus::Unknown } else { Focus::Editable }
+    });
+    let v = start_gate_probe("focus-second-look", &voice_profiles(true), probe, &[], "Open the door.", |_| {});
+    say_and_settle(&v);
+    assert_eq!(v.h.actions(), ["paste Open the door. "]);
 }

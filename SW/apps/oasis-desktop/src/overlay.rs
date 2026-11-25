@@ -390,7 +390,7 @@ mod tests {
             height: 768.0,
         };
         let k = size_factor(small, MAIN);
-        assert!(k < 1.0 && k >= 0.7);
+        assert!((0.7..1.0).contains(&k));
         let (x, y) = follow_position(
             Some((1536.0 - w, 864.0 - h)),
             &[MAIN, small],

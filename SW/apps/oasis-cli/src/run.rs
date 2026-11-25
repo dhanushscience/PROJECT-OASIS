@@ -36,7 +36,9 @@ pub fn run(args: &[String]) -> ExitCode {
         EngineEvent::PadStatus { status } => println!("pad: {status}"),
         EngineEvent::PadConnected { name } => println!("pad: connected to {name}"),
         EngineEvent::PadLost => println!("pad: link lost"),
+        EngineEvent::PadFound { id, name, .. } => println!("pad: found {name} (id {id}); pair it from the OASIS window"),
         EngineEvent::PadUnavailable { reason } => println!("pad: {reason}"),
+        EngineEvent::PadPairFailed { reason, .. } => println!("pad: pairing did not work: {reason}"),
         EngineEvent::Battery { percent, charging, .. } => {
             println!("pad: battery {percent}%{}", if charging { " (charging)" } else { "" });
         }
@@ -75,7 +77,7 @@ pub fn run(args: &[String]) -> ExitCode {
             println!("heard: \"{text}\"{}", if typed { "  (typed)" } else { "  (not typed)" });
         }
         EngineEvent::PadButton { .. } | EngineEvent::HideLabels | EngineEvent::VoiceLevel { .. } => {}
-        EngineEvent::SettingsChanged | EngineEvent::Stopped | EngineEvent::MicOffer { .. } => {}
+        EngineEvent::SettingsChanged | EngineEvent::Stopped | EngineEvent::MicOffer { .. } | EngineEvent::VoiceOutcome { .. } => {}
     }) {
         Ok(engine) => engine,
         Err(e) => {

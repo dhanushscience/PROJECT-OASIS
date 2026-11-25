@@ -3,7 +3,7 @@
 //! name table, bringing a freshly launched app to the front, starting programs at normal rights
 //! when OASIS runs as administrator, the clipboard for `PasteText`, and `JoinMeeting`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -15,14 +15,62 @@ use super::app_discovery;
 use super::input::WindowsInput;
 use crate::ports::InputInjector;
 use crate::security_log::SecurityLog;
+use crate::smart_typing::{enter_text, Typist, TypingMemory};
+use oasis_win::clipboard;
 
 const SCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// The most a paste waits for the clipboard to show the text (it normally does at once).
 const PASTE_READY_LIMIT: Duration = Duration::from_millis(120);
-/// How long after Ctrl+V the user's own clipboard text is put back. Apps read the clipboard when
-/// they handle the key; slow ones (Electron, remote desktops) take a few hundred milliseconds.
-const RESTORE_AFTER: Duration = Duration::from_millis(600);
+/// Reading the user's clipboard slower than this gets a log line (a program that renders its
+/// clipboard data on request can make it slow).
+const SLOW_CAPTURE: Duration = Duration::from_millis(150);
+
+/// The user's clipboard, taken by a paste, waiting to be put back.
+struct PendingRestore {
+    snapshot: clipboard::Snapshot,
+    /// The clipboard sequence number right after OASIS put its text there.
+    ours: u32,
+}
+
+impl PendingRestore {
+    /// Only while the clipboard still holds OASIS's text: anything copied since wins.
+    fn still_ours(&self, sequence: u32) -> bool {
+        sequence == self.ours
+    }
+
+    /// Puts the clipboard back after `wait` on its own thread; never blocks.
+    fn restore_after(self, wait: Duration) {
+        // A thread that cannot start loses the restore, never the caller.
+        let _ = std::thread::Builder::new().name("clipboard-restore".into()).spawn(move || {
+            std::thread::sleep(wait);
+            if self.still_ours(clipboard::sequence()) {
+                self.snapshot.restore();
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod restore_delay_tests {
+    use super::*;
+    use crate::smart_typing::{restore_delay, RESTORE_AFTER, RESTORE_RICH_AFTER};
+
+    #[test]
+    fn text_comes_back_quickly_but_an_image_or_files_wait_long_enough_for_a_slow_app() {
+        assert_eq!(restore_delay(&[13, 1, 16]), RESTORE_AFTER);
+        assert_eq!(restore_delay(&[13, 8]), RESTORE_RICH_AFTER, "CF_DIB: an image");
+        assert_eq!(restore_delay(&[15]), RESTORE_RICH_AFTER, "CF_HDROP: copied files");
+        assert_eq!(restore_delay(&[13, 49300]), RESTORE_RICH_AFTER, "a registered format such as HTML");
+    }
+
+    #[test]
+    fn a_clipboard_changed_meanwhile_is_never_restored() {
+        let pending = PendingRestore { snapshot: clipboard::Snapshot::text("mine"), ours: 41 };
+        assert!(pending.still_ours(41));
+        assert!(!pending.still_ours(42));
+    }
+}
 
 pub struct WindowsActions {
     input: WindowsInput,
@@ -38,6 +86,8 @@ pub struct WindowsActions {
     targets: Vec<String>,
     /// Why the last action failed, for the user (W6); read once by `take_problem`.
     problem: Option<String>,
+    /// Smart typing's memory file; `None` when smart typing is off.
+    typing_methods: Option<PathBuf>,
 }
 
 /// How long a Store app may take to show a window before the launch counts as failed.
@@ -66,7 +116,75 @@ impl WindowsActions {
             before_title: String::new(),
             targets: Vec::new(),
             problem: None,
+            typing_methods: None,
         }
+    }
+
+    /// Smart typing on, remembering per program in `path` (`OasisPaths::typing_methods`).
+    /// `None` keeps the plain paste.
+    #[must_use]
+    pub fn with_smart_typing(mut self, path: Option<PathBuf>) -> WindowsActions {
+        self.typing_methods = path;
+        self
+    }
+}
+
+impl WindowsActions {
+    /// Pastes the text: puts it on the clipboard, then sends Ctrl+V. The whole text lands at once,
+    /// however long it is. If the clipboard cannot be used, the text is typed instead so nothing
+    /// that was said is lost. What the user had copied comes back as a [`PendingRestore`] for the
+    /// caller to schedule (`None`: nothing to put back).
+    fn plain_paste(&mut self, text: &str) -> (bool, Option<PendingRestore>) {
+        // Everything the user had copied (images, files, rich text); text only if that is too big.
+        let started = Instant::now();
+        let previous = clipboard::Snapshot::capture().or_else(|| clipboard::get_text().map(|t| clipboard::Snapshot::text(&t)));
+        let took = started.elapsed();
+        if took > SLOW_CAPTURE {
+            self.security.write(&format!("Smart typing: reading the clipboard took {} ms", took.as_millis()));
+        }
+        if clipboard::set_text(text).is_err() {
+            return (self.input.type_text(text).is_ok(), None);
+        }
+        let ours = clipboard::sequence();
+        // Setting the clipboard is immediate; the old fixed 120 ms wait is only a limit now.
+        let expected = String::from_utf16_lossy(&clipboard::clipboard_units(text));
+        let started = Instant::now();
+        while clipboard::get_text().is_none_or(|t| expected.trim_end_matches('\0') != t) && started.elapsed() < PASTE_READY_LIMIT {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let pasted = Chord::parse("Ctrl+V").is_ok_and(|chord| self.input.send_shortcut(&chord).is_ok());
+        // The app reads the clipboard when it handles Ctrl+V, a moment later; the caller decides when.
+        let pending = previous.filter(|p| pasted && !p.is_empty()).map(|snapshot| PendingRestore { snapshot, ours });
+        (pasted, pending)
+    }
+
+}
+
+/// Smart typing's view of Windows: the focused field through UI Automation, the paste, the keys,
+/// and the user's clipboard waiting to go back after the last paste.
+struct WinTypist<'a>(&'a mut WindowsActions, Option<PendingRestore>);
+
+impl Typist for WinTypist<'_> {
+    fn field_text(&mut self, timeout: Duration) -> Option<String> {
+        static READER: std::sync::OnceLock<oasis_win::uia::FieldReader> = std::sync::OnceLock::new();
+        READER.get_or_init(oasis_win::uia::FieldReader::new).focused_text(timeout)
+    }
+    fn paste(&mut self, text: &str) -> (bool, Option<Vec<u32>>) {
+        let (pasted, pending) = self.0.plain_paste(text);
+        let formats = pending.as_ref().map(|p| p.snapshot.formats());
+        self.1 = pending;
+        (pasted, formats)
+    }
+    fn restore_clipboard(&mut self, after: Duration) {
+        if let Some(pending) = self.1.take() {
+            pending.restore_after(after);
+        }
+    }
+    fn type_keys(&mut self, text: &str) -> bool {
+        self.0.input.type_text(text).is_ok()
+    }
+    fn wait(&mut self, duration: Duration) {
+        std::thread::sleep(duration);
     }
 }
 
@@ -495,34 +613,24 @@ impl ActionBackend for WindowsActions {
         input::click_at(click.x, click.y, button).is_ok()
     }
 
-    /// Pastes the text: puts it on the clipboard, then sends Ctrl+V. The whole text lands at once,
-    /// however long it is. If the clipboard cannot be used, the text is typed instead so nothing
-    /// that was said is lost. Text the user had copied is put back afterwards (step 7).
+    /// Pastes the text (see [`WindowsActions::plain_paste`]). With smart typing on, a paste the
+    /// app ignored is typed instead, and an app that keeps ignoring pastes is typed into directly
+    /// (see [`crate::smart_typing`]).
     fn paste_text(&mut self, text: &str) -> bool {
-        use oasis_win::clipboard;
-        let previous = clipboard::get_text();
-        if clipboard::set_text(text).is_err() {
-            return self.input.type_text(text).is_ok();
+        let path = self.typing_methods.clone();
+        let mut memory = path.as_deref().map(TypingMemory::load).unwrap_or_default();
+        let app = path
+            .as_ref()
+            .and_then(|_| oasis_win::window::foreground_window())
+            .and_then(oasis_win::window::window_process_id)
+            .and_then(oasis_win::window::process_name)
+            .unwrap_or_default();
+        let security = self.security.clone();
+        let done = enter_text(&mut WinTypist(self, None),&mut memory, &app, text, path.is_some(), &mut |line| security.write(line));
+        if let Some(path) = path {
+            let _ = memory.save(&path);
         }
-        let ours = clipboard::sequence();
-        // Setting the clipboard is immediate; the old fixed 120 ms wait is only a limit now.
-        let expected = String::from_utf16_lossy(&clipboard::clipboard_units(text));
-        let started = Instant::now();
-        while clipboard::get_text().is_none_or(|t| expected.trim_end_matches('\0') != t) && started.elapsed() < PASTE_READY_LIMIT {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let pasted = Chord::parse("Ctrl+V").is_ok_and(|chord| self.input.send_shortcut(&chord).is_ok());
-        if let Some(previous) = previous.filter(|_| pasted) {
-            // The app reads the clipboard when it handles Ctrl+V, a moment later; only then is the
-            // user's text put back, and only if nothing else was copied meanwhile.
-            std::thread::spawn(move || {
-                std::thread::sleep(RESTORE_AFTER);
-                if clipboard::sequence() == ours {
-                    let _ = clipboard::set_text(&previous);
-                }
-            });
-        }
-        pasted
+        done
     }
 
     fn join_meeting(&mut self) -> bool {

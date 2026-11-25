@@ -32,14 +32,17 @@ struct Open {
     rate: u32,
 }
 
+/// One queued cue: the WAV, the speaker name, and the fallback player.
+type Cue = (&'static [u8], String, fn(&'static [u8]));
+
 /// Plays `wav` (16-bit PCM) on the speaker named `device` and returns at once: listing the speakers
 /// takes tens of milliseconds, so it happens on the worker, never on the caller's thread. When it
 /// cannot be started (no such speaker, odd file) the worker calls `fallback`, which plays it on the
 /// system default. A newer cue replaces one still sounding.
 pub fn play(wav: &'static [u8], device: &str, fallback: fn(&'static [u8])) {
-    static WORKER: OnceLock<Sender<(&'static [u8], String, fn(&'static [u8]))>> = OnceLock::new();
+    static WORKER: OnceLock<Sender<Cue>> = OnceLock::new();
     let tx = WORKER.get_or_init(|| {
-        let (tx, rx) = mpsc::channel::<(&'static [u8], String, fn(&'static [u8]))>();
+        let (tx, rx) = mpsc::channel::<Cue>();
         let _ = std::thread::Builder::new().name("cue-out".into()).spawn(move || {
             let mut open: Option<Open> = None;
             loop {

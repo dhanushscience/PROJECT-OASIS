@@ -9,6 +9,13 @@ Native **ESP-IDF** firmware for the Seeed XIAO ESP32-C3 — headless, always-on,
 - **Three buttons** with debounce → `BTN:{n}:D|U\n`
 - **Protocol** — `SCR:TITLE`, `SCR:B0..B2`, `SCR:THINK`, `SCR:CLR` (no local OLED required)
 
+## Pairing and bonded hosts
+
+- **No bonds** (fresh or erased pad): advertises openly; the first host pairs (Just Works, LE Secure Connections) and the bond is saved in NVS.
+- **Bonded mode** (1+ bonds, default): same advertising intervals as below, but with a filter accept list (`BLE_HCI_ADV_FILT_CONN`), so only bonded hosts can connect; anyone can still scan. A connection from a host not in the bond store is terminated at once. A bonded host reconnects with its stored key (`ble_gap_security_initiate`). A repeat pairing (host lost its key) is refused (`BLE_GAP_REPEAT_PAIRING_IGNORE`); the pad's bond is kept.
+- **Pairing mode**: hold **Button 1 + Button 3** (GPIO3 + GPIO5) together for **4 s**. The pad advertises openly (AdvFast) for **60 s**, then returns to bonded mode. Links that connect in that window may pair, or re-pair and replace their old bond. Max 3 bonds (`CONFIG_BT_NIMBLE_MAX_BONDS`); a new bond when full drops the oldest, which can only happen in pairing mode.
+- The gesture does not change normal button events: `BTN:0`/`BTN:2` down/up are still sent. Feedback is serial log only (`PAIRING MODE ON` / `Pairing mode off`).
+
 ## Power profile (headless)
 
 Tiered BLE power state machine (`power_mgr.c`):
@@ -44,7 +51,7 @@ Measure average mA per state with a multimeter or USB power meter:
 
 Set `BatteryRuntimeEstimator.ShowBatteryRuntimeEstimate = true` in OasisShell after updating `AssumedDrawMa`.
 
-Set `OASIS_HAS_DISPLAY=1` in `src/oasis_config.h` and restore display sources in `CMakeLists.txt` to re-enable the OLED build.
+Set `OASIS_HAS_DISPLAY=1` in `src/oasis_config.h` and swap `display_stub.c` for the sources in `future_hardware/oled/` (see its README) to re-enable the OLED build.
 
 ## Flash
 

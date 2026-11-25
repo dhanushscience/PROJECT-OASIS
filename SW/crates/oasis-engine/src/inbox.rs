@@ -15,6 +15,7 @@ use std::time::{Duration, Instant as StdInstant};
 
 use oasis_core::bridge::YouTubeWatchEvent;
 use oasis_core::matching::ForegroundContext;
+use oasis_core::voice::Focus;
 use oasis_core::Instant;
 use oasis_platform::pad_connector::{ConnectorEvent, PadConnector};
 use oasis_platform::ports::{ForegroundInfo, PadTransport, PlatformError, PlatformResult};
@@ -33,12 +34,27 @@ pub(crate) enum Input {
     /// The app in front, when it changed.
     Front(ForegroundInfo),
     /// The answer to a `FrontAsk::Press`, in the order asked. `None`: no read was asked for, or it failed.
-    ForPress(Option<ForegroundInfo>),
-    /// The answer to a `FrontAsk::Capture`: whether the recording is typed, and how long the
-    /// focus question took.
-    Capture { dictate: bool, focus_ms: u128 },
+    ForPress(Option<ForegroundInfo>, Option<Focus>),
+    /// The answer to a `FrontAsk::Capture`: where focus is, and how long the focus question took.
+    Capture { focus: Focus, focus_ms: u128 },
     /// A microphone was plugged in: ask on the pad whether to use it.
     MicOffer(String),
+    /// The person answered "pair with this pad?": for the pad thread.
+    PadChoice(PadAsk),
+}
+
+/// What the loop tells the pad thread.
+pub(crate) enum PadAsk {
+    /// Look for the pad (`true`) or let go of it and stop.
+    Power(bool),
+    /// Pair with this pad (a `DiscoveredPad` the person approved).
+    Pair(String),
+    /// Do not offer this pad again this session.
+    Ignore(String),
+    /// "Pair again": forget the trusted pad so the pads in range are offered.
+    Forget,
+    /// The picker was opened by hand (`true`) or closed: offer pads even with a trusted one.
+    Browse(bool),
 }
 
 /// What the loop asks the front thread. Answered one at a time, in order.
@@ -47,6 +63,9 @@ pub(crate) enum FrontAsk {
     Profiles { url: bool, panel: bool },
     /// A press is waiting: read what is in front now (`read`), or just answer in turn.
     Press { read: bool },
+    /// A finished recording: read what is in front, and look at the focus again (`again`) when it was
+    /// unknown at the press, since the app may have finished opening since.
+    Heard { again: bool },
     /// A recording is starting: typed or a command?
     Capture(Box<Settings>),
 }
@@ -56,11 +75,11 @@ pub(crate) enum FrontAsk {
 const PAD_REST: Duration = Duration::from_millis(50);
 
 /// Owns the pad connector: scans, connects, reads, and posts each event. `power` switches looking
-/// for the pad on (`true`) or off; it starts on. Ends when the loop goes away.
+/// for the pad on or off (it starts on) and passes on pairing answers. Ends when the loop goes away.
 pub(crate) fn spawn_pad<T: PadTransport + 'static>(
     mut connector: PadConnector<T>,
     start: StdInstant,
-    power: Receiver<bool>,
+    power: Receiver<PadAsk>,
     inbox: Sender<Input>,
 ) -> JoinHandle<()> {
     thread::Builder::new()
@@ -72,11 +91,35 @@ pub(crate) fn spawn_pad<T: PadTransport + 'static>(
                 // Every switch is taken before the next look. While off there is nothing to do but wait.
                 let told = if on { power.recv_timeout(rest) } else { power.recv().map_err(|_| RecvTimeoutError::Disconnected) };
                 match told {
-                    Ok(wanted) => {
+                    Ok(PadAsk::Power(wanted)) => {
                         if on && !wanted && !send(connector.pause()) {
                             return;
                         }
                         (on, rest) = (wanted, Duration::ZERO);
+                        continue;
+                    }
+                    Ok(PadAsk::Pair(id)) => {
+                        connector.pair(&id);
+                        rest = Duration::ZERO;
+                        continue;
+                    }
+                    Ok(PadAsk::Ignore(id)) => {
+                        connector.ignore(&id);
+                        continue;
+                    }
+                    Ok(PadAsk::Forget) => {
+                        if !send(connector.forget()) {
+                            return;
+                        }
+                        rest = Duration::ZERO;
+                        continue;
+                    }
+                    Ok(PadAsk::Browse(on)) => {
+                        let now = Instant::from_millis(start.elapsed().as_millis() as i64);
+                        if !send(connector.browse(on, now)) {
+                            return;
+                        }
+                        rest = Duration::ZERO;
                         continue;
                     }
                     Err(RecvTimeoutError::Disconnected) => return,
@@ -100,7 +143,7 @@ const FRONT_WATCH_EVERY: Duration = Duration::from_millis(100);
 /// Owns the reads of what is in front. Posts `Front` when it changed, and answers each ask.
 pub(crate) fn spawn_front(
     probe: Box<dyn ForegroundProbe>,
-    editable_focus: Box<dyn Fn() -> bool + Send>,
+    editable_focus: Box<dyn Fn() -> Focus + Send>,
     asks: Receiver<FrontAsk>,
     inbox: Sender<Input>,
 ) -> JoinHandle<()> {
@@ -124,15 +167,20 @@ pub(crate) fn spawn_front(
                     }
                     Ok(FrontAsk::Press { read }) => {
                         let info = if read { probe.current_for_press().ok() } else { None };
-                        (info.clone(), Some(Input::ForPress(info)))
+                        (info.clone(), Some(Input::ForPress(info, None)))
+                    }
+                    Ok(FrontAsk::Heard { again }) => {
+                        let info = probe.current_for_press().ok();
+                        let focus = if again { Some(editable_focus()) } else { None };
+                        (info.clone(), Some(Input::ForPress(info, focus)))
                     }
                     Ok(FrontAsk::Capture(settings)) => {
                         let info = probe.current().ok();
                         crate::polish::set_front_style(dictation_style(probe.as_mut()));
                         let process = info.as_ref().map(|i| ForegroundContext::from(i).app_name).unwrap_or_default();
                         let asked = StdInstant::now();
-                        let dictate = crate::voice::wants_dictation(&settings, &process, editable_focus.as_ref());
-                        (info, Some(Input::Capture { dictate, focus_ms: asked.elapsed().as_millis() }))
+                        let focus = crate::voice::wants_dictation(&settings, &process, editable_focus.as_ref());
+                        (info, Some(Input::Capture { focus, focus_ms: asked.elapsed().as_millis() }))
                     }
                 };
                 // Any read keeps the loop's idea of what is in front fresh; only a change is sent.

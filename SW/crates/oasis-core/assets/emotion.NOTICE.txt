@@ -1,0 +1,7 @@
+emotion.bin: a small bag-of-words classifier (about 0.9 MB) that picks an emoji for the mood of a sentence.
+
+Trained on GoEmotions (Google Research), licensed Apache 2.0:
+  https://github.com/google-research/google-research/tree/master/goemotions
+  Demszky et al., "GoEmotions: A Dataset of Fine-Grained Emotions", ACL 2020.
+The dataset's comments come from Reddit. About 640 hand-written Hinglish lines (original, no outside licence) were added.
+The weights file is a derived work and is shipped under Apache 2.0 with this notice.

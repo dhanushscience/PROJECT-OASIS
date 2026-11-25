@@ -3,7 +3,9 @@
   import Ico from './Ico.svelte';
   import { trackUnsaved } from '../busy.svelte.js';
   import { data, saveInput } from '../profiles.svelte.js';
-  import { status } from '../status.svelte.js';
+  import { status, refreshStatus } from '../status.svelte.js';
+  import { sure } from '../confirm.svelte.js';
+  import { OPEN_EVENT } from '../padPicker.js';
   import KeyBox from './KeyBox.svelte';
   import { sameChord } from '../actionKinds.js';
   import Switch from './Switch.svelte';
@@ -47,7 +49,7 @@
       : engine.pad === 'Off' ? 'Switched off'
       : engine.pad === 'Connected' ? `Connected${engine.battery_percent != null ? ` · battery ${engine.battery_percent}%` : ''}`
       : engine.pad === 'Unavailable' ? 'Bluetooth is off'
-      : 'Looking for the OASIS interface…',
+      : engine.pad_refused ?? 'Looking for the OASIS interface…',
   );
   /** The dot beside the OASIS interface: green when connected, amber while it looks, grey when off. */
   const padDot = $derived(engine?.pad === 'Connected' ? 'ok' : !engine || engine.pad === 'Off' ? 'off' : 'warn');
@@ -60,6 +62,15 @@
     try { await window.__TAURI__.core.invoke('bluetooth_turn_on'); btNote = 'Bluetooth is turning on. Searching for the OASIS interface…'; }
     catch (e) { btNote = String(e); }
     setTimeout(() => (btBusy = false), 6000); // the pad connector retries by itself every few seconds
+  }
+
+  // The picker lives in PadPairPrompt; this only asks it to open.
+  const openPicker = () => window.dispatchEvent(new Event(OPEN_EVENT));
+  async function removePad() {
+    if (!(await sure({ title: 'Remove the OASIS interface from this PC?', body: 'You can pair it again any time.', yes: 'Remove', keep: 'Keep it' }))) return;
+    try { await window.__TAURI__.core.invoke('forget_pad'); } catch (e) { btNote = String(e); }
+    await refreshStatus();
+    setTimeout(refreshStatus, 400); // the pad thread answers a moment later
   }
 
   /** The ways that are coming later: shown, so people know the OASIS interface is not the only future. */
@@ -79,9 +90,15 @@
         <div class="rname">OASIS interface</div>
         <div class="hint"><span class="dot {padDot}" aria-hidden="true"></span>{draft.hardware ? padLine : 'Off'}{#if draft.hardware && engine?.pad === 'Connected' && engine.pad_name} · {engine.pad_name}{/if}</div>
       </div>
-      {#if draft.hardware && engine?.pad === 'Unavailable'}
-        <button class="quiet small" onclick={turnOnBluetooth} disabled={btBusy}>{btBusy ? 'Turning on…' : 'Turn on Bluetooth'}</button>
-      {/if}
+      <div class="acts">
+        {#if draft.hardware && engine?.pad === 'Unavailable'}
+          <button class="quiet small" onclick={turnOnBluetooth} disabled={btBusy}>{btBusy ? 'Turning on…' : 'Turn on Bluetooth'}</button>
+        {/if}
+        {#if draft.hardware && engine && engine.pad !== 'Unavailable'}
+          <button class="quiet small" onclick={openPicker}>{engine.pad_trusted ? 'Pair another pad' : 'Pair a pad'}</button>
+          {#if engine.pad_trusted}<button class="quiet small" onclick={removePad}>Remove this pad</button>{/if}
+        {/if}
+      </div>
       <Switch checked={draft.hardware} label="OASIS interface" onchange={(on) => flip('hardware', on)} />
     </div>
     {#if btNote}<p class="note" role="status">{btNote}</p>{/if}
@@ -151,6 +168,7 @@
   .gh { margin: 0 0 12px; font-size: 13px; line-height: 1.45; color: var(--muted); max-width: 68ch; }
   /* the two ways to press: one slim row each, just a name and a line of state */
   .mrow { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 9px 0; }
+  .acts { display: flex; gap: 8px; }
   .mrow + .mrow, .note + .mrow { border-top: 1px solid var(--hair); }
   .ico { width: 32px; height: 32px; padding: 7px; border-radius: 9px; background: var(--hair); fill: none; stroke: var(--ink); stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   .rname { font-size: 14px; font-weight: 600; }

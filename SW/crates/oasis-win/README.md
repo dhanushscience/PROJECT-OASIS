@@ -13,7 +13,7 @@ Safe wrappers over the Win32 calls OASIS needs (`windows-sys`, plus the `windows
 - `job`: `usage` (private memory and handle count of a process), `end_with_this_process` (a helper program such as the polish server ends when OASIS ends, however it ends), `end_strays` (ends copies left by an older OASIS).
 - `clipboard`: `set_text` (kept out of Windows clipboard history, cloud clipboard sync and clipboard managers that honour the flags; retried up to 10 times when busy), `get_text`, `sequence`, `clipboard_units`, `ClipboardError`.
 - `shell`: `open`, `shortcut_target`, `default_browser`, `ask_yes_no`.
-- `uia`: `FieldReader` (`edit_fields`, `editable_focus`, `focused_text`, `focus_chain`, `scan_window`). `uia_panel`: `focus_chain`, `scan_window`, `control_type_name`, `RawNode`, `RawScanNode`.
+- `uia`: `FieldReader` (`edit_fields`, `editable_focus` (`Some(true/false)`, or `None` when it cannot tell), `focused_text`, `focus_chain`, `scan_window`). `uia_panel`: `focus_chain`, `scan_window`, `control_type_name`, `RawNode`, `RawScanNode`.
 - `hardware::read` (`Hardware`), `network::connection` (`Connection`), `power::status` (`Power`).
 - `system`: `is_elevated`, `current_user_sid`, `run_elevated_and_wait`, `SingleInstance` (`try_own`, `is_held`, `signal_show`, `watch_show_requests`), `run_key_value`, `set_run_key_value`, `app_paths`, `utc_offset_seconds`, `beep`, `default_browser_exe`, `executable_of`, `play_wav`.
 - `audio`: `play_wav_blocking`, `stop`. `media`: `pause_playing`, `resume`.

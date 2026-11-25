@@ -22,6 +22,8 @@ pub mod crash_log;
 pub mod extension_install;
 pub mod foreground;
 pub mod integrity;
+pub mod intent_examples;
+pub mod intent_learning;
 pub mod pad_connector;
 pub mod paths;
 pub mod ports;
@@ -29,6 +31,7 @@ pub mod profile_icons;
 pub mod profile_store;
 pub mod secrets;
 pub mod security_log;
+pub mod smart_typing;
 pub mod trusted_device;
 
 #[cfg(target_os = "linux")]

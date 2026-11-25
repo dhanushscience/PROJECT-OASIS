@@ -24,7 +24,7 @@ those into `BeginRequested` / `EndRequested` here. Speech-to-text results arrive
 - Dictation keeps the mic open through processing (live transcript); commands close it at once.
 
 ## Interface
-Re-exports in `mod.rs`: `VoiceActionPolicy`, `MediaDuckPolicy`, `MediaPlayback`, and `reduce`, `VoiceEffect`, `VoiceEvent`, `VoiceSessionConfig`, `VoiceState`, `VoiceTransition`, `MAX_CAPTURE_TIMER`, `MAX_UTTERANCE`. `models`, `placement` and `self_check` are `pub` modules reached by path. Subfolder: [`command/`](./command/README.md).
+Defined in `mod.rs`: `Focus` (where keyboard focus was: `Editable`, `NotEditable`, `Unknown`). Re-exports in `mod.rs`: `VoiceActionPolicy`, `MediaDuckPolicy`, `MediaPlayback`, and `reduce`, `VoiceEffect`, `VoiceEvent`, `VoiceSessionConfig`, `VoiceState`, `VoiceTransition`, `MAX_CAPTURE_TIMER`, `MAX_UTTERANCE`. `models`, `placement` and `self_check` are `pub` modules reached by path. Subfolder: [`command/`](./command/README.md).
 
 | File | Contents |
 |---|---|

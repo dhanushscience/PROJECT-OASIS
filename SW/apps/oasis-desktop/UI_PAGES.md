@@ -7,7 +7,7 @@ The pages Tauri packs (`frontendDist` in `tauri.conf.json`). Two kinds: pages bu
 - Built by `npm run build` in `../web/` (do not edit):
   - `app.html`: the main window.
   - `welcome.html`: the first-run window (window `welcome`).
-  - `assets/`: hashed bundles (`app-*`, `welcome-*`, `MrScience-*` shared chunk, `legacy-*` the old settings script), wiped and rebuilt each build.
+  - `assets/`: hashed bundles (`app-*`, `welcome-*`, `MrScience-*` shared chunk), wiped and rebuilt each build.
   - `fonts/`: Geist and Geist Mono (`OFL-Geist.txt` is their licence); `oasis-logo-ink.png`, `oasis-logo-paper.png`, `oasis-pad.png`: copied from `../web/public/`.
   - `lines.js`, `mrscience.js`: copied from `../web/src/guide/` for `guide.html`.
 - Written by hand (survive a rebuild):

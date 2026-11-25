@@ -31,6 +31,9 @@ pub enum PlatformError {
     /// The device or service is not there right now (pad off, no mic, no keyring).
     Unavailable(String),
     Io(String),
+    /// The pad is there but the pairing is missing or broken (refused to pair, cannot encrypt):
+    /// the person has to pair it again. The text says how.
+    NotPaired(String),
 }
 
 impl fmt::Display for PlatformError {
@@ -39,7 +42,8 @@ impl fmt::Display for PlatformError {
             PlatformError::Unsupported(s)
             | PlatformError::PermissionNeeded(s)
             | PlatformError::Unavailable(s)
-            | PlatformError::Io(s) => f.write_str(s),
+            | PlatformError::Io(s)
+            | PlatformError::NotPaired(s) => f.write_str(s),
         }
     }
 }
@@ -143,6 +147,9 @@ pub trait PadTransport: Send {
     fn write(&mut self, wire: &str) -> PlatformResult<()>;
     /// Wait up to `timeout` for the next TX notification. `Ok(None)` on timeout.
     fn next_notification(&mut self, timeout: Duration) -> PlatformResult<Option<Vec<u8>>>;
+    /// Drop the OS's own pairing with pad `id` (a stale bond), so it can pair afresh. Local and
+    /// quick; best effort. Default: nothing to drop.
+    fn forget(&mut self, _id: &str) {}
 }
 
 /// What the user is looking at — drives profile switching.

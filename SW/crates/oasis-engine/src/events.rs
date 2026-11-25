@@ -24,6 +24,13 @@ pub enum EngineEvent {
     PadStatus { status: String },
     PadConnected { name: String },
     PadLost,
+    /// No pad is trusted yet and this one is in range: ask whether to pair with it
+    /// (`EngineHandle::pair_pad` / `ignore_pad`). Repeats every 30 s or so while unanswered.
+    PadFound { id: String, name: String, rssi: Option<i16> },
+    /// Pairing did not work. `trusted: false`: the pad picked in the pop-up could not be paired
+    /// (pick it again to retry). `trusted: true`: the trusted pad's pairing is missing or broken;
+    /// the person can choose "Pair again" (`EngineHandle::forget_pad`). Sent once per new reason.
+    PadPairFailed { id: String, reason: String, trusted: bool },
     /// Why Bluetooth cannot be used right now.
     PadUnavailable { reason: String },
     Battery { percent: u8, charging: bool, full: bool },
@@ -60,12 +67,19 @@ pub enum EngineEvent {
     VoiceCommand { heard: String, label: String, outcome: String, detail: String },
     /// Waiting for the user: button 1 runs it, button 2 cancels.
     /// `close`: the app (or "this window") a close command would shut, so the overlay can ask it in words.
-    Confirm { summary: String, close: Option<String> },
+    /// `choices`: the "not sure" question's three button labels (`docs/VOICE_INTENT.md` §4.2), for
+    /// the overlay and the pill; empty for a run / cancel question.
+    Confirm { summary: String, close: Option<String>, choices: Vec<String> },
     /// A new microphone was plugged in: button 1 uses it, button 2 keeps the current one.
     /// Ends with `ConfirmEnd`.
     MicOffer { name: String },
     /// The question above was answered or timed out.
     ConfirmEnd { approved: bool },
+    /// What the pill shows about a spoken phrase. `state`: `typing` (cleanup and polish running),
+    /// `typed` (the paste finished), `command` (`label` is running), `done` (it finished),
+    /// `failed` (`label` is the short line to show, "Couldn't open Word"), `not_sure` (waiting for a
+    /// choice on the pad) or `clear` (nothing to show after all).
+    VoiceOutcome { state: String, label: String },
     /// What was heard. `typed` is whether it was typed into the focused app (not in preview).
     Transcript { text: String, typed: bool },
     /// The browser-extension socket's status line and how many browsers are connected.
@@ -84,6 +98,10 @@ pub struct EngineStatus {
     pub running: bool,
     pub pad: String,
     pub pad_name: Option<String>,
+    /// Why the last attempt to connect the pad was refused (shown while looking); cleared on connect.
+    pub pad_refused: Option<String>,
+    /// A pad is remembered on this PC (it connects by itself); false until one is paired.
+    pub pad_trusted: bool,
     pub battery_percent: Option<u8>,
     pub charging: bool,
     pub latency_ms: Option<u32>,

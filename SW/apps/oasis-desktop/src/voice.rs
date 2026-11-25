@@ -74,17 +74,22 @@ pub fn history_delete_all(slot: State<'_, EngineSlot>) -> Result<(), String> {
     with_engine(&slot, |engine| oasis_engine::history::delete_all(&engine.paths().dictation_history_folder()))
 }
 
-/// Build the training set (audio + `metadata.jsonl`) inside the history folder and show it.
-/// Returns how many clips it holds.
+/// The lifetime numbers (words and fixes per day); they outlive the deleted dictations.
 #[tauri::command]
-pub fn history_export_dataset(slot: State<'_, EngineSlot>) -> Result<usize, String> {
-    with_engine(&slot, |engine| {
-        let (dest, n) = oasis_engine::history::export_dataset(&engine.paths().dictation_history_folder())?;
-        #[cfg(windows)]
-        let _ = oasis_win::shell::open(&dest.to_string_lossy(), None);
-        let _ = &dest;
-        Ok(n)
-    })
+pub fn history_stats(slot: State<'_, EngineSlot>) -> Result<oasis_engine::history::Stats, String> {
+    with_engine(&slot, |engine| Ok(oasis_engine::history::stats(&engine.paths().dictation_history_folder())))
+}
+
+/// What the kept dictations take on disk.
+#[tauri::command]
+pub fn history_usage(slot: State<'_, EngineSlot>) -> Result<oasis_engine::history::Usage, String> {
+    with_engine(&slot, |engine| Ok(oasis_engine::history::usage(&engine.paths().dictation_history_folder())))
+}
+
+/// Free space: forget the dictations of a range of days (`dry_run` only counts). Returns (dictations, bytes).
+#[tauri::command]
+pub fn history_clear_range(slot: State<'_, EngineSlot>, from: Option<String>, to: Option<String>, audio_only: bool, dry_run: bool) -> Result<(usize, u64), String> {
+    with_engine(&slot, |engine| oasis_engine::history::clear_range(&engine.paths().dictation_history_folder(), from.as_deref(), to.as_deref(), audio_only, dry_run))
 }
 
 /// Show the folder of kept dictations, to share it or clear it out.
@@ -103,6 +108,88 @@ pub fn open_history_folder(slot: State<'_, EngineSlot>) -> Result<(), String> {
             Err(format!("The history is in {}", folder.display()))
         }
     })
+}
+
+// ---- "What OASIS learned" (Insights): what the router learned, and the optional anonymous examples
+
+#[tauri::command]
+pub fn learned_list(slot: State<'_, EngineSlot>) -> Result<Vec<oasis_engine::LearnedEntry>, String> {
+    with_engine(&slot, |engine| Ok(engine.learned_entries()))
+}
+
+#[tauri::command]
+pub fn learned_forget(slot: State<'_, EngineSlot>, pattern: String, context: String) -> Result<bool, String> {
+    with_engine(&slot, |engine| Ok(engine.forget_learned(&pattern, &context)))
+}
+
+#[tauri::command]
+pub fn learned_reset(slot: State<'_, EngineSlot>) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.reset_learned();
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn share_examples_get(slot: State<'_, EngineSlot>) -> Result<bool, String> {
+    with_engine(&slot, |engine| Ok(oasis_settings::voice_commands::share_examples(&engine.settings())))
+}
+
+#[tauri::command]
+pub fn share_examples_set(slot: State<'_, EngineSlot>, on: bool) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.change(|s| { s.set_share_examples(on); Ok(()) }).map_err(|e| e.to_string())
+    })
+}
+
+// ---- Smart typing (Insights): the switch and the apps typed into directly
+
+#[tauri::command]
+pub fn smart_typing_get(slot: State<'_, EngineSlot>) -> Result<bool, String> {
+    with_engine(&slot, |engine| Ok(oasis_settings::voice_commands::smart_typing(&engine.settings())))
+}
+
+#[tauri::command]
+pub fn smart_typing_set(slot: State<'_, EngineSlot>, on: bool) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.change(|s| { s.set_smart_typing(on); Ok(()) }).map_err(|e| e.to_string())
+    })
+}
+
+#[tauri::command]
+pub fn smart_typing_list(slot: State<'_, EngineSlot>) -> Result<Vec<(String, u32)>, String> {
+    with_engine(&slot, |engine| Ok(engine.typed_directly()))
+}
+
+/// One program, or all of them when `app` is missing.
+#[tauri::command]
+pub fn smart_typing_forget(slot: State<'_, EngineSlot>, app: Option<String>) -> Result<(), String> {
+    with_engine(&slot, |engine| engine.forget_typing(app.as_deref()).map_err(|e| e.to_string()))
+}
+
+#[tauri::command]
+pub fn examples_count(slot: State<'_, EngineSlot>) -> Result<usize, String> {
+    with_engine(&slot, |engine| Ok(engine.examples_count()))
+}
+
+/// Write the examples to one file in Documents and show that folder. Returns the file's path.
+#[tauri::command]
+pub fn examples_export(slot: State<'_, EngineSlot>) -> Result<String, String> {
+    with_engine(&slot, |engine| {
+        let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).ok_or("No Documents folder was found.")?;
+        let folder = std::path::Path::new(&home).join("Documents");
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let file = folder.join("OASIS-command-examples.json");
+        engine.export_examples(&file)?;
+        #[cfg(windows)]
+        let _ = oasis_win::shell::open(&folder.to_string_lossy(), None);
+        Ok(file.display().to_string())
+    })
+}
+
+#[tauri::command]
+pub fn examples_clear(slot: State<'_, EngineSlot>) -> Result<(), String> {
+    with_engine(&slot, |engine| engine.clear_examples())
 }
 
 /// The Groq API key lives in the Windows-protected secret store, never in `profiles.json`.

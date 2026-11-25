@@ -142,7 +142,7 @@ fn ends_initial(chars: &[char], dot: usize) -> bool {
 
 fn ensure_terminal_punctuation(text: &str) -> String {
     let Some(last) = text.chars().next_back() else { return String::new() };
-    if matches!(last, '.' | '!' | '?' | ':' | ',') || words(text).len() < 3 {
+    if matches!(last, '.' | '!' | '?' | ':' | ',') || super::emoji::is_emoji(last) || words(text).len() < 3 {
         return text.to_string();
     }
     format!("{text}.")

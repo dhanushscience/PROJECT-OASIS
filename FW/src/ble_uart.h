@@ -28,3 +28,6 @@ int ble_uart_start_advertising(ble_adv_mode_t mode);
 int ble_uart_stop_advertising(void);
 int ble_uart_request_conn_profile(ble_conn_profile_t profile);
 int ble_uart_notify(const uint8_t *data, size_t len);
+/* Pairing mode: advertise to any host and let a new host bond (oldest bond dropped when full). */
+void ble_uart_set_pairing_mode(bool on);
+bool ble_uart_pairing_mode(void);

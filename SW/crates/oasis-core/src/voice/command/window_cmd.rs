@@ -88,10 +88,8 @@ fn split(text: &str) -> Option<(&'static str, String, String)> {
     let apps = if let Some(before) = text.strip_suffix(" side by side") {
         let before = ["put ", "show ", "place ", "arrange ", "have ", "open ", "set ", "line up "].into_iter().find_map(|v| before.strip_prefix(v)).unwrap_or(before);
         before.to_string()
-    } else if let Some(rest) = text.strip_prefix("split ") {
-        rest.trim_start_matches("the ").to_string()
     } else {
-        return None;
+        text.strip_prefix("split ")?.trim_start_matches("the ").to_string()
     };
     let apps: Vec<String> = apps
         .replace(", and ", " and ")

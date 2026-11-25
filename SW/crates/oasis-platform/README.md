@@ -28,7 +28,7 @@ as-is, instead of a crash.
 | `src/extension_install.rs` | ✅ | `ensure_published`, `published_folder`, `bundled_source_candidates`, `EXTENSION_FOLDER_NAME` |
 | `src/foreground.rs` | ✅ | `ForegroundTracker` (`current_for_press`, `set_url_profiles_exist`, `set_panel_profiles_exist`, `read`), `WindowSnapshot`, `WindowSource` |
 | `src/integrity.rs` | ✅ | `HmacSigner`, `KeyProvider` (HMAC-SHA256 over `profiles.json`) |
-| `src/pad_connector.rs` | ✅ | `PadConnector` (poll-driven, one caller thread: `poll`, `pause`, `send`, `is_connected`, `set_pings_enabled`), `PadStatus`, `ConnectorEvent` |
+| `src/pad_connector.rs` | ✅ | `PadConnector` (poll-driven, one caller thread: `poll`, `pause`, `send`, `is_connected`, `set_pings_enabled`, `pair`, `ignore`; with no pad trusted it connects to none and emits `DiscoveredPad` instead), `PadStatus`, `ConnectorEvent` |
 | `src/profile_icons.rs` | ✅ | `is_managed`, `resolve_managed`, `delete_managed` |
 | `src/profile_store.rs` | ✅ | `ProfileStore`, `LoadOutcome`, `SaveError`, `SettingsIntegrity` |
 | `src/secrets.rs` | ✅ | Secret-name constants (`GEMINI_API_KEY`, ...), `get_or_create_bridge_token` |

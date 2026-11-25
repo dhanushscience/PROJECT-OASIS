@@ -6,7 +6,7 @@
 //!   than this build is an error, never a reason to fall back.
 //! - With a [`SettingsIntegrity`] set, `load` checks the signature. A mismatch is reported and
 //!   `save` refuses until the user accepts the edited file (`accept_edited`), as in
-//!   `IntegrityLoadPolicy`. A missing `.sig` verifies, as in C#.
+//!   `IntegrityLoadPolicy`. A missing `.sig` does not verify a non-empty file (FND-OASIS-003).
 //! - `save` writes atomically, signs, then refreshes `.last-good` (the C# order).
 //! - `save` refuses if `profiles.json` changed on disk since this store last read or wrote it
 //!   (the C# app, or a person, edited it meanwhile): overwriting would silently throw that work
@@ -66,7 +66,7 @@ impl From<io::Error> for SaveError {
 
 /// Port of `ISettingsIntegrity`: tamper detection for `profiles.json`.
 pub trait SettingsIntegrity: Send + Sync {
-    /// `true` if `json` matches its signature, or there is no signature yet.
+    /// `true` if `json` matches its signature. No signature verifies only empty text.
     fn verify(&self, json: &str) -> bool;
     fn sign(&self, json: &str) -> io::Result<()>;
 }
@@ -215,7 +215,7 @@ mod tests {
         fn verify(&self, json: &str) -> bool {
             match fs::read_to_string(&self.sig) {
                 Ok(s) => s == format!("len:{}", json.len()),
-                Err(_) => true,
+                Err(_) => json.trim().is_empty(),
             }
         }
         fn sign(&self, json: &str) -> io::Result<()> {
@@ -357,13 +357,15 @@ mod tests {
     }
 
     #[test]
-    fn missing_signature_file_verifies() {
+    fn missing_signature_file_is_untrusted_and_blocks_saving() {
         let dir = temp_dir("nosig");
         fs::write(dir.join("profiles.json"), r#"{"SchemaVersion":2}"#).unwrap();
+        let store = signed_store(&dir);
         assert!(matches!(
-            signed_store(&dir).load().unwrap(),
-            LoadOutcome::Loaded { signature_verified: true, .. }
+            store.load().unwrap(),
+            LoadOutcome::Loaded { signature_verified: false, .. }
         ));
+        assert!(matches!(store.save(&settings(1)), Err(SaveError::Blocked)));
     }
 
     #[test]

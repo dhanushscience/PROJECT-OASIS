@@ -45,7 +45,8 @@ button { cursor: pointer; }
 
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-html, body { height: 100%; margin: 0; }
+/* An app, not a page: the window itself never scrolls or rubber-bands; only inner panels do. */
+html, body { height: 100%; margin: 0; overflow: hidden; overscroll-behavior: none; }
 
 body {
   background: var(--bg);

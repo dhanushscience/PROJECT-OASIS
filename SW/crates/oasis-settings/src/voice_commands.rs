@@ -76,6 +76,17 @@ pub fn router_settings(settings: &Settings) -> RouterSettings {
     }
 }
 
+/// "Help improve OASIS: share anonymous command examples" (`Voice.ShareExamples`): off unless set.
+pub fn share_examples(settings: &Settings) -> bool {
+    voice(settings).and_then(|v| v.get("ShareExamples")).and_then(Value::as_bool).unwrap_or(false)
+}
+
+/// Smart typing (`Voice.SmartTyping`): check that a paste landed and type it when an app ignored
+/// it. On unless set off; off is the plain paste.
+pub fn smart_typing(settings: &Settings) -> bool {
+    voice(settings).and_then(|v| v.get("SmartTyping")).and_then(Value::as_bool).unwrap_or(true)
+}
+
 pub fn approval_mode(settings: &Settings) -> ApprovalMode {
     ApprovalMode::from_number(voice(settings).and_then(|v| v.get("IntentApprovalMode")).and_then(Value::as_i64).unwrap_or(0))
 }
@@ -133,6 +144,22 @@ pub fn trusted_targets(settings: &Settings) -> HashSet<String> {
 }
 
 impl Settings {
+    /// The Insights switch "Share anonymous command examples"; the rest of the Voice section is kept.
+    pub fn set_share_examples(&mut self, on: bool) {
+        let entry = self.extra.entry("Voice".to_string()).or_insert_with(|| Value::Object(Default::default()));
+        if let Some(section) = entry.as_object_mut() {
+            section.insert("ShareExamples".to_string(), Value::Bool(on));
+        }
+    }
+
+    /// The Insights switch "Smart typing"; the rest of the Voice section is kept.
+    pub fn set_smart_typing(&mut self, on: bool) {
+        let entry = self.extra.entry("Voice".to_string()).or_insert_with(|| Value::Object(Default::default()));
+        if let Some(section) = entry.as_object_mut() {
+            section.insert("SmartTyping".to_string(), Value::Bool(on));
+        }
+    }
+
     /// Remember targets approved by voice, so the same app or link does not ask again. Returns
     /// whether anything new was added.
     pub fn trust_voice_targets(&mut self, steps: &[(String, String)]) -> bool {
@@ -185,6 +212,10 @@ mod tests {
         let r = router_settings(&s);
         assert_eq!((r.match_threshold, r.allow_launch_app, r.allow_type_text), (0.72, true, true));
         assert_eq!(approval_mode(&s), ApprovalMode::FirstUse);
+        assert!(!share_examples(&s));
+        assert!(share_examples(&settings(json!({ "Voice": { "ShareExamples": true } }))));
+        assert!(smart_typing(&s));
+        assert!(!smart_typing(&settings(json!({ "Voice": { "SmartTyping": false } }))));
     }
 
     #[test]
@@ -241,6 +272,32 @@ mod tests {
         let voice = s.extra.get("Voice").unwrap();
         assert_eq!(voice["MatchThreshold"], 0.8, "other voice settings are untouched");
         assert_eq!(voice["IntentTrustedTargets"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_share_switch_is_saved_and_keeps_the_rest_of_the_section() {
+        let mut s = with_profiles();
+        s.set_share_examples(true);
+        assert!(share_examples(&s));
+        assert_eq!(s.extra["Voice"]["MatchThreshold"], 0.8);
+        s.set_share_examples(false);
+        assert!(!share_examples(&s));
+        let mut empty = Settings::default();
+        empty.set_share_examples(true);
+        assert!(share_examples(&empty));
+    }
+
+    #[test]
+    fn the_smart_typing_switch_is_saved_and_keeps_the_rest_of_the_section() {
+        let mut s = with_profiles();
+        s.set_smart_typing(false);
+        assert!(!smart_typing(&s));
+        assert_eq!(s.extra["Voice"]["MatchThreshold"], 0.8);
+        s.set_smart_typing(true);
+        assert!(smart_typing(&s));
+        let mut empty = Settings::default();
+        empty.set_smart_typing(false);
+        assert!(!smart_typing(&empty));
     }
 
     #[test]

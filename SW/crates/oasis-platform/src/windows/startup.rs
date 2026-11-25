@@ -179,7 +179,7 @@ pub fn install_admin_task(paths: &OasisPaths, exe: &Path, start_at_sign_in: bool
     // The task runs `exe` elevated with no prompt, so a user-writable exe would be a free
     // privilege escalation for anything running as this user.
     let roots: Vec<PathBuf> =
-        ["ProgramFiles", "ProgramW6432"].iter().filter_map(|v| std::env::var_os(v)).map(PathBuf::from).collect();
+        ["ProgramFiles", "ProgramW6432"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
     if !in_admin_only_dir(exe, &roots) {
         SecurityLog::at(paths.security_log()).write(
             "Administrator mode refused: OASIS must be installed under Program Files, which only administrators can write to.",

@@ -42,11 +42,12 @@ impl<K: KeyProvider> HmacSigner<K> {
 }
 
 impl<K: KeyProvider> SettingsIntegrity for HmacSigner<K> {
-    /// No signature file verifies (a fresh or pre-signature install), as in C#. A key that
-    /// cannot be read does not: the file cannot be shown to be untouched.
+    /// A missing signature verifies only empty text (FND-OASIS-003: deleting the `.sig` must not
+    /// hide an edit; C# accepted it). Files from builds that never signed are signed once at start
+    /// by `oasis_engine::defaults::windows::config`. A key that cannot be read does not verify.
     fn verify(&self, json: &str) -> bool {
         let Ok(text) = fs::read_to_string(&self.signature_path) else {
-            return !self.signature_path.exists();
+            return json.trim().is_empty() && !self.signature_path.exists();
         };
         let Ok(expected) = STANDARD.decode(text.trim()) else { return false };
         self.mac(json).is_ok_and(|mac| mac.verify_slice(&expected).is_ok())
@@ -111,8 +112,23 @@ mod tests {
     }
 
     #[test]
-    fn missing_signature_file_verifies() {
-        assert!(signer("missing").verify(JSON));
+    fn missing_signature_does_not_verify_a_non_empty_file() {
+        assert!(!signer("missing").verify(JSON));
+    }
+
+    #[test]
+    fn missing_signature_verifies_when_there_is_no_data() {
+        let s = signer("missing-empty");
+        assert!(s.verify(""));
+        assert!(s.verify(" \r\n"));
+    }
+
+    #[test]
+    fn deleting_the_signature_after_signing_does_not_verify() {
+        let s = signer("deleted");
+        s.sign(JSON).unwrap();
+        fs::remove_file(&s.signature_path).unwrap();
+        assert!(!s.verify(JSON));
     }
 
     #[test]

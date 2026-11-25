@@ -1,6 +1,7 @@
 //! Dictation: cleanup, polish, the trace log, the talk cues, and typing the text where the cursor is.
 
 use super::*;
+use oasis_core::speech::emoji::EmojiLevel;
 
 /// How the program in front wants dictation written (`docs/VOICE_DECISIONS.md` V7).
 pub(crate) fn dictation_style(foreground: &mut dyn ForegroundProbe) -> Style {
@@ -25,7 +26,8 @@ pub(super) fn type_dictation(ctx: &SpokenContext<'_>, heard: Heard, style: Style
     let prepare = move || dictation_text(&shared, &settings, verified, &heard, style, keep_on_clipboard);
     let action = ButtonAction { kind: ActionKind::PasteText.as_str().into(), value: String::new(), steps: vec![] };
     let what = "type what was said".to_string();
-    let _ = ctx.jobs.send(Job { action, button: -1, what, allow_run_script, prepare: Some(Box::new(prepare)) });
+    ctx.shared.emit(EngineEvent::VoiceOutcome { state: "typing".into(), label: String::new() });
+    let _ = ctx.jobs.send(Job { action, button: -1, what, allow_run_script, prepare: Some(Box::new(prepare)), outcome: Outcome::Typing });
 }
 
 /// A dictation cleaned, polished, kept and shown; the text to paste, or `None` when it is only shown.
@@ -103,7 +105,7 @@ pub(super) fn paste_typed(shared: &Shared, settings: &Settings, verified: bool, 
         let action = ButtonAction { kind: ActionKind::PasteText.as_str().into(), value, steps: vec![] };
         let allow_run_script = settings.allow_run_script_actions;
         let what = "type what was said".to_string();
-        let _ = jobs.send(Job { action, button: -1, what, allow_run_script, prepare: None });
+        let _ = jobs.send(Job { action, button: -1, what, allow_run_script, prepare: None, outcome: Outcome::Typing });
     }
 }
 
@@ -121,6 +123,18 @@ pub(super) fn show_typed(shared: &Shared, settings: &Settings, verified: bool, s
     runs
 }
 
+/// The level the user chose; untouched, Light in chat apps and Off elsewhere. The engine's own
+/// per-style caps (mail Light, terminals Off) apply on top.
+fn emoji_level(chosen: Option<u8>, style: Style) -> EmojiLevel {
+    match chosen.unwrap_or(if style == Style::Message { 1 } else { 0 }) {
+        0 => EmojiLevel::Off,
+        1 => EmojiLevel::Light,
+        2 => EmojiLevel::Balanced,
+        3 => EmojiLevel::Expressive,
+        _ => EmojiLevel::Maniac,
+    }
+}
+
 /// Dictation as it will be typed: spoken punctuation, numbers, corrections, fillers, the user's own
 /// spellings, capitals and lists, unless the user turned cleanup off; then their replacements.
 /// `paragraphs`: the opening words after each long pause. The whole text is cleaned at once, so a
@@ -130,6 +144,7 @@ pub(super) fn clean_dictation(settings: &Settings, raw: &str, style: Style, para
     let voice = VoiceSettings::from(settings);
     let mut context = CleanupContext::dictate(true);
     context.style = style;
+    context.emoji_level = emoji_level(voice.emoji_level, style);
     context.glossary = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
     let mut result = if voice.dictation_cleanup {
         cleanup_pipeline::run_traced(&CleanupRequest::new(raw, context.clone()), trace)

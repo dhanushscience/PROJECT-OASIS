@@ -97,6 +97,9 @@
       const url = new URL(location.href);
       if (url.pathname.startsWith("/shorts/"))
         return true;
+      // The Shorts elements stay in the page after a visit; a watch page is never a Short.
+      if (url.pathname.startsWith("/watch") || url.pathname.startsWith("/live/"))
+        return false;
     } catch {
       // Fall through to DOM checks.
     }
@@ -374,6 +377,11 @@
     video.addEventListener("ended", onEnded);
     video.addEventListener("timeupdate", onTimeUpdate);
 
+    announce(video);
+  }
+
+  // Tell OASIS what is playing, once per address, so a stale Short/watch state is corrected.
+  function announce(video) {
     const id = getVideoId();
     const readyKey = `${id}|${location.href}`;
     if (id && readyKey !== lastReadyKey) {
@@ -430,8 +438,10 @@
       restorePlaybackRate();
 
     const video = findMainVideo();
-    if (video)
+    if (video) {
       attach(video);
+      announce(video);
+    }
   }
 
   function isTypingInField() {

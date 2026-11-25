@@ -370,6 +370,15 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             kind: Kind::Toggle,
         },
         Spec {
+            id: "voice.emoji_level",
+            section: "voice",
+            label: "Emoji",
+            hint: "0 Off, 1 Light, 2 Balanced, 3 Expressive, 4 Maniac. Untouched, chat apps get Light and other apps none.",
+            place: Place::In("Voice", "EmojiLevel"),
+            default: json!(1),
+            kind: number(0.0, 4.0, 1.0, true),
+        },
+        Spec {
             id: "voice.polish",
             section: "voice",
             label: "Polish with the local model",
@@ -448,6 +457,20 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             place: Place::In("Voice", "KeepHistory"),
             default: json!(false),
             kind: Kind::Toggle,
+        },
+        Spec {
+            id: "voice.keep_recordings_days",
+            section: "voice",
+            label: "Delete old recordings",
+            hint: "Recordings this old are deleted automatically to save space. The texts stay in Insights. You can also clear space by hand there.",
+            place: Place::In("Voice", "KeepRecordingsDays"),
+            default: json!(7),
+            kind: Kind::Choice(
+                [(1, "After 1 day"), (3, "After 3 days"), (7, "After 1 week"), (14, "After 2 weeks"), (30, "After 1 month"), (90, "After 3 months"), (0, "Never")]
+                    .iter()
+                    .map(|(d, l)| (json!(d), l.to_string()))
+                    .collect(),
+            ),
         },
         Spec {
             id: "voice.keep_trace",

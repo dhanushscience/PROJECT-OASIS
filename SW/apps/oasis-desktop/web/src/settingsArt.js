@@ -1,4 +1,4 @@
-// The Settings pop-up's row icons, so a list of settings reads at a glance. Shared by Ico.svelte and legacy.js.
+// The Settings pop-up's row icons, so a list of settings reads at a glance. Drawn by Ico.svelte.
 
 /** 24×24 stroke icons */
 export const ICONS = {
@@ -47,39 +47,10 @@ export const ICONS = {
   lock: 'M6 11h12v10H6zM8 11V7a4 4 0 0 1 8 0v4',
 };
 
-/** the icon for a setting the engine describes (legacy.js draws these rows) */
+/** the icon for a setting the engine describes (FieldCards.svelte draws these rows) */
 export const FIELD_ICONS = {
   'general.show_labels': 'tag', 'general.allow_scripts': 'code', 'general.bridge_enabled': 'link', 'general.bridge_port': 'plug',
   'youtube.auto_skip_ads': 'skip', 'youtube.gestures': 'press', 'youtube.hold2x_button': 'fast',
   'pad.show_desktop_button': 'screen', 'pad.show_desktop_hold_ms': 'clock',
   'meetings.reminders': 'calendar', 'meetings.remind_minutes': 'clock', 'meetings.join_minutes': 'clock',
 };
-
-/** an icon in a small tile, as a DOM node (legacy.js) */
-export function icoNode(/** @type {string} */ name) {
-  const span = document.createElement('span');
-  span.className = 'ico';
-  span.setAttribute('aria-hidden', 'true');
-  span.innerHTML = `<svg viewBox="0 0 24 24"><path d="${ICONS[/** @type {keyof typeof ICONS} */ (name)] ?? ''}"/></svg>`;
-  return span;
-}
-
-/** a group heading, as a DOM node (legacy.js); the same markup as Head.svelte */
-export function headNode(/** @type {string} */ title, /** @type {string} */ text) {
-  const head = document.createElement('div');
-  head.className = 'ghead hero';
-  const words = document.createElement('div');
-  words.className = 'htext';
-  const lab = document.createElement('span');
-  lab.className = 'lab';
-  lab.textContent = title;
-  words.append(lab);
-  if (text) {
-    const p = document.createElement('p');
-    p.className = 'gh';
-    p.textContent = text;
-    words.append(p);
-  }
-  head.append(words);
-  return head;
-}

@@ -56,6 +56,14 @@
     } catch (e) { problem = String(e); }
   }
   const v = (/** @type {string} */ id) => fields[id]?.value;
+  // Emoji slider steps: label and a one-line example. Mail is held at Light and terminals at Off by the engine.
+  const EMOJI = [
+    ['Off', 'No emoji: "see you tomorrow."'],
+    ['Light', 'One per message, when a word clearly calls for it: "happy birthday 🎂". Chat apps only until you move this.'],
+    ['Balanced', 'One per sentence where it fits: "happy birthday 🎂. thanks so much 🙏"'],
+    ['Expressive', 'Up to two, and it reads the mood: "happy birthday 🎂🎉"'],
+    ['Maniac', 'Up to three on every sentence, even plain ones: "happy birthday 🎂😊🎂"'],
+  ];
   const opts = (/** @type {string} */ id) => fields[id]?.options ?? [];
   const label = (/** @type {string} */ id) => opts(id).find((/** @type {{ value: any }} */ o) => o.value === v(id))?.label ?? '';
 
@@ -313,7 +321,7 @@
   </div>
 {/snippet}
 
-<div class="vwrap" class:inline={part === 'talk'}>
+<div class="vwrap" class:inline={part === 'talk'} class:flat={part === 'settings'}>
   {#if !ready}
     {#if part !== 'talk'}<p class="hint">Voice settings appear here once OASIS is running.</p>{/if}
   {:else if loaded}
@@ -377,6 +385,15 @@
       </Head>
       {@render toggle('general.paste_dictation', 'Type it where the cursor is', 'Off: only kept in Insights.', 'text')}
       {@render pick('voice.capture_mode', 'A recording becomes', 'Text, a command, or decided by what you say.', 'branch')}
+      {#if fields['voice.emoji_level']}
+        {@const lvl = Number(v('voice.emoji_level')) || 0}
+        <div class="srow">
+          <Ico n="smile" />
+          <div class="rtext"><div class="rname">Emoji</div><div class="hint">{EMOJI[lvl][1]}</div></div>
+          <div class="ctl"><input type="range" aria-label="Emoji" aria-valuetext={EMOJI[lvl][0]} min="0" max="4" step="1" value={lvl}
+            onchange={(e) => set('voice.emoji_level', Number(e.currentTarget.value))} /><span class="num mono">{EMOJI[lvl][0]}</span></div>
+        </div>
+      {/if}
     </section>
 
     <section class="group" aria-label="Polish">
@@ -510,6 +527,7 @@
   .btns { display: flex; gap: 8px; }
   .seg { min-width: 250px; }
   /* beside the title: as big as its content, nothing more */
+  .vwrap.flat { flex: none; min-height: 0; } /* in Settings it is one card among others, sized by its content */
   .vwrap.inline { container-type: normal; flex: none; min-height: 0; }
   .mono { font-family: var(--mono); }
   .lab { font: 500 11px/1.3 var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--muted); }

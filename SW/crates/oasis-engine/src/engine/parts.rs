@@ -37,6 +37,8 @@ impl<S: WindowSource> ForegroundProbe for ForegroundTracker<S> {
 pub struct BackendContext {
     pub security_log: SecurityLog,
     pub allow_run_script: bool,
+    /// Settings `Voice.SmartTyping`: check pastes and type when an app ignores them.
+    pub smart_typing: bool,
 }
 
 /// Builds the backend for one action. Called on the worker thread, once per action.
@@ -63,6 +65,9 @@ pub struct EngineConfig {
     pub paths: OasisPaths,
     /// Checks `profiles.json` against its signature. `None` skips the check.
     pub integrity: Option<Box<dyn SettingsIntegrity>>,
+    /// Signs `intent_learning.json` (what the "not sure" answers taught). `None`: learning stays in
+    /// memory, nothing is read or written.
+    pub learning_integrity: Option<Box<dyn SettingsIntegrity>>,
     /// Start with actions running. They are shown but not run until this is on.
     pub live: bool,
     /// The browser extension's local socket. `None` leaves it off (tests, no secret store).

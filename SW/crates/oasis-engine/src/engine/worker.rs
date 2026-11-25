@@ -12,6 +12,21 @@ pub(super) struct Job {
     /// cleanup and polish (seconds), which must not hold up the engine loop. It returns the text to
     /// paste, or `None` when nothing is to be pasted.
     pub(super) prepare: Option<Box<dyn FnOnce() -> Option<String> + Send>>,
+    /// What the pill says when this job finishes.
+    pub(super) outcome: Outcome,
+}
+
+/// What a finished job tells the pill.
+pub(super) enum Outcome {
+    None,
+    /// A dictation paste: "Typed" when it really finished.
+    Typing,
+    /// A spoken command, by its label.
+    Command(String),
+}
+
+fn say(shared: &Shared, state: &str, label: &str) {
+    shared.emit(EngineEvent::VoiceOutcome { state: state.into(), label: label.into() });
 }
 
 /// Where jobs go: the ordered lane (one at a time, so "open Word" finishes before the paste into
@@ -24,6 +39,7 @@ pub(super) struct Jobs {
 }
 
 impl Jobs {
+    #[allow(clippy::result_large_err)] // SendError carries the whole Job back to the caller by design
     pub(super) fn send(&self, job: Job) -> Result<(), mpsc::SendError<Job>> {
         // A job with `prepare` pastes dictation, so it always stays in order.
         let lane = if job.prepare.is_none() && oasis_core::actions::is_focus_free(&job.action) { &self.free } else { &self.ordered };
@@ -48,28 +64,43 @@ pub(super) fn spawn_worker(
             // keeps reading the pad.
             for mut job in inbox {
                 let _busy = crate::activity::work();
-                if let Some(prepare) = job.prepare.take() {
-                    match prepare() {
-                        Some(text) => job.action.value = text,
-                        None => continue,
+                // `Some(true)` finished, `Some(false)` failed, `None` nothing was done.
+                let ok: Option<bool> = 'job: {
+                    if let Some(prepare) = job.prepare.take() {
+                        match prepare() {
+                            Some(text) => job.action.value = text,
+                            None => break 'job None,
+                        }
                     }
+                    if handle_reminder_action(&shared, &job.action) {
+                        break 'job Some(true);
+                    }
+                    if ActionKind::is_spotify_text(&job.action.kind) {
+                        run_spotify(&shared, &job.action, &job.what);
+                        break 'job Some(true);
+                    }
+                    let mut backend = (make_backend.lock().unwrap_or_else(|e| e.into_inner()))(BackendContext {
+                        security_log: SecurityLog::at(security_log.clone()),
+                        allow_run_script: job.allow_run_script,
+                        smart_typing: oasis_settings::voice_commands::smart_typing(&shared.settings()),
+                    });
+                    if job.action.kind() == ActionKind::QuickLaunch {
+                        break 'job Some(run_quick_launch(&shared, backend.as_mut(), &job.action.value, quick_launch.as_ref()));
+                    }
+                    Some(run_job_action(&shared, backend.as_mut(), &job, quick_launch.as_ref()))
+                };
+                match (&job.outcome, ok) {
+                    (Outcome::Typing, Some(true)) => say(&shared, "typed", ""),
+                    (Outcome::Typing, Some(false)) => say(&shared, "failed", "Couldn't type that"),
+                    (Outcome::Typing, None) => say(&shared, "clear", ""),
+                    (Outcome::Command(_), Some(true)) => say(&shared, "done", ""),
+                    (Outcome::Command(label), Some(false)) => {
+                        let mut c = label.chars();
+                        let line = c.next().map_or(String::new(), |f| f.to_lowercase().chain(c).collect());
+                        say(&shared, "failed", &format!("Couldn't {line}"));
+                    }
+                    _ => {}
                 }
-                if handle_reminder_action(&shared, &job.action) {
-                    continue;
-                }
-                if ActionKind::is_spotify_text(&job.action.kind) {
-                    run_spotify(&shared, &job.action, &job.what);
-                    continue;
-                }
-                let mut backend = (make_backend.lock().unwrap_or_else(|e| e.into_inner()))(BackendContext {
-                    security_log: SecurityLog::at(security_log.clone()),
-                    allow_run_script: job.allow_run_script,
-                });
-                if job.action.kind() == ActionKind::QuickLaunch {
-                    run_quick_launch(&shared, backend.as_mut(), &job.action.value, quick_launch.as_ref());
-                    continue;
-                }
-                run_job_action(&shared, backend.as_mut(), &job, quick_launch.as_ref());
             }
         })
         .expect("a thread can be spawned")
@@ -82,7 +113,7 @@ pub(super) fn run_job_action(
     backend: &mut dyn ActionBackend,
     job: &Job,
     quick: Option<&crate::quick_launch::QuickLaunchParts>,
-) {
+) -> bool {
     let join = || join_meeting_now(shared);
     let mut aware = JoinAware {
         inner: backend,
@@ -93,16 +124,19 @@ pub(super) fn run_job_action(
     };
     let (action, what) = (&job.action, &job.what);
     match run_action(&mut aware, action, job.button) {
-        ActionOutcome::Ignored | ActionOutcome::Single(true) => {}
+        ActionOutcome::Ignored | ActionOutcome::Single(true) => true,
         ActionOutcome::Single(false) => {
             let why = aware.take_problem().unwrap_or_else(|| "it did not run".into());
-            report_failure(shared, what, &why)
+            report_failure(shared, what, &why);
+            false
         },
-        ActionOutcome::Automation(result) => {
-            if let Some(message) = result.failure_message {
+        ActionOutcome::Automation(result) => match result.failure_message {
+            Some(message) => {
                 report_failure(shared, what, &message);
+                false
             }
-        }
+            None => true,
+        },
     }
 }
 
