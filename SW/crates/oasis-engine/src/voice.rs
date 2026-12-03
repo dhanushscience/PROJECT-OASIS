@@ -18,6 +18,7 @@ use oasis_core::voice::command::RunningApp;
 use oasis_core::voice::{Focus, VoiceEffect, VoiceEvent, VoiceSessionConfig, VoiceState};
 use oasis_settings::voice_commands::{capture_mode, is_dictate_first, CaptureMode};
 use oasis_core::Instant;
+use oasis_core::speech::text::join_dictation_pieces;
 use oasis_models::{AudioClip, SttEngine};
 use oasis_platform::browser_bridge::BridgeServer;
 use oasis_settings::voice::VoiceSettings;
@@ -214,8 +215,8 @@ pub struct Voice {
     keep_audio: bool,
     recording: Vec<f32>,
     recording_rate: u32,
-    /// The names of what is on screen, read off the engine thread when a command press starts.
-    screen_names: Arc<Mutex<Vec<String>>>,
+    /// What is on screen, read off the engine thread when a command press starts (`None` until read).
+    screen: Arc<Mutex<Option<Vec<oasis_core::voice::command::on_screen::ScreenItem>>>>,
     /// This recording is a command (not dictation): places and on-screen names are listened for too.
     command_names: bool,
 }
@@ -259,7 +260,7 @@ impl Voice {
             keep_audio: false,
             recording: Vec::new(),
             recording_rate: 16_000,
-            screen_names: Arc::default(),
+            screen: Arc::default(),
             command_names: false,
         }
     }
@@ -358,12 +359,13 @@ impl Voice {
                 self.dictate_this = dictate;
                 self.focus_this = self.focus_next;
                 self.command_names = !dictate;
+                *self.screen.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 if enabled && !dictate {
                     // Read on a thread of its own (30-65 ms of Windows calls): the press never waits.
-                    let (read, slot) = (Arc::clone(&self.parts.on_screen), Arc::clone(&self.screen_names));
+                    let (read, slot) = (Arc::clone(&self.parts.on_screen), Arc::clone(&self.screen));
                     thread::spawn(move || {
-                        let names = read().iter().map(|i| i.stem().to_string()).collect();
-                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = names;
+                        let items = read();
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(items);
                     });
                 }
                 if enabled {
@@ -391,7 +393,8 @@ impl Voice {
         let (places, screen): (Vec<String>, Vec<String>) = if self.command_names {
             let mut seen = std::collections::HashSet::new();
             let places = oasis_core::actions::places::names().map(|(_, name, _)| name.to_lowercase()).filter(|n| seen.insert(n.clone())).collect();
-            (places, self.screen_names.lock().unwrap_or_else(|e| e.into_inner()).clone())
+            let screen = self.screen.lock().unwrap_or_else(|e| e.into_inner());
+            (places, screen.iter().flatten().map(|i| i.stem().to_string()).collect())
         } else {
             (Vec::new(), Vec::new())
         };
@@ -404,9 +407,10 @@ impl Voice {
         (self.parts.running_apps)()
     }
 
-    /// The files and folders the user can see.
+    /// The files and folders the user can see: as read when this command's press started, else now.
     pub fn on_screen(&self) -> Vec<oasis_core::voice::command::on_screen::ScreenItem> {
-        (self.parts.on_screen)()
+        let read = self.screen.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        read.unwrap_or_else(|| (self.parts.on_screen)())
     }
 
     /// Installed app names already known, for "did you mean …?".
@@ -679,7 +683,24 @@ const TRIM_BEFORE_STT: bool = false;
 fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: &LoadStt) {
     let mut engine: Option<(String, Box<dyn SttEngine>)> = None;
     let mut last_hotwords: Vec<String> = Vec::new();
-    for job in inbox {
+    // When a recording last listened for names (a command), so the beam recognizer can be freed.
+    let mut named_at: Option<StdInstant> = None;
+    loop {
+        let next = inbox.recv_timeout(IDLE_CHECK_EVERY);
+        // Checked on every job and on the timeout, so it also happens on battery and with Groq,
+        // where no keep-warm job comes.
+        if named_at.is_some_and(|at| at.elapsed() >= HOTWORDS_IDLE) {
+            if let Some((_, stt)) = engine.as_mut() {
+                stt.release_idle();
+            }
+            last_hotwords.clear();
+            named_at = None;
+        }
+        let job = match next {
+            Ok(job) => job,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
         let wanted = engine_key(&job.settings);
         let started = StdInstant::now();
         if engine.as_ref().is_none_or(|(have, _)| *have != wanted) {
@@ -718,6 +739,9 @@ fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: 
             stt.set_hotwords(&job.hotwords);
             last_hotwords = job.hotwords.to_vec();
         }
+        if !last_hotwords.is_empty() {
+            named_at = Some(StdInstant::now());
+        }
         let decoding = StdInstant::now();
         let outcome = match stt.transcribe(&job_clip) {
             Ok(text) => SttOutcome::Heard {
@@ -731,6 +755,13 @@ fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: 
         let _ = outcomes.send(outcome);
     }
 }
+
+/// No command for this long frees the beam recognizer the names need (+750 MB to 1 GB, the timing
+/// log 2026-12-02); like the polish server, which stops after 600 s idle. The next command makes it
+/// again (about 8 s).
+const HOTWORDS_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
+/// How often the speech thread, waiting for work, checks [`HOTWORDS_IDLE`].
+const IDLE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A speech model not used for this long is woken when the talk button goes down.
 const STT_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
@@ -746,81 +777,6 @@ fn dictionary_names(settings: &Settings) -> Vec<String> {
         .filter(|w| w.starts_with(char::is_uppercase))
         .map(|w| w.to_lowercase())
         .collect()
-}
-
-/// A token without the punctuation around it.
-fn bare(token: &str) -> &str {
-    token.trim_matches(|c: char| !c.is_alphanumeric())
-}
-
-/// Words that keep their capital in the middle of a sentence.
-const CAPITAL_WORDS: [&str; 19] = [
-    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march",
-    "april", "june", "july", "august", "september", "october", "november", "december", "oasis",
-];
-
-/// The pieces of one dictation as one text. The speech model writes every piece as if it stood
-/// alone, so a pause in the middle of a sentence left "…it is Pasting even…" and "…providing me. a
-/// good output": after a closing mark the next piece starts with a capital; with none, its capital
-/// goes. A piece after a long pause (`paragraphs`: its opening words) starts a new sentence.
-/// A name keeps its capital: a word of the Dictionary (`names`, lower case), or one the speech
-/// model wrote with a capital in the middle of a sentence anywhere in this dictation.
-// shortcut: a name said only once, right after a pause in mid-sentence, and not in the Dictionary
-// still loses its capital; add it to the Dictionary.
-fn join_dictation_pieces(pieces: &[String], paragraphs: &[String], names: &[String]) -> String {
-    let mut names: Vec<String> = names.to_vec();
-    for piece in pieces {
-        let tokens: Vec<&str> = piece.split_whitespace().collect();
-        for pair in tokens.windows(2) {
-            if !pair[0].ends_with(['.', '!', '?']) && bare(pair[1]).starts_with(char::is_uppercase) {
-                names.push(bare(pair[1]).to_lowercase());
-            }
-        }
-    }
-    let mut out = String::new();
-    for piece in pieces.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
-        if out.is_empty() {
-            out.push_str(piece);
-            continue;
-        }
-        let opens_paragraph = paragraphs.iter().any(|o| !o.is_empty() && piece.starts_with(o.as_str()));
-        if !out.ends_with(['.', '!', '?']) && opens_paragraph {
-            out.truncate(out.trim_end_matches(',').len());
-            out.push('.');
-        }
-        let word: String = piece.chars().take_while(|c| c.is_alphanumeric() || *c == '\'').collect();
-        // A full stop at a pause cut that English cannot have is the model's false stop: drop it so the
-        // piece below is lowercased like any mid-sentence piece. Never after a word no sentence ends on
-        // ("the.", "where."); after one few end on, before a function word ("to. Use"); before a word
-        // that only continues ("so that", "than", "with"). Replayed on recordings: `replay_pauses` example.
-        // shortcut: fixed word lists, no grammar; a rare real "…to. Use…" or "…. With that, …" loses its stop.
-        const NEVER_LAST: [&str; 13] = ["the", "an", "and", "or", "of", "my", "your", "our", "their", "because", "than", "which", "where"];
-        const RARELY_LAST: [&str; 13] = ["to", "a", "but", "so", "that", "with", "for", "in", "on", "at", "by", "if", "into"];
-        const OPENERS: [&str; 12] = ["and", "so", "use", "when", "the", "but", "or", "then", "if", "because", "it", "this"];
-        let next = word.to_lowercase();
-        let last = out.split_whitespace().last().map(|w| bare(w).to_lowercase()).unwrap_or_default();
-        let continues = ["than", "with", "into"].contains(&next.as_str())
-            || (next == "so" && piece.split_whitespace().nth(1).is_some_and(|w| bare(w).eq_ignore_ascii_case("that")));
-        if out.ends_with('.') && !out.ends_with("..") && !opens_paragraph
-            && (NEVER_LAST.contains(&last.as_str()) || (RARELY_LAST.contains(&last.as_str()) && OPENERS.contains(&next.as_str())) || continues)
-        {
-            out.pop();
-        }
-        let keeps = word == "I" || word.starts_with("I'") || word.chars().skip(1).any(|c| c.is_uppercase() || c.is_ascii_digit()) || CAPITAL_WORDS.contains(&word.to_lowercase().as_str()) || names.contains(&word.to_lowercase());
-        let mut chars = piece.chars();
-        let first = chars.next().unwrap_or(' ');
-        let ended = out.ends_with(['.', '!', '?']);
-        out.push(' ');
-        if ended {
-            out.extend(first.to_uppercase());
-        } else if keeps {
-            out.push(first);
-        } else {
-            out.extend(first.to_lowercase());
-        }
-        out.push_str(chars.as_str());
-    }
-    out
 }
 
 /// The pieces of one command, without the full stops the speech model put where the user paused.
@@ -848,35 +804,9 @@ mod tests {
     }
 
     #[test]
-    fn dictation_pieces_are_joined_with_the_casing_of_one_text() {
-        let join_named = |pieces: &[&str], paragraphs: &[&str], names: &[&str]| {
-            let owned = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-            join_dictation_pieces(&owned(pieces), &owned(paragraphs), &owned(names))
-        };
-        let join = |pieces: &[&str], paragraphs: &[&str]| join_named(pieces, paragraphs, &[]);
-        assert_eq!(join_named(&["then I asked", "Shashank about the board"], &[], &["shashank"]), "then I asked Shashank about the board", "a Dictionary name");
-        assert_eq!(join(&["I met John today and", "John said", "Nothing is ready"], &[]), "I met John today and John said nothing is ready", "a name seen in mid-sentence");
+    fn dictionary_names_are_the_capitalised_written_words() {
         let words = settings(serde_json::json!({ "Enabled": true, "DictationGlossary": [{ "Spoken": "kay cad", "Canonical": "KiCad" }, { "Spoken": "dc", "Canonical": "pc" }, { "Spoken": "Sheshank", "Canonical": "Shashank" }] }));
         assert_eq!(dictionary_names(&words), ["kicad", "shashank"]);
-        assert_eq!(join(&["S1 mini is not providing me.", "a good output."], &[]), "S1 mini is not providing me. A good output.");
-        assert_eq!(join(&["like it is", "Pasting even if there is no window"], &[]), "like it is pasting even if there is no window");
-        assert_eq!(join(&["when user ask to save the layout,", "It should also show"], &[]), "when user ask to save the layout, it should also show");
-        assert_eq!(join(&["and then", "I'll call him on", "Monday with the", "KiCad files"], &[]), "and then I'll call him on Monday with the KiCad files");
-        assert_eq!(join(&["It is showing now", "But when it was saved it was not."], &["But when it"]), "It is showing now. But when it was saved it was not.");
-        assert_eq!(join(&["I know how to.", "Use this tool"], &[]), "I know how to use this tool", "false stop after a dangling word");
-        assert_eq!(join(&["we need the.", "And then the board"], &[]), "we need the and then the board");
-        assert_eq!(join(&["It works.", "Use this tool"], &[]), "It works. Use this tool", "a real stop stays");
-        // False stops seen in the replay of recorded dictation at 850 ms / 5 s and 400 ms / 3 s.
-        assert_eq!(join(&["a voice section where.", "If the user is"], &[]), "a voice section where if the user is");
-        assert_eq!(join(&["put in casual mode and.", "In that, user can"], &[]), "put in casual mode and in that, user can");
-        assert_eq!(join(&["deploy Sonnet agents.", "So that it completes the work"], &[]), "deploy Sonnet agents so that it completes the work");
-        assert_eq!(join(&["for closing pop-up.", "With the Mr. Science"], &[]), "for closing pop-up with the Mr. Science");
-        for real in [["I don't want to.", "Maybe later."], ["We have two options.", "Which one is better?"], ["It is done.", "So we ship."], ["The board works.", "The battery is new."]] {
-            assert_eq!(join(&real, &[]), real.join(" "), "a real sentence end stays");
-        }
-        assert_eq!(join(&["we need the.", "With the board"], &["With the"]), "we need the. With the board", "a long pause is a real break");
-        assert_eq!(join(&["Is it done?", "Yes."], &[]), "Is it done? Yes.");
-        assert_eq!(join(&["One piece only."], &[]), "One piece only.");
     }
 
     #[test]

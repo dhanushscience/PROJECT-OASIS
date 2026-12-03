@@ -23,7 +23,7 @@ pub(crate) fn dictation_style(foreground: &mut dyn ForegroundProbe) -> Style {
 pub(super) fn type_dictation(ctx: &SpokenContext<'_>, heard: Heard, style: Style, keep_on_clipboard: bool) {
     let (shared, settings, verified) = (Arc::clone(ctx.shared), ctx.settings.clone(), ctx.verified);
     let allow_run_script = settings.allow_run_script_actions;
-    let prepare = move || dictation_text(&shared, &settings, verified, &heard, style, keep_on_clipboard);
+    let prepare = move || dictation_text(&shared, &settings, verified, heard, style, keep_on_clipboard);
     let action = ButtonAction { kind: ActionKind::PasteText.as_str().into(), value: String::new(), steps: vec![] };
     let what = "type what was said".to_string();
     ctx.shared.emit(EngineEvent::VoiceOutcome { state: "typing".into(), label: String::new() });
@@ -31,7 +31,7 @@ pub(super) fn type_dictation(ctx: &SpokenContext<'_>, heard: Heard, style: Style
 }
 
 /// A dictation cleaned, polished, kept and shown; the text to paste, or `None` when it is only shown.
-pub(super) fn dictation_text(shared: &Shared, settings: &Settings, verified: bool, heard: &Heard, style: Style, keep_on_clipboard: bool) -> Option<String> {
+pub(super) fn dictation_text(shared: &Arc<Shared>, settings: &Settings, verified: bool, heard: Heard, style: Style, keep_on_clipboard: bool) -> Option<String> {
     let raw = heard.text.as_str();
     let mut trace = Vec::new();
     let text = clean_dictation(settings, raw, style, &heard.paragraphs, &mut trace);
@@ -43,13 +43,6 @@ pub(super) fn dictation_text(shared: &Shared, settings: &Settings, verified: boo
     if let Some(note) = crate::polish::take_note() {
         SecurityLog::at(shared.paths.security_log()).write(&note);
     }
-    if VoiceSettings::from(settings).keep_history && !text.trim().is_empty() {
-        let now = local_now();
-        let saved = crate::history::save(&shared.paths.dictation_history_folder(), now.unix, now.offset_secs, &format!("{style:?}"), raw, &text, heard.audio.as_ref());
-        if let Err(why) = saved {
-            SecurityLog::at(shared.paths.security_log()).write(&format!("The dictation history could not be saved: {why}"));
-        }
-    }
     let voice = VoiceSettings::from(settings);
     let typed = format!("{text} ");
     // Paste off: still shown and kept, never typed or put on the clipboard.
@@ -58,9 +51,22 @@ pub(super) fn dictation_text(shared: &Shared, settings: &Settings, verified: boo
         let _ = oasis_win::clipboard::set_text(&typed);
         shared.emit(EngineEvent::Note { text: "No text box was in focus, so this may not have been typed. It is on the clipboard: press Ctrl+V in the box you want.".into() });
     }
-    if VoiceSettings::from(settings).keep_trace {
-        write_dictation_trace(shared, style, raw, &trace, &typed);
-    }
+    // The history (a WAV of the whole recording) and the trace are written beside the paste, not before it.
+    let (keep_history, keep_trace) = (voice.keep_history && !text.trim().is_empty(), voice.keep_trace);
+    let (shared_now, typed_now, text_now) = (Arc::clone(shared), typed.clone(), text.clone());
+    thread::spawn(move || {
+        let (shared, raw) = (shared_now, heard.text.as_str());
+        if keep_history {
+            let now = local_now();
+            let saved = crate::history::save(&shared.paths.dictation_history_folder(), now.unix, now.offset_secs, &format!("{style:?}"), raw, &text_now, heard.audio.as_ref());
+            if let Err(why) = saved {
+                SecurityLog::at(shared.paths.security_log()).write(&format!("The dictation history could not be saved: {why}"));
+            }
+        }
+        if keep_trace {
+            write_dictation_trace(&shared, style, raw, &trace, &typed_now);
+        }
+    });
     show_typed(shared, settings, verified, &text).then_some(typed)
 }
 

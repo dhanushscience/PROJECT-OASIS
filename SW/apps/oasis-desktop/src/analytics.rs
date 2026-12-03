@@ -133,9 +133,17 @@ pub fn count(metric: Metric, n: u64) {
 /// A dictation that was typed is one dictation and its words. Nothing else the engine reports is counted.
 pub fn on_engine_event(event: &oasis_engine::EngineEvent) {
     if let oasis_engine::EngineEvent::Transcript { text, typed: true } = event {
-        count(Metric::Dictations, 1);
-        count(Metric::Words, text.split_whitespace().count() as u64);
-        send_if_milestone();
+        if !ON.load(Ordering::SeqCst) {
+            return;
+        }
+        let words = text.split_whitespace().count() as u64;
+        // Off the thread that is about to paste: the save is a flushed file write.
+        std::thread::spawn(move || {
+            if let Some(Ok(mut st)) = STATS.get().map(|s| s.lock()) {
+                st.count_dictation(true, words, today());
+            }
+            send_if_milestone();
+        });
     }
 }
 

@@ -39,6 +39,9 @@ pub trait SttEngine: Send {
     /// Names to listen for in the next recordings (the Dictionary, places, what is on screen).
     /// Engines that cannot be biased ignore them.
     fn set_hotwords(&mut self, _phrases: &[String]) {}
+    /// No recording with names came for a while: forget the hotwords and free what was kept for
+    /// them. The next [`SttEngine::set_hotwords`] brings them back.
+    fn release_idle(&mut self) {}
 }
 
 pub trait LlmEngine: Send {

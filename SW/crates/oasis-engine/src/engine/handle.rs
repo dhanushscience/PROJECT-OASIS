@@ -362,6 +362,10 @@ impl EngineHandle {
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
+        // Press counts are saved lazily; write what's left before the app exits.
+        if let Ok(mut counts) = self.shared.use_counts.lock() {
+            let _ = counts.flush();
+        }
     }
 }
 

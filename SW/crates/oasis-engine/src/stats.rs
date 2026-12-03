@@ -77,6 +77,17 @@ impl Stats {
         self.save();
     }
 
+    /// One typed dictation and its words, saved once (each save is a flushed file write).
+    pub fn count_dictation(&mut self, on: bool, words: u64, day: i64) {
+        if !on {
+            return;
+        }
+        let today = self.days.entry(day).or_default();
+        today.dictations = today.dictations.saturating_add(1);
+        today.words = today.words.saturating_add(words);
+        self.save();
+    }
+
     /// Words counted and not yet taken for sending.
     pub fn pending_words(&self) -> u64 {
         self.days.values().map(|c| c.words).sum()
@@ -161,6 +172,10 @@ mod tests {
         s.count(true, Metric::Words, 3, 100);
         let again = Stats::load(s.path.clone());
         assert_eq!(again.days.get(&100).map(|c| c.words), Some(3));
+        s.count_dictation(true, 4, 100);
+        assert_eq!(Stats::load(s.path.clone()).days.get(&100), Some(&Counts { words: 7, dictations: 1, corrections: 0 }), "one save keeps both");
+        s.count_dictation(false, 4, 100);
+        assert_eq!(s.days.get(&100).map(|c| c.words), Some(7), "nothing counts while off");
     }
 
     #[test]

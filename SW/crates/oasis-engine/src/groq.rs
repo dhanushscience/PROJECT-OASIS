@@ -9,6 +9,7 @@
 //! rare name ("KiCad") is heard right in the first place (`docs/VOICE_DECISIONS.md` V6). Fixing it
 //! afterwards by replacement stays as the second line.
 
+use std::sync::Mutex;
 use std::time::Duration;
 
 use oasis_models::{AudioClip, ModelError, SttEngine};
@@ -186,6 +187,15 @@ pub fn test_key(key: &str, model: &str) -> Option<String> {
     transcribe(&silence, key, model, "en", "").err()
 }
 
+/// Why the last recording went to the local model instead of Groq; without this a fallback was
+/// silent, and a 133 s dictation decoded locally in one piece went unexplained (2026-12-02).
+static FALLBACK: Mutex<Option<String>> = Mutex::new(None);
+
+/// [`FALLBACK`], once, for the timing log.
+pub fn take_fallback() -> Option<String> {
+    FALLBACK.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
+
 /// The online engine, with the local one behind it when the user allowed falling back.
 pub struct GroqStt {
     pub key: String,
@@ -194,23 +204,36 @@ pub struct GroqStt {
     /// [`prompt_for`] the user's Dictionary.
     pub prompt: String,
     pub local: Option<Box<dyn SttEngine>>,
+    /// The names for the local model, given to it only when it decodes: setting them builds its
+    /// second (beam) copy of the model, which a Groq user whose fallback never runs should not pay for.
+    pub hotwords: Vec<String>,
 }
 
 impl SttEngine for GroqStt {
     fn transcribe(&mut self, audio: &AudioClip) -> Result<String, ModelError> {
+        // A note left by an earlier recording (its fallback failed, so no timing line took it) is not this one's.
+        take_fallback();
         match transcribe(audio, &self.key, &self.model, &self.language, &self.prompt) {
             Ok(text) => Ok(text),
             Err(reason) => match self.local.as_mut() {
-                Some(local) => local.transcribe(audio),
+                Some(local) => {
+                    *FALLBACK.lock().unwrap_or_else(|e| e.into_inner()) = Some(reason);
+                    local.set_hotwords(&self.hotwords);
+                    local.transcribe(audio)
+                }
                 None => Err(ModelError::Failed(reason)),
             },
         }
     }
 
-    /// Groq gets the Dictionary as its prompt; the names reach the local model kept as a fallback.
+    /// Groq gets the Dictionary as its prompt; the names reach the local fallback when it decodes.
     fn set_hotwords(&mut self, phrases: &[String]) {
+        self.hotwords = phrases.to_vec();
+    }
+
+    fn release_idle(&mut self) {
         if let Some(local) = self.local.as_mut() {
-            local.set_hotwords(phrases);
+            local.release_idle();
         }
     }
 }
@@ -282,9 +305,12 @@ mod tests {
                 Ok("local words".into())
             }
         }
-        let mut with = GroqStt { key: String::new(), model: String::new(), language: "en".into(), prompt: String::new(), local: Some(Box::new(Local)) };
+        let mut with = GroqStt { key: String::new(), model: String::new(), language: "en".into(), prompt: String::new(), local: Some(Box::new(Local)), hotwords: Vec::new() };
+        assert_eq!(with.transcribe(&clip).unwrap(), "local words");
+        assert!(take_fallback().is_some_and(|why| why.contains("API key")), "the fallback is noted");
         assert_eq!(with.transcribe(&clip).unwrap(), "local words");
         let mut without = GroqStt { local: None, ..with };
         assert!(without.transcribe(&clip).is_err());
+        assert_eq!(take_fallback(), None, "an untaken note is not left for a later recording");
     }
 }

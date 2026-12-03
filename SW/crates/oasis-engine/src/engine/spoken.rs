@@ -112,7 +112,7 @@ pub(super) struct SpokenContext<'a> {
 pub(super) fn handle_heard(
     ctx: &SpokenContext<'_>,
     foreground: &mut dyn ForegroundProbe,
-    running: Vec<RunningApp>,
+    running: &dyn Fn() -> Vec<RunningApp>,
     installed: &dyn Fn(&str) -> bool,
     on_screen: &dyn Fn() -> Vec<oasis_core::voice::command::on_screen::ScreenItem>,
     app_names: &dyn Fn() -> Vec<String>,
@@ -147,19 +147,22 @@ pub(super) fn handle_heard(
     let opening = ["open", "launch", "start", "run", "show", "go to", "take me", "bring up", "pull up"].iter().any(|w| lower.starts_with(w));
     let on_screen = if opening { on_screen() } else { Vec::new() };
     let app_names = if opening { app_names() } else { Vec::new() };
+    // Read only once a phrase is routed: dictation typed into a field never needs the window list.
+    let running_now = std::cell::OnceCell::new();
+    let running = || running_now.get_or_init(running);
     let mut route_text = |text: &str| {
         let active = foreground.current_for_press().ok().and_then(|info| {
             let found = resolve_active_profile(&ctx.settings.profiles, &ForegroundContext::from(&info), ctx.watch_token)?;
             Some((found.profile, found.config?))
         });
-        let lexicon = voice_lexicon(ctx.settings, active, &running);
+        let lexicon = voice_lexicon(ctx.settings, active, running());
         route(
             text,
             &lexicon,
             &RouterSettings {
                 now: Some(local_now()),
-                spotify_running: running.iter().any(|a| a.process.eq_ignore_ascii_case("spotify")),
-                running: running.clone(),
+                spotify_running: running().iter().any(|a| a.process.eq_ignore_ascii_case("spotify")),
+                running: running().clone(),
                 // "cloud" means Claude only on a PC that has it.
                 installed: Some(["claude", "whatsapp", "kicad"].iter().filter(|a| installed(a)).map(|a| a.to_string()).collect()),
                 on_screen: on_screen.clone(),
@@ -169,7 +172,7 @@ pub(super) fn handle_heard(
         )
     };
     // A folder on screen exists though it is no program.
-    let exists = |app: &str| launch_target_exists(app, &running, installed) || (app.ends_with('\\') && std::path::Path::new(app).is_dir());
+    let exists = |app: &str| launch_target_exists(app, running(), installed) || (app.ends_with('\\') && std::path::Path::new(app).is_dir());
     let decided = decide(&facts, &mut route_text, &exists, &starts_a_shell);
     drop(learning);
     let evidence = decided.evidence;

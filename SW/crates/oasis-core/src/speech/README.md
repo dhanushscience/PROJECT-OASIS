@@ -26,7 +26,7 @@ Types in `mod.rs`: `CleanupMode` (`Command`, `Dictate`), `GlossaryEntry`, `Corre
 
 | File | Does |
 |---|---|
-| `text.rs` | Words, tokens, whitespace, trailing punctuation, fuzzy match |
+| `text.rs` | Words, tokens, whitespace, trailing punctuation, fuzzy match; `join_dictation_pieces` (pieces of one recording as one text, used by `oasis-engine` and `oasis-voice`) |
 | `punctuation.rs` | "comma", "full stop", brackets, quotes → symbols |
 | `numbers.rs` | "seventy five percent" → "75%", years, clock times, decimals |
 | `repair.rs`, `revision.rs` | "Tuesday, no actually Wednesday" (dictation); "scratch that", "actually 6pm", command restarts |
@@ -41,7 +41,7 @@ Types in `mod.rs`: `CleanupMode` (`Command`, `Dictate`), `GlossaryEntry`, `Corre
 | `terms.rs` | Technical words as written: UART, 3.3 V, 32-bit (dictation only, never in code editors) |
 | `style.rs` | Dictation style per app in front: chat, mail, notes, exact (code) |
 | `fixes.rs` | Finds words the person retyped right after dictation, for their dictionary |
-| `audio.rs` | Noise gate (16 kHz mono 16-bit bytes) and silence / valley / pause cut points (`segment_cut`, `command_cut`) |
+| `audio.rs` | Noise gate (16 kHz mono 16-bit bytes) and silence / valley / pause cut points (`segment_cut`, `command_cut`, `decode_cut` for the 30 s `MAX_DECODE_MS` cap) |
 
 Which of these the app calls (`pipeline`, `style`, `terms`, `fragments`, `polish`, `vocabulary`, `fixes`, `audio`) is decided by `oasis-app`, not here; this crate only holds the rules. There is no `overlap` or `incremental` module in this folder.
 

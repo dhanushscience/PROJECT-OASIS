@@ -13,8 +13,29 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// `ShellExecute` "open" on `target`, with optional command-line `args`. `Err` carries the
 /// code Windows returned (31 = no program is associated, 2 = not found, 5 = access denied).
-#[allow(unsafe_code)]
+///
+/// A shortcut or a folder is handed to Explorer instead of being opened here: opening one in this
+/// process loads every "all files and folders" context-menu extension into OASIS, and some leak
+/// for as long as OASIS runs (Intel Optane's .NET one: about 80 handles per open, more while idle;
+/// the handle climb after voice commands, 2026-12-02). Explorer's own process pays for those.
 pub fn open(target: &str, args: Option<&str>) -> Result<(), u32> {
+    let path = std::path::Path::new(target);
+    let shortcut = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) && path.is_file();
+    // shortcut: with `args` (a Quick Launch "open with" argument) it still opens here and still
+    // leaks; upgrade to resolving the link and starting its target if that shows in the handle log.
+    if args.is_none() && (path.is_dir() || shortcut) {
+        // Explorer answers "ok" for any shortcut, so one whose program is gone is caught here (2 = not found).
+        // A Store app's shortcut has no file path and goes on as it is.
+        if shortcut && shortcut_target(target).is_some_and(|t| !std::path::Path::new(&t).exists()) {
+            return Err(2);
+        }
+        return execute("explorer.exe", Some(&format!("\"{target}\"")));
+    }
+    execute(target, args)
+}
+
+#[allow(unsafe_code)]
+fn execute(target: &str, args: Option<&str>) -> Result<(), u32> {
     let verb = wide("open");
     let target = wide(target);
     let args = args.map(wide);
@@ -206,6 +227,45 @@ mod tests {
         let _ = std::fs::remove_file(&lnk);
         assert_eq!(read.map(|s| s.to_lowercase()), Some(target.to_lowercase()));
         assert_eq!(shortcut_target(r"C:\no\such\file.lnk"), None);
+    }
+
+    #[test]
+    fn opening_a_shortcut_leaves_no_handles_behind() {
+        // Only catches the leak on a PC with such a shell extension installed (the dev PC has
+        // Intel Optane's); elsewhere it passes either way. The shortcut starts rundll32 with no
+        // arguments, which ends at once with no window.
+        let dir = std::env::temp_dir().join("oasis-open-lnk-test");
+        // Cleared at the start, not the end: Explorer reads the shortcut after `open` returns.
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let lnk = dir.join("nothing.lnk");
+        let target = std::path::Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\rundll32.exe");
+        let made = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Save()", lnk.display(), target.display()))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let handles = || crate::job::usage(std::process::id()).unwrap().1;
+        open(&lnk.to_string_lossy(), None).unwrap(); // one-time shell set-up is not a leak
+        let before = handles();
+        for _ in 0..3 {
+            open(&lnk.to_string_lossy(), None).unwrap();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let grown = handles().saturating_sub(before);
+        // Opened in this process, a leaky shell extension added about 80 per open on the dev PC.
+        assert!(grown < 40, "{grown} handles more after 3 opens");
+
+        // A shortcut whose program is gone is reported, not handed to Explorer.
+        let gone = dir.join("gone.lnk");
+        let made = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Save()", gone.display(), dir.join("missing.exe").display()))
+            .status()
+            .unwrap();
+        assert!(made.success());
+        assert_eq!(open(&gone.to_string_lossy(), None), Err(2));
     }
 
     #[test]

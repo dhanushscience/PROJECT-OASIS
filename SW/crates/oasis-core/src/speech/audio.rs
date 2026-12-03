@@ -154,6 +154,35 @@ pub fn cut_at_pause(samples: &[f32], rate: u32, pause_ms: usize, min_ms: usize) 
     Some(speech_end + window * pause_windows / 2)
 }
 
+/// Longest piece the local model decodes in one go. ONNX Runtime keeps the memory of its biggest
+/// decode for good: a 130 s clip took the process from 1.3 GB to 2.9 GB and ~30 s (2026-12-02).
+pub const MAX_DECODE_MS: usize = 30_000;
+/// How far back from [`MAX_DECODE_MS`] a long clip may be cut, looking for its quietest moment.
+const DECODE_CUT_SEARCH_MS: usize = 5000;
+
+/// Where to cut `samples` so the first piece is at most [`MAX_DECODE_MS`]: the middle of the
+/// quietest 60 ms in the last [`DECODE_CUT_SEARCH_MS`] before the limit (a pause when there is one,
+/// else the dip between two words). When even that dip is still speech (no gap between words in
+/// those 5 s), the quietest 60 ms of its last 15 s instead, so a word is not cut through. `None`
+/// when the clip is short enough already, or would leave under a second after the limit (a piece
+/// may run to ~31 s rather than leave a sliver).
+pub fn decode_cut(samples: &[f32], rate: u32) -> Option<usize> {
+    let window = rate as usize * DEFAULT_WINDOW_MS / 1000;
+    let max = rate as usize * MAX_DECODE_MS / 1000;
+    if window == 0 || samples.len() < max + rate as usize {
+        return None;
+    }
+    let rms: Vec<i32> = frame_rms(&samples[..max], rate).iter().map(|r| *r as i32).collect();
+    let Some(near) = find_valley_cut_bytes(&rms, window, 0, DECODE_CUT_SEARCH_MS / DEFAULT_WINDOW_MS, 3) else { return Some(max) };
+    // `near` is the middle of its 3 frames.
+    let speech = speech_frames(&samples[..max], rate, 0);
+    if speech[near / window - 1..=(near / window + 1).min(speech.len() - 1)].iter().any(|s| *s) {
+        // Not in the first half: a quiet start would otherwise be cut off again and again in slivers.
+        return find_valley_cut_bytes(&rms, window, max / 2, rms.len(), 3).or(Some(near));
+    }
+    Some(near)
+}
+
 /// A pause this long between two pieces of dictation starts a new paragraph.
 pub const PARAGRAPH_PAUSE_MS: usize = 2000;
 
@@ -310,6 +339,34 @@ mod tests {
     /// `parts` of (milliseconds, loud) at 16 kHz.
     fn talk(parts: &[(usize, bool)]) -> Vec<f32> {
         parts.iter().flat_map(|(ms, loud)| std::iter::repeat_n(if *loud { 0.3 } else { 0.001 }, ms * 16)).collect()
+    }
+
+    #[test]
+    fn a_long_clip_is_cut_in_its_last_pause_before_the_limit() {
+        assert_eq!(decode_cut(&talk(&[(30_000, true)]), 16_000), None, "30 s fits in one piece");
+        assert_eq!(decode_cut(&talk(&[(30_900, true)]), 16_000), None, "no sliver of a tail");
+        assert!(decode_cut(&talk(&[(31_000, true)]), 16_000).is_some());
+        // Pauses at 10 s and 27 s: the later one, inside the search span, wins.
+        let clip = talk(&[(10_000, true), (300, false), (16_700, true), (300, false), (10_000, true)]);
+        let cut = decode_cut(&clip, 16_000).unwrap();
+        assert!((27_000 * 16..27_300 * 16).contains(&cut), "{cut}");
+        // No pause at all: still cut, and never past the limit.
+        let cut = decode_cut(&talk(&[(70_000, true)]), 16_000).unwrap();
+        assert!((25_000 * 16..=30_000 * 16).contains(&cut), "{cut}");
+        // No gap at all in the last 5 s: the pause at 18 s, not a cut through a word near 30 s.
+        let clip = talk(&[(18_000, true), (300, false), (50_000, true)]);
+        let cut = decode_cut(&clip, 16_000).unwrap();
+        assert!((18_000 * 16..18_300 * 16).contains(&cut), "{cut}");
+        // Cut the way `SherpaTransducer::transcribe` cuts: every sample in exactly one piece, in order.
+        let clip = talk(&[(12_000, true), (200, false), (40_000, true), (150, false), (33_000, true)]);
+        let (mut rest, mut joined) = (clip.as_slice(), Vec::new());
+        while !rest.is_empty() {
+            let cut = decode_cut(rest, 16_000).unwrap_or(rest.len());
+            assert!(cut > 0 && cut <= rest.len().min(31_000 * 16), "{cut}");
+            joined.extend_from_slice(&rest[..cut]);
+            rest = &rest[cut..];
+        }
+        assert_eq!(joined, clip);
     }
 
     /// Regression (2026-11-23): the quiet-mic gain lifted room hiss past `SPEECH_RMS_MAX`, so a quiet

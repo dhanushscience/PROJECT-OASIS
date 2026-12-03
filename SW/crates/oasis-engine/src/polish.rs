@@ -136,6 +136,9 @@ static LOG_LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// One background polish at a time: two at once asked for the same sentences twice, and the
 /// release's own asks waited behind the copies.
 static PREWARMING: Mutex<()> = Mutex::new(());
+/// Bumped by each [`prewarm`] and by [`apply`]: a prewarm still waiting for [`PREWARMING`] when a newer
+/// one (with all its text) or the release's own polish started gives up, leaving the server to those.
+static PREWARM_GEN: AtomicU64 = AtomicU64::new(0);
 const WARM_UP: &str = "so um we should uh meet on tuesday";
 
 /// Whether the model sat idle long enough to need a wake sentence (never asked counts as idle).
@@ -533,6 +536,7 @@ fn polish_sentence(base: &str, control: &str, before: &str, sentence: &str, dead
 /// Polish the rule-cleaned dictation, if the server is ready. Never slower than the wait limit.
 pub fn apply(rules: CleanupResult, context: &CleanupContext, keep: &[String]) -> CleanupResult {
     let started = Instant::now();
+    PREWARM_GEN.fetch_add(1, Ordering::SeqCst);
     let Some(base) = ready_base() else {
         // Not waited for: this dictation keeps the rules' text, the next one is polished.
         let why = if restart_if_stopped() {
@@ -600,8 +604,13 @@ pub fn prewarm(raw_so_far: &str, settings: &Settings, paragraphs: &[String]) {
     };
     let raw = raw_so_far.to_string();
     let paragraphs = paragraphs.to_vec();
+    let generation = PREWARM_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+    let stale = move || PREWARM_GEN.load(Ordering::SeqCst) != generation;
     std::thread::spawn(move || {
         let _one_at_a_time = lock(&PREWARMING);
+        if stale() {
+            return;
+        }
         // Same input as `clean_dictation`: Dictionary, style, paragraphs and `keep`.
         let mut context = CleanupContext::dictate(true);
         context.style = style;
@@ -616,6 +625,9 @@ pub fn prewarm(raw_so_far: &str, settings: &Settings, paragraphs: &[String]) {
             let done = if line == text.rsplit('\n').next().unwrap_or("") { parts.len().saturating_sub(1) } else { parts.len() };
             let mut before = String::new();
             for s in parts.into_iter().take(done) {
+                if stale() {
+                    return;
+                }
                 before = polish_sentence(&base, &control, &before, s, Instant::now() + PREWARM_LIMIT, &keep);
             }
         }

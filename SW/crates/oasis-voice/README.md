@@ -7,7 +7,7 @@ this computer. Nothing is sent anywhere.
 
 **Why a separate crate:** it is the only place that touches the audio device and the speech engine's
 native code, so the rest of OASIS sees only the `SttEngine` trait and `AudioClip` (both from
-`oasis-models`). Like `oasis-win` and `oasis-dpapi`, it opts out of the workspace `unsafe_code` deny locally
+`oasis-models`; it also uses `oasis-core`'s audio cut points). Like `oasis-win` and `oasis-dpapi`, it opts out of the workspace `unsafe_code` deny locally
 (`#[allow(unsafe_code)]`, D13), with a `SAFETY:` note on each use.
 
 **When:** the first time push-to-talk is used. The speech model takes a few seconds to load, so it
@@ -28,7 +28,12 @@ loads on the first recording and stays loaded.
 - `sherpa.rs`: sherpa-onnx's C API loaded from `sherpa-onnx-c-api.dll` (D19). The C structs mirror
   `c-api.h` of **2.0.2**; the DLL must be that version. `SherpaTransducer::load` (transducer
   layout) and `load_model` (any `ModelLayout`: transducer, NeMo CTC or Moonshine) give an
-  `SttEngine`. `detect_transducer` and `detect_model` find a model's files (int8 preferred on a
+  `SttEngine`. `transcribe` decodes a recording longer than 30 s in pieces cut at
+  `oasis_core::speech::audio::decode_cut` and joins their text with
+  `oasis_core::speech::text::join_dictation_pieces` (no false full stop at a cut): ONNX Runtime keeps
+  the memory of its biggest decode, and a 130 s clip in one piece took 2.9 GB against 1.3 GB
+  (2026-12-02). The beam recognizer for hotwords is made by the first `set_hotwords` with names and
+  freed by `release_idle`. `detect_transducer` and `detect_model` find a model's files (int8 preferred on a
   CPU, fp16 on a GPU). `dll_search_folders` looks in `OASIS_SHERPA_DIR`, beside the program, and in
   a `native` folder beside it; `find_dll_folder` picks the first that holds both DLLs.
 - `lib.rs`: re-exports `device_names`, `Microphone`, `detect_model`, `detect_transducer`,

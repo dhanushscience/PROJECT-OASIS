@@ -362,6 +362,7 @@ pub mod windows {
                         language: voice.language,
                         prompt: crate::groq::prompt_for(&voice.dictation_glossary),
                         local: if voice.groq_fallback_to_local { load_local(settings).ok() } else { None },
+                        hotwords: Vec::new(),
                     })),
                     None if voice.groq_fallback_to_local => load_local(settings),
                     None => Err("The Groq API key is not set. Add one in Settings → Voice, or choose the speech model on this computer.".into()),

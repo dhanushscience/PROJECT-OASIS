@@ -111,6 +111,81 @@ fn is_punctuation_attach(c: char) -> bool {
     matches!(c, '.' | ',' | ';' | ':' | '!' | '?' | ')' | ']' | '\'')
 }
 
+/// A token without the punctuation around it.
+fn bare(token: &str) -> &str {
+    token.trim_matches(|c: char| !c.is_alphanumeric())
+}
+
+/// Words that keep their capital in the middle of a sentence.
+const CAPITAL_WORDS: [&str; 19] = [
+    "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday", "january", "february", "march",
+    "april", "june", "july", "august", "september", "october", "november", "december", "oasis",
+];
+
+/// The pieces of one dictation as one text. The speech model writes every piece as if it stood
+/// alone, so a pause in the middle of a sentence left "…it is Pasting even…" and "…providing me. a
+/// good output": after a closing mark the next piece starts with a capital; with none, its capital
+/// goes. A piece after a long pause (`paragraphs`: its opening words) starts a new sentence.
+/// A name keeps its capital: a word of the Dictionary (`names`, lower case), or one the speech
+/// model wrote with a capital in the middle of a sentence anywhere in this dictation.
+// shortcut: a name said only once, right after a pause in mid-sentence, and not in the Dictionary
+// still loses its capital; add it to the Dictionary.
+pub fn join_dictation_pieces(pieces: &[String], paragraphs: &[String], names: &[String]) -> String {
+    let mut names: Vec<String> = names.to_vec();
+    for piece in pieces {
+        let tokens: Vec<&str> = piece.split_whitespace().collect();
+        for pair in tokens.windows(2) {
+            if !pair[0].ends_with(['.', '!', '?']) && bare(pair[1]).starts_with(char::is_uppercase) {
+                names.push(bare(pair[1]).to_lowercase());
+            }
+        }
+    }
+    let mut out = String::new();
+    for piece in pieces.iter().map(|p| p.trim()).filter(|p| !p.is_empty()) {
+        if out.is_empty() {
+            out.push_str(piece);
+            continue;
+        }
+        let opens_paragraph = paragraphs.iter().any(|o| !o.is_empty() && piece.starts_with(o.as_str()));
+        if !out.ends_with(['.', '!', '?']) && opens_paragraph {
+            out.truncate(out.trim_end_matches(',').len());
+            out.push('.');
+        }
+        let word: String = piece.chars().take_while(|c| c.is_alphanumeric() || *c == '\'').collect();
+        // A full stop at a pause cut that English cannot have is the model's false stop: drop it so the
+        // piece below is lowercased like any mid-sentence piece. Never after a word no sentence ends on
+        // ("the.", "where."); after one few end on, before a function word ("to. Use"); before a word
+        // that only continues ("so that", "than", "with"). Replayed on recordings: `replay_pauses` example.
+        // shortcut: fixed word lists, no grammar; a rare real "…to. Use…" or "…. With that, …" loses its stop.
+        const NEVER_LAST: [&str; 13] = ["the", "an", "and", "or", "of", "my", "your", "our", "their", "because", "than", "which", "where"];
+        const RARELY_LAST: [&str; 13] = ["to", "a", "but", "so", "that", "with", "for", "in", "on", "at", "by", "if", "into"];
+        const OPENERS: [&str; 12] = ["and", "so", "use", "when", "the", "but", "or", "then", "if", "because", "it", "this"];
+        let next = word.to_lowercase();
+        let last = out.split_whitespace().last().map(|w| bare(w).to_lowercase()).unwrap_or_default();
+        let continues = ["than", "with", "into"].contains(&next.as_str())
+            || (next == "so" && piece.split_whitespace().nth(1).is_some_and(|w| bare(w).eq_ignore_ascii_case("that")));
+        if out.ends_with('.') && !out.ends_with("..") && !opens_paragraph
+            && (NEVER_LAST.contains(&last.as_str()) || (RARELY_LAST.contains(&last.as_str()) && OPENERS.contains(&next.as_str())) || continues)
+        {
+            out.pop();
+        }
+        let keeps = word == "I" || word.starts_with("I'") || word.chars().skip(1).any(|c| c.is_uppercase() || c.is_ascii_digit()) || CAPITAL_WORDS.contains(&word.to_lowercase().as_str()) || names.contains(&word.to_lowercase());
+        let mut chars = piece.chars();
+        let first = chars.next().unwrap_or(' ');
+        let ended = out.ends_with(['.', '!', '?']);
+        out.push(' ');
+        if ended {
+            out.extend(first.to_uppercase());
+        } else if keeps {
+            out.push(first);
+        } else {
+            out.extend(first.to_lowercase());
+        }
+        out.push_str(chars.as_str());
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -130,5 +205,37 @@ mod tests {
         assert_eq!(trailing_punctuation("no"), "");
         assert_eq!(with_trailing_punctuation("no,", "."), "no.");
         assert_eq!(words("Hi, it's 50% off"), vec!["Hi", "it's", "50%", "off"]);
+    }
+
+    #[test]
+    fn dictation_pieces_are_joined_with_the_casing_of_one_text() {
+        let join_named = |pieces: &[&str], paragraphs: &[&str], names: &[&str]| {
+            let owned = |list: &[&str]| list.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+            join_dictation_pieces(&owned(pieces), &owned(paragraphs), &owned(names))
+        };
+        let join = |pieces: &[&str], paragraphs: &[&str]| join_named(pieces, paragraphs, &[]);
+        assert_eq!(join_named(&["then I asked", "Shashank about the board"], &[], &["shashank"]), "then I asked Shashank about the board", "a Dictionary name");
+        assert_eq!(join(&["I met John today and", "John said", "Nothing is ready"], &[]), "I met John today and John said nothing is ready", "a name seen in mid-sentence");
+        assert_eq!(join(&["S1 mini is not providing me.", "a good output."], &[]), "S1 mini is not providing me. A good output.");
+        assert_eq!(join(&["like it is", "Pasting even if there is no window"], &[]), "like it is pasting even if there is no window");
+        assert_eq!(join(&["when user ask to save the layout,", "It should also show"], &[]), "when user ask to save the layout, it should also show");
+        assert_eq!(join(&["and then", "I'll call him on", "Monday with the", "KiCad files"], &[]), "and then I'll call him on Monday with the KiCad files");
+        assert_eq!(join(&["It is showing now", "But when it was saved it was not."], &["But when it"]), "It is showing now. But when it was saved it was not.");
+        assert_eq!(join(&["I know how to.", "Use this tool"], &[]), "I know how to use this tool", "false stop after a dangling word");
+        assert_eq!(join(&["we need the.", "And then the board"], &[]), "we need the and then the board");
+        assert_eq!(join(&["It works.", "Use this tool"], &[]), "It works. Use this tool", "a real stop stays");
+        // False stops seen in the replay of recorded dictation at 850 ms / 5 s and 400 ms / 3 s.
+        assert_eq!(join(&["a voice section where.", "If the user is"], &[]), "a voice section where if the user is");
+        assert_eq!(join(&["put in casual mode and.", "In that, user can"], &[]), "put in casual mode and in that, user can");
+        assert_eq!(join(&["deploy Sonnet agents.", "So that it completes the work"], &[]), "deploy Sonnet agents so that it completes the work");
+        assert_eq!(join(&["for closing pop-up.", "With the Mr. Science"], &[]), "for closing pop-up with the Mr. Science");
+        for real in [["I don't want to.", "Maybe later."], ["We have two options.", "Which one is better?"], ["It is done.", "So we ship."], ["The board works.", "The battery is new."]] {
+            assert_eq!(join(&real, &[]), real.join(" "), "a real sentence end stays");
+        }
+        assert_eq!(join(&["we need the.", "With the board"], &["With the"]), "we need the. With the board", "a long pause is a real break");
+        assert_eq!(join(&["Is it done?", "Yes."], &[]), "Is it done? Yes.");
+        assert_eq!(join(&["One piece only."], &[]), "One piece only.");
+        // A 30 s decode cut (`audio::decode_cut`) in mid-sentence.
+        assert_eq!(join(&["then we check the.", "Board and the battery."], &[]), "then we check the board and the battery.");
     }
 }

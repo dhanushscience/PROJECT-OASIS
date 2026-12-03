@@ -346,7 +346,8 @@ pub struct SherpaTransducer {
     api: Api,
     recognizer: *const c_void,
     /// Made on the first hotwords for a transducer that decodes greedily: the same model again, in
-    /// beam search. A recording with hotwords uses it, any other the greedy `recognizer`.
+    /// beam search. A recording with hotwords uses it, any other the greedy `recognizer`. Freed by
+    /// `release_idle`; the next hotwords make it again.
     beam_recognizer: *const c_void,
     /// Whether `recognizer` itself decodes by beam search (hotwords and the length reward apply).
     beam: bool,
@@ -554,13 +555,56 @@ impl SherpaTransducer {
 }
 
 impl SttEngine for SherpaTransducer {
-    #[allow(unsafe_code)]
+    /// A long recording is decoded in pieces of at most `MAX_DECODE_MS`, cut in a pause when there
+    /// is one, so ONNX Runtime never grows (and keeps) the memory a one-piece decode would take.
     fn transcribe(&mut self, audio: &AudioClip) -> Result<String, ModelError> {
-        if audio.samples.is_empty() {
+        let mut rest = audio.samples.as_slice();
+        let mut pieces = Vec::new();
+        loop {
+            let cut = oasis_core::speech::audio::decode_cut(rest, audio.sample_rate).unwrap_or(rest.len());
+            pieces.push(self.decode(&rest[..cut], audio.sample_rate)?);
+            rest = &rest[cut..];
+            if rest.is_empty() {
+                // Each piece is written as if it stood alone ("check the. Board"); the join repairs that.
+                return Ok(oasis_core::speech::text::join_dictation_pieces(&pieces, &[], &[]));
+            }
+        }
+    }
+
+    fn set_hotwords(&mut self, phrases: &[String]) {
+        if self.vocab.is_empty() {
+            return; // not a transducer
+        }
+        let text = crate::hotwords::lines(phrases, &self.vocab);
+        self.hotwords = CString::new(text).unwrap_or_default();
+        // A one-off cost (the model loads a second time) for whoever speaks commands; dictation never pays it.
+        if !self.beam && self.beam_recognizer.is_null() && !self.hotwords.is_empty() {
+            self.beam_recognizer = self.create(true);
+        }
+    }
+
+    /// The beam recognizer is a second copy of the model (+750 MB to 1 GB, the timing log); the
+    /// next `set_hotwords` with names makes it again.
+    #[allow(unsafe_code)]
+    fn release_idle(&mut self) {
+        self.hotwords = CString::default();
+        if !self.beam_recognizer.is_null() {
+            // SAFETY: created by `create_recognizer`, destroyed once; no stream of it is alive.
+            unsafe { (self.api.destroy_recognizer)(self.beam_recognizer) };
+            self.beam_recognizer = ptr::null();
+        }
+    }
+}
+
+impl SherpaTransducer {
+    /// One piece of a recording, decoded in one go.
+    #[allow(unsafe_code)]
+    fn decode(&mut self, samples: &[f32], sample_rate: u32) -> Result<String, ModelError> {
+        if samples.is_empty() {
             return Ok(String::new());
         }
-        let count = i32::try_from(audio.samples.len()).map_err(|_| ModelError::Failed("The recording is too long.".into()))?;
-        let rate = i32::try_from(audio.sample_rate).map_err(|_| ModelError::Failed("Invalid sample rate.".into()))?;
+        let count = i32::try_from(samples.len()).map_err(|_| ModelError::Failed("The recording is too long.".into()))?;
+        let rate = i32::try_from(sample_rate).map_err(|_| ModelError::Failed("Invalid sample rate.".into()))?;
         // SAFETY: the recognizer is alive (owned by self); the stream is created, used and
         // destroyed here; the sample buffer outlives the calls; the result is read before it is
         // destroyed and its text is copied out.
@@ -579,7 +623,7 @@ impl SttEngine for SherpaTransducer {
             if beam {
                 (self.api.stream_set_option)(stream, c"length_reward".as_ptr(), self.length_reward.as_ptr());
             }
-            (self.api.accept_waveform)(stream, rate, audio.samples.as_ptr(), count);
+            (self.api.accept_waveform)(stream, rate, samples.as_ptr(), count);
             (self.api.decode)(recognizer, stream);
             let result = (self.api.get_result)(stream);
             let text = if result.is_null() || (*result).text.is_null() {
@@ -592,18 +636,6 @@ impl SttEngine for SherpaTransducer {
             }
             (self.api.destroy_stream)(stream);
             Ok(text)
-        }
-    }
-
-    fn set_hotwords(&mut self, phrases: &[String]) {
-        if self.vocab.is_empty() {
-            return; // not a transducer
-        }
-        let text = crate::hotwords::lines(phrases, &self.vocab);
-        self.hotwords = CString::new(text).unwrap_or_default();
-        // A one-off cost (the model loads a second time) for whoever speaks commands; dictation never pays it.
-        if !self.beam && self.beam_recognizer.is_null() && !self.hotwords.is_empty() {
-            self.beam_recognizer = self.create(true);
         }
     }
 }

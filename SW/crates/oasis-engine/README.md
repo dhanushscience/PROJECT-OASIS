@@ -56,7 +56,9 @@ that way).
     app" does not hold up a volume key or a timer). Each runs one job at a time. A job with
     `prepare` always goes to the ordered lane: a dictation's cleanup and the S1-mini polish run
     there, so the loop never waits on them and a later press still runs after the paste.
-  - `oasis-speech` (in `src/voice.rs`): transcribes recordings. The loop polls its results.
+  - `oasis-speech` (in `src/voice.rs`): transcribes recordings. The loop polls its results. After
+    10 minutes without a command it calls `SttEngine::release_idle` (frees the beam recognizer the
+    names need); it checks once a minute, so this happens on battery and with Groq too.
   - Short-lived threads: the Google Calendar refresh (every 60 s, because the network can be
     slow), polish model start-up and downloads.
   - The foreground probe is shared (`SharedProbe`, a mutex held for one read), because the loop
@@ -84,7 +86,7 @@ that way).
 | `src/events.rs` | `EngineEvent`, `Press`, `EngineStatus`, `FrontApp` (all `Serialize`, for the page) |
 | `src/defaults.rs` | The real Windows parts (`windows::parts()`), `detect_paths` |
 | `src/voice.rs` | Push-to-talk dictation: `VoiceMic`, `VoiceParts`, `Voice`, `Heard` |
-| `src/groq.rs` | Optional online speech-to-text through Groq Whisper (`transcribe`, `GroqStt`) |
+| `src/groq.rs` | Optional online speech-to-text through Groq Whisper (`transcribe`, `GroqStt`); a fallback to the local model writes `groq_fallback=local reason="…"` to `voice-timing.log` |
 | `src/polish.rs` | S1-mini sentence polish on the graphics card (`prewarm`, `apply`, `sync`) |
 | `src/model_download.rs` | Resumable, SHA-256-checked voice model downloads (`download_set`) |
 | `src/self_check.rs` | Times the speech and polish models on this PC (`measure`) |

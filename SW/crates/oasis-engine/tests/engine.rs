@@ -574,6 +574,7 @@ fn presses_are_counted_per_profile_beside_the_profiles_file() {
     h.expect_actions(2);
     assert_eq!(h.engine.profile_use_counts().get("Default"), Some(&2));
     let file = h.paths.profiles().with_file_name("profile_use.json");
+    drop(h.engine); // the file is written on a clean exit, not on every press
     assert!(fs::read_to_string(file).unwrap().contains("\"Default\": 2"));
 }
 
@@ -1320,6 +1321,8 @@ fn a_dictation_is_kept_with_its_recording_only_when_the_history_is_on() {
     let v = start_gate_with("history-on", &keeping, true, &[], "Hello world.");
     hold_to_talk(&v.h);
     v.h.wait(|h| h.actions().iter().any(|a| a.starts_with("paste")), "the text to be typed");
+    // Written beside the paste, not before it.
+    v.h.wait(|h| !oasis_engine::history::list(&h.paths.dictation_history_folder()).is_empty(), "the dictation to be kept");
     let kept = oasis_engine::history::list(&v.h.paths.dictation_history_folder());
     assert_eq!(kept.len(), 1, "{kept:?}");
     assert_eq!((kept[0].text.as_str(), kept[0].raw.as_str(), kept[0].has_audio), ("Hello world.", "Hello world.", true));

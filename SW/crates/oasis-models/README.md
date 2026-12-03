@@ -8,7 +8,7 @@ Used at import time (validate the files) and at startup (resolve the selection a
 Where it stands: only `SttEngine`, `AudioClip` and `ModelError` are used by other crates (`oasis-engine`'s `GroqStt` implements `SttEngine`, as does `oasis-voice`'s `SherpaTransducer`). `ModelRegistry` and `BackendSpec` are tested here but nothing outside this crate uses them yet. `LlmEngine` and `TtsEngine` have no implementors. Selection is not stored in settings and the file copy is not in `oasis-platform`.
 
 ## Interface
-- `src/engine.rs`: `SttEngine`, `LlmEngine`, `TtsEngine` traits; `AudioClip { samples: Vec<f32>, sample_rate: u32 }`; `ModelError` (`MissingFiles`, `UnknownBackend`, `Failed`).
+- `src/engine.rs`: `SttEngine` (`transcribe`; `set_hotwords` and `release_idle` default to no-ops), `LlmEngine`, `TtsEngine` traits; `AudioClip { samples: Vec<f32>, sample_rate: u32 }`; `ModelError` (`MissingFiles`, `UnknownBackend`, `Failed`).
 - `src/backend.rs`: `ModelKind` (`Stt`, `Llm`, `Tts`, `ModelKind::ALL`); `FileRequirement` (`Named`, `Extension`); trait `BackendSpec` (`id`, `kind`, `required_files`, `validate_import`).
 - `src/registry.rs`: `ModelRegistry` (`register_backend`, `backend`, `import`, `models`, `select`, `selected`, `capability_state`); `InstalledModel { id, kind, backend }`.
 - `src/lib.rs`: module declarations and re-exports of the above.
