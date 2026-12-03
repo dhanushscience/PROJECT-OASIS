@@ -29,6 +29,9 @@ const NOTIFICATION_WAIT: Duration = Duration::from_millis(50);
 const SCAN_TIME: Duration = Duration::from_millis(1500);
 /// Retry delay when Bluetooth is off or missing.
 const UNAVAILABLE_RETRY: Duration = Duration::from_secs(5);
+/// Scans in a row that hear no pad at all before looking stops (owner's rule, audit #9, 2026-12-03):
+/// "Scan again" in Settings, switching the pad on, or opening the picker starts it again.
+const EMPTY_SCANS_BEFORE_STOP: u32 = 3;
 
 /// The status text of the C# manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +41,8 @@ pub enum PadStatus {
     Connected,
     Disconnected,
     Unavailable,
+    /// No pad was heard in [`EMPTY_SCANS_BEFORE_STOP`] scans; looking has stopped until asked again.
+    NotFound,
 }
 
 impl PadStatus {
@@ -48,6 +53,7 @@ impl PadStatus {
             PadStatus::Connected => "Connected",
             PadStatus::Disconnected => "Disconnected",
             PadStatus::Unavailable => "Unavailable",
+            PadStatus::NotFound => "NotFound",
         }
     }
 }
@@ -88,6 +94,8 @@ pub struct PadConnector<T: PadTransport> {
     /// The picker was opened by hand: until then, pads are offered even with a trusted one, and the
     /// trusted one is left alone. Runs out by itself so a forgotten picker cannot keep the pad away.
     browse_until: Option<Instant>,
+    /// Scans in a row that heard no pad.
+    empty_scans: u32,
 }
 
 /// A hand-opened picker keeps the trusted pad away at most this long.
@@ -105,7 +113,23 @@ impl<T: PadTransport> PadConnector<T> {
             pings_enabled: false,
             approved: None,
             browse_until: None,
+            empty_scans: 0,
         }
+    }
+
+    /// Looking stopped: no pad was heard in [`EMPTY_SCANS_BEFORE_STOP`] scans.
+    pub fn stopped(&self) -> bool {
+        self.empty_scans >= EMPTY_SCANS_BEFORE_STOP
+    }
+
+    /// "Scan again": look for the pad once more (three more tries).
+    pub fn rescan(&mut self) -> Vec<ConnectorEvent> {
+        self.empty_scans = 0;
+        self.next_scan_at = None;
+        if self.is_connected() {
+            return Vec::new();
+        }
+        vec![ConnectorEvent::Status(PadStatus::Scanning)]
     }
 
     fn browsing(&self, now: Instant) -> bool {
@@ -120,6 +144,7 @@ impl<T: PadTransport> PadConnector<T> {
         if !on {
             return Vec::new();
         }
+        self.empty_scans = 0;
         self.policy = ConnectPolicy::new();
         let mut events = self.pause();
         events.push(ConnectorEvent::Status(PadStatus::Scanning));
@@ -146,6 +171,7 @@ impl<T: PadTransport> PadConnector<T> {
         let _ = self.trust.forget();
         self.approved = None;
         self.browse_until = None;
+        self.empty_scans = 0;
         self.policy = ConnectPolicy::new();
         events.push(ConnectorEvent::Status(PadStatus::Scanning));
         events
@@ -236,6 +262,7 @@ impl<T: PadTransport> PadConnector<T> {
         self.next_ping_at = None;
         self.policy.on_disconnect();
         self.next_scan_at = Some(now.plus(RESCAN_DELAY));
+        self.empty_scans = 0;
         events.push(ConnectorEvent::Disconnected);
         events.push(ConnectorEvent::Status(PadStatus::Disconnected));
         events.push(ConnectorEvent::Status(PadStatus::Scanning));
@@ -244,7 +271,7 @@ impl<T: PadTransport> PadConnector<T> {
     // ---- looking for the pad -----------------------------------------------------------
 
     fn poll_disconnected(&mut self, now: Instant, events: &mut Vec<ConnectorEvent>) {
-        if self.next_scan_at.is_some_and(|at| !now.is_at_or_after(at)) {
+        if self.stopped() || self.next_scan_at.is_some_and(|at| !now.is_at_or_after(at)) {
             return;
         }
         self.next_scan_at = None;
@@ -258,6 +285,12 @@ impl<T: PadTransport> PadConnector<T> {
                 return;
             }
         };
+        // Any pad heard (even one only offered) means one is nearby: keep looking.
+        self.empty_scans = if pads.is_empty() { self.empty_scans + 1 } else { 0 };
+        if self.stopped() {
+            events.push(ConnectorEvent::Status(PadStatus::NotFound));
+            return;
+        }
 
         let browsing = self.browsing(now);
         for pad in pads {
@@ -713,6 +746,23 @@ mod tests {
         c.poll(t(29_000));
         c.poll(t(29_001));
         assert!(!c.policy.link_idle(t(40_000)));
+    }
+
+    #[test]
+    fn looking_stops_after_three_empty_scans_until_scan_again() {
+        let (mut c, fake) = connector("notfound", Some("100"));
+        fake.with(|s| s.pads.clear());
+        assert!(c.poll(t(0)).is_empty());
+        assert!(c.poll(t(2000)).is_empty());
+        assert_eq!(c.poll(t(4000)), [ConnectorEvent::Status(PadStatus::NotFound)]);
+        assert!(c.stopped());
+        c.poll(t(60_000));
+        assert_eq!(fake.with(|s| s.scans), 3, "no scan once stopped");
+
+        fake.with(|s| s.pads = vec![pad("100")]);
+        assert_eq!(c.rescan(), [ConnectorEvent::Status(PadStatus::Scanning)]);
+        c.poll(t(61_000));
+        assert!(c.is_connected());
     }
 
     #[test]

@@ -105,6 +105,15 @@ fn browse_pads(slot: State<'_, EngineSlot>, on: bool) -> Result<(), String> {
     })
 }
 
+/// Settings > Input "Scan again": look for the pad again after no pad was heard nearby.
+#[tauri::command]
+fn rescan_pad(slot: State<'_, EngineSlot>) -> Result<(), String> {
+    with_engine(&slot, |engine| {
+        engine.rescan_pad();
+        Ok(())
+    })
+}
+
 /// Run `f` on the engine, or say why there is none.
 fn with_engine<R>(
     slot: &EngineSlot,
@@ -192,10 +201,10 @@ fn start_engine(app: &AppHandle, hold_keys: bool) -> Result<EngineHandle, String
         analytics::on_engine_event(&event);
         onboarding::on_engine_event(&events, &event);
         hud::on_engine_event(&events, &event);
-        // 20 times a second while recording, for the pill's bars only: an event name of its own, so
-        // the other windows (whose `engine-event` listeners ask for the status each time) are not woken.
+        // 20 times a second while recording, for the HUD pill's bars only: sent to that window alone,
+        // so the others are not woken.
         if matches!(event, oasis_engine::EngineEvent::VoiceLevel { .. }) {
-            let _ = events.emit("voice-level", &event);
+            let _ = events.emit_to(hud::LABEL, "voice-level", &event);
             return;
         }
         let _ = events.emit("engine-event", &event);
@@ -367,6 +376,7 @@ fn main() {
             ignore_pad,
             forget_pad,
             browse_pads,
+            rescan_pad,
             update::update_status,
             restart::restart_pending,
             restart::engine_busy,

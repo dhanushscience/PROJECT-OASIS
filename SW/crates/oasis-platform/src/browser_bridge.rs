@@ -156,7 +156,8 @@ fn accept_loop(listener: &TcpListener, shared: &Arc<Shared>) {
                     .name("oasis-bridge-client".into())
                     .spawn(move || handle_client(stream, &shared));
             }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(50)),
+            // Only a new browser connecting waits on this: a quarter second is not felt.
+            Err(e) if e.kind() == ErrorKind::WouldBlock => thread::sleep(Duration::from_millis(250)),
             Err(_) => thread::sleep(Duration::from_millis(200)),
         }
     }

@@ -70,7 +70,7 @@ use self::{answer::*, bridge::*, dictation::*, dispatch::*, handle::*, layouts::
 
 /// How often the loop looks at the voice session while it records or transcribes: the loudness
 /// for the pill (every 50 ms), pieces of the recording (every 250 ms) and finished text.
-const VOICE_TICK: Duration = Duration::from_millis(10);
+const VOICE_TICK: Duration = Duration::from_millis(25);
 
 /// How often the loop looks for an outside edit of `profiles.json`.
 /// Used only when the folder watcher could not start.

@@ -49,6 +49,7 @@
       : engine.pad === 'Off' ? 'Switched off'
       : engine.pad === 'Connected' ? `Connected${engine.battery_percent != null ? ` · battery ${engine.battery_percent}%` : ''}`
       : engine.pad === 'Unavailable' ? 'Bluetooth is off'
+      : engine.pad === 'NotFound' ? 'Not found nearby. Turn the pad on, then scan again.'
       : engine.pad_refused ?? 'Looking for the OASIS interface…',
   );
   /** The dot beside the OASIS interface: green when connected, amber while it looks, grey when off. */
@@ -62,6 +63,12 @@
     try { await window.__TAURI__.core.invoke('bluetooth_turn_on'); btNote = 'Bluetooth is turning on. Searching for the OASIS interface…'; }
     catch (e) { btNote = String(e); }
     setTimeout(() => (btBusy = false), 6000); // the pad connector retries by itself every few seconds
+  }
+
+  async function scanAgain() {
+    btNote = '';
+    try { await window.__TAURI__.core.invoke('rescan_pad'); } catch (e) { btNote = String(e); }
+    setTimeout(refreshStatus, 300); // the pad thread answers a moment later
   }
 
   // The picker lives in PadPairPrompt; this only asks it to open.
@@ -93,6 +100,9 @@
       <div class="acts">
         {#if draft.hardware && engine?.pad === 'Unavailable'}
           <button class="quiet small" onclick={turnOnBluetooth} disabled={btBusy}>{btBusy ? 'Turning on…' : 'Turn on Bluetooth'}</button>
+        {/if}
+        {#if draft.hardware && engine?.pad === 'NotFound'}
+          <button class="quiet small" onclick={scanAgain}>Scan again</button>
         {/if}
         {#if draft.hardware && engine && engine.pad !== 'Unavailable'}
           <button class="quiet small" onclick={openPicker}>{engine.pad_trusted ? 'Pair another pad' : 'Pair a pad'}</button>

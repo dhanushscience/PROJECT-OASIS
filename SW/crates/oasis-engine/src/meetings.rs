@@ -66,6 +66,9 @@ pub struct Google {
     config: Option<GoogleConfig>,
     /// The short-lived access token and when it runs out.
     cached: Mutex<Option<(String, i64)>>,
+    /// The saved sign-in as last read or written here (`None`: not read yet). Only this struct
+    /// writes it, so Credential Manager is read once, not on every 2-second reminder check.
+    saved: Mutex<Option<Option<String>>>,
 }
 
 fn refresh_token_of(json: &str) -> Option<String> {
@@ -88,16 +91,18 @@ fn grants_calendar(scope: &str) -> bool {
 
 impl Google {
     pub fn new(store: Arc<dyn SecretStore>, config: Option<GoogleConfig>) -> Google {
-        Google { store, config, cached: Mutex::new(None) }
+        Google { store, config, cached: Mutex::new(None), saved: Mutex::new(None) }
     }
 
     fn saved(&self) -> Option<String> {
-        self.store.get(oasis_platform::secrets::GOOGLE_TOKEN).ok().flatten()
+        let mut saved = self.saved.lock().unwrap_or_else(|e| e.into_inner());
+        saved.get_or_insert_with(|| self.store.get(oasis_platform::secrets::GOOGLE_TOKEN).ok().flatten()).clone()
     }
 
     fn forget(&self) {
         let _ = self.store.clear(oasis_platform::secrets::GOOGLE_TOKEN);
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(None);
     }
 
     fn post_token(&self, form: &[(&str, &str)]) -> Result<Value, String> {
@@ -305,6 +310,7 @@ impl Calendar for Google {
             "IdToken": v.get("id_token").and_then(Value::as_str), "Issued": crate::spotify::unix_to_iso(now_unix()), "IssuedUtc": crate::spotify::unix_to_iso(now_unix()), "IsStale": false
         });
         self.store.set(oasis_platform::secrets::GOOGLE_TOKEN, &saved.to_string()).map_err(|e| e.to_string())?;
+        *self.saved.lock().unwrap_or_else(|e| e.into_inner()) = Some(Some(saved.to_string()));
         *self.cached.lock().unwrap_or_else(|e| e.into_inner()) = Some((access.to_string(), now_unix() + expires));
         Ok(())
     }

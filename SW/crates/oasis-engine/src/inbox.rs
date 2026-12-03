@@ -55,6 +55,8 @@ pub(crate) enum PadAsk {
     Forget,
     /// The picker was opened by hand (`true`) or closed: offer pads even with a trusted one.
     Browse(bool),
+    /// "Scan again" after looking stopped (no pad nearby in three scans).
+    Rescan,
 }
 
 /// What the loop asks the front thread. Answered one at a time, in order.
@@ -88,14 +90,27 @@ pub(crate) fn spawn_pad<T: PadTransport + 'static>(
             let send = |events: Vec<ConnectorEvent>| events.into_iter().all(|e| inbox.send(Input::Pad(e)).is_ok());
             let (mut on, mut rest) = (true, Duration::ZERO);
             loop {
-                // Every switch is taken before the next look. While off there is nothing to do but wait.
-                let told = if on { power.recv_timeout(rest) } else { power.recv().map_err(|_| RecvTimeoutError::Disconnected) };
+                // Every switch is taken before the next look. While off, or stopped with no pad nearby,
+                // there is nothing to do but wait.
+                let looking = on && !connector.stopped();
+                let told = if looking { power.recv_timeout(rest) } else { power.recv().map_err(|_| RecvTimeoutError::Disconnected) };
                 match told {
                     Ok(PadAsk::Power(wanted)) => {
                         if on && !wanted && !send(connector.pause()) {
                             return;
                         }
+                        // Switched on: three fresh tries.
+                        if !on && wanted && !send(connector.rescan()) {
+                            return;
+                        }
                         (on, rest) = (wanted, Duration::ZERO);
+                        continue;
+                    }
+                    Ok(PadAsk::Rescan) => {
+                        if on && !send(connector.rescan()) {
+                            return;
+                        }
+                        rest = Duration::ZERO;
                         continue;
                     }
                     Ok(PadAsk::Pair(id)) => {
@@ -138,7 +153,7 @@ pub(crate) fn spawn_pad<T: PadTransport + 'static>(
 /// How often the front thread looks at what is in front. Cheap while nothing changed (no UI
 /// Automation then); it only keeps the YouTube gestures and the status window up to date. A press
 /// never relies on it: it asks for a fresh read.
-const FRONT_WATCH_EVERY: Duration = Duration::from_millis(100);
+const FRONT_WATCH_EVERY: Duration = Duration::from_millis(250);
 
 /// Owns the reads of what is in front. Posts `Front` when it changed, and answers each ask.
 pub(crate) fn spawn_front(

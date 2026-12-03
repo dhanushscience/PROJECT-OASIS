@@ -45,11 +45,11 @@ pub(crate) fn follow_the_screen_in_use(app: AppHandle) {
         let (mut front, mut tick) = (0i64, 0u32);
         let mut monitors: Vec<oasis_win::desktop::Monitor> = Vec::new();
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            std::thread::sleep(std::time::Duration::from_millis(250));
             // Keep the overlay in front: when another window comes forward, and every 2 s.
             tick = tick.wrapping_add(1);
             let now = oasis_win::desktop::foreground();
-            if now != front || tick % 20 == 0 {
+            if now != front || tick % 8 == 0 {
                 front = now;
                 if let Some(hwnd) = app.get_webview_window(overlay::LABEL).and_then(|w| w.hwnd().ok()) {
                     oasis_win::desktop::raise_topmost(hwnd.0 as i64);
@@ -60,7 +60,7 @@ pub(crate) fn follow_the_screen_in_use(app: AppHandle) {
             };
             // The screens change only when one is plugged in, moved or resized: listed once a second,
             // and at once when the pointer is on one not in the list.
-            if tick % 10 == 0 || !monitors.iter().any(|m| m.handle == at) {
+            if tick % 4 == 0 || !monitors.iter().any(|m| m.handle == at) {
                 monitors = oasis_win::desktop::monitors();
             }
             if monitors.len() < 2 {

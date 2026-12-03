@@ -279,6 +279,19 @@ fn plan_launch(query: &str) -> Launch<'_> {
     Launch::Program { query, process }
 }
 
+/// A shortcut that is gone, or whose program is gone, names the app by its file name instead: an
+/// update can leave one behind (Figma's desktop shortcut pointed at a version folder it had deleted,
+/// 2026-12-03), and the Start Menu still has the working one. `None` for any other query.
+fn stale_shortcut_name(query: &str) -> Option<String> {
+    let path = Path::new(query);
+    if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lnk")) {
+        return None;
+    }
+    // A Store app's shortcut has no file target and is not stale.
+    let stale = !path.is_file() || shell::shortcut_target(query).is_some_and(|t| !Path::new(&t).exists());
+    stale.then(|| path.file_stem().map(|s| s.to_string_lossy().into_owned())).flatten()
+}
+
 /// Do `names` (typed names or program paths) match the program of a running window?
 pub(super) fn runs_as(names: &[String], process: &str) -> bool {
     let process = app_resolver::squash(process);
@@ -428,6 +441,8 @@ impl ActionBackend for WindowsActions {
         // else whichever opens web links (W14).
         let default_browser = (query == "browser").then(|| page_browser().or_else(oasis_win::shell::default_browser)).flatten();
         let query = default_browser.as_deref().unwrap_or(query);
+        let by_name = stale_shortcut_name(query);
+        let query = by_name.as_deref().unwrap_or(query);
         self.targets = vec![query.to_string()];
         if let Some(launcher) = oasis_core::voice::command::apps::launch_name(query) {
             self.targets.push(launcher.to_string());
@@ -821,6 +836,29 @@ fn run_hidden(program: &Path, args: &[&str], script: &str, what: &str, security:
 mod tests {
     use super::*;
     use oasis_core::actions::{run_action, run_single, ActionOutcome, ActionStep, ButtonAction};
+
+    #[test]
+    fn a_stale_shortcut_opens_the_app_by_its_name() {
+        let dir = std::env::temp_dir().join("oasis-stale-lnk-test");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, target: &Path| {
+            let lnk = dir.join(name);
+            let made = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(format!("$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}'); $s.TargetPath='{}'; $s.Save()", lnk.display(), target.display()))
+                .status()
+                .unwrap();
+            assert!(made.success());
+            lnk.to_string_lossy().into_owned()
+        };
+        let gone = make("Figma.lnk", &dir.join(r"app-126.6.12\Figma.exe"));
+        assert_eq!(stale_shortcut_name(&gone).as_deref(), Some("Figma"));
+        let rundll = Path::new(&std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into())).join(r"System32\rundll32.exe");
+        assert_eq!(stale_shortcut_name(&make("Fine.lnk", &rundll)), None, "a working shortcut is kept");
+        assert_eq!(stale_shortcut_name(&dir.join("Deleted.lnk").to_string_lossy()).as_deref(), Some("Deleted"));
+        assert_eq!(stale_shortcut_name("notepad"), None);
+    }
 
     #[test]
     fn only_plain_numbers_reach_the_brightness_script() {

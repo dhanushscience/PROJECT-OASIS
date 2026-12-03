@@ -258,6 +258,11 @@ impl EngineHandle {
         let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Browse(on)));
     }
 
+    /// "Scan again": look for the pad once more after no pad was heard in three scans.
+    pub fn rescan_pad(&self) {
+        let _ = self.shared.inbox.send(Input::PadChoice(crate::inbox::PadAsk::Rescan));
+    }
+
     /// A microphone was plugged in: ask on the pad and the HUD whether to use it.
     pub fn offer_microphone(&self, name: &str) {
         let _ = self.shared.inbox.send(Input::MicOffer(name.to_string()));
