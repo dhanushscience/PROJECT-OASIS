@@ -116,6 +116,13 @@ fn gpus() -> Vec<(String, u64)> {
         .collect()
 }
 
+/// Smart App Control: 0 off, 1 on (it blocks unsigned files), 2 evaluation (it may switch itself on).
+/// `None` on a Windows without it.
+pub fn smart_app_control() -> Option<u32> {
+    let bytes = registry_bytes(r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState")?;
+    Some(u32::from_le_bytes(bytes.get(..4)?.try_into().ok()?))
+}
+
 /// A registry value's raw bytes under HKEY_LOCAL_MACHINE.
 fn registry_bytes(path: &str, name: &str) -> Option<Vec<u8>> {
     let path = wide(path);

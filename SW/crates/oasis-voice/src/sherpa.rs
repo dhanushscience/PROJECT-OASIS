@@ -23,16 +23,31 @@ pub const DLL_NAME: &str = "sherpa-onnx-c-api.dll";
 /// The DLL's own dependency; it must be in the same folder.
 pub const ONNX_RUNTIME_DLL: &str = "onnxruntime.dll";
 
+/// Windows errors that mean "not allowed to run" rather than "broken": access denied (5), a virus
+/// found (225), blocked by policy (1260, 1261), and Application Control / Smart App Control (4551).
+const BLOCKED: [u32; 5] = [5, 225, 1260, 1261, 4551];
+
+fn os_error_code(text: &str) -> Option<u32> {
+    let (_, tail) = text.rsplit_once("os error ")?;
+    tail.trim_start().split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()
+}
+
+/// The Windows error code when a speech engine load failed because Windows or an antivirus blocked
+/// it (the text [`load_failure`] wrote), for the pop-up that says what to do.
+pub fn blocked_code(load_error: &str) -> Option<u32> {
+    os_error_code(load_error).filter(|c| BLOCKED.contains(c))
+}
+
 /// Why Windows refused a DLL, in words a tester can act on. libloading's own text is only
 /// "LoadLibraryExW failed"; the reason is in its source (the Windows error and its code).
 fn load_failure(error: &libloading::Error) -> String {
     use std::error::Error;
     let os = error.source().map(|s| s.to_string()).unwrap_or_default();
-    let code: Option<u32> = os.rsplit("os error ").next().and_then(|t| t.trim_end_matches(')').trim().parse().ok());
+    let code = os_error_code(&os);
     let hint = match code {
         Some(126) => " A file it needs is missing: reinstall OASIS (onnxruntime.dll must sit beside it) and run Windows Update.",
         Some(193 | 216) => " This DLL is not built for this kind of PC.",
-        Some(5 | 225 | 1260 | 1261 | 4551) => " Windows or an antivirus blocked it: check Smart App Control (Windows Security, App & browser control) and the antivirus quarantine for the OASIS folder.",
+        Some(c) if BLOCKED.contains(&c) => " Windows or an antivirus blocked it: check Smart App Control (Windows Security, App & browser control) and the antivirus quarantine for the OASIS folder.",
         _ => "",
     };
     if os.is_empty() { "LoadLibraryExW failed (no reason given).".into() } else { format!("{os}.{hint}") }
@@ -748,6 +763,15 @@ mod tests {
         touch(&one, &[DLL_NAME]);
         assert_eq!(find_dll_folder(&[one.clone(), both.clone()]), Some(both));
         assert_eq!(find_dll_folder(&[one]), None);
+    }
+
+    #[test]
+    fn a_blocked_load_is_told_apart_from_a_broken_one() {
+        let blocked = "Could not load sherpa-onnx-c-api.dll: An Application Control policy has blocked this file. (os error 4551). Windows or an antivirus blocked it";
+        assert_eq!(blocked_code(blocked), Some(4551));
+        assert_eq!(blocked_code("Operation did not complete successfully because the file contains a virus (os error 225)."), Some(225));
+        assert_eq!(blocked_code("The specified module could not be found. (os error 126)."), None, "missing is not blocked");
+        assert_eq!(blocked_code("LoadLibraryExW failed (no reason given)."), None);
     }
 
     #[test]

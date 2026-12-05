@@ -60,6 +60,40 @@ fn execute(target: &str, args: Option<&str>) -> Result<(), u32> {
     }
 }
 
+/// Run `program` with `args` as administrator, hidden, and wait for it: Windows asks the person
+/// first (UAC). `Ok` carries the program's exit code; `Err(1223)` means the person said no.
+#[allow(unsafe_code)]
+pub fn run_elevated(program: &str, args: &str) -> Result<u32, u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError};
+    use windows_sys::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject, INFINITE};
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE;
+    let (verb, file, params) = (wide("runas"), wide(program), wide(args));
+    // SAFETY: a zeroed SHELLEXECUTEINFOW is valid (all pointers null); the strings outlive the call.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOCLOSEPROCESS;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = params.as_ptr();
+    info.nShow = SW_HIDE;
+    // SAFETY: `info` is filled in above and lives for the call.
+    if unsafe { ShellExecuteExW(&mut info) } == 0 {
+        // SAFETY: reads this thread's last error.
+        return Err(unsafe { GetLastError() });
+    }
+    let mut code = 1u32;
+    if !info.hProcess.is_null() {
+        // SAFETY: `hProcess` is the process just started; it is closed once, here.
+        unsafe {
+            WaitForSingleObject(info.hProcess, INFINITE);
+            GetExitCodeProcess(info.hProcess, &mut code);
+            CloseHandle(info.hProcess);
+        }
+    }
+    Ok(code)
+}
+
 /// The file a Start Menu shortcut (`.lnk`) starts, or `None` if it cannot be read.
 #[allow(unsafe_code)]
 pub fn shortcut_target(lnk: &str) -> Option<String> {

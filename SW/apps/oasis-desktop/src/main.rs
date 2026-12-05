@@ -114,6 +114,46 @@ fn rescan_pad(slot: State<'_, EngineSlot>) -> Result<(), String> {
     })
 }
 
+/// The "Windows blocked the speech engine" pop-up's "Allow in Windows Security": a Microsoft Defender
+/// exclusion for the three speech engine files only (not their folder, which anyone can write to),
+/// after Windows asks the person (UAC). Smart App Control has no exclusions; this is for antivirus blocks.
+#[tauri::command]
+async fn allow_speech_engine() -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        tauri::async_runtime::spawn_blocking(|| {
+            let folder = oasis_engine::self_check::sherpa_dll_folder()
+                .ok_or("The speech engine files were not found. Reinstall OASIS.")?;
+            let files: Vec<String> = ["sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_providers_shared.dll"]
+                .iter()
+                .map(|f| folder.join(f))
+                .filter(|p| p.is_file())
+                .map(|p| format!("'{}'", p.display().to_string().replace('\'', "''")))
+                .collect();
+            let command = format!("Add-MpPreference -ExclusionPath {}", files.join(","));
+            match oasis_win::shell::run_elevated("powershell.exe", &format!("-NoProfile -NonInteractive -WindowStyle Hidden -Command \"{command}\"")) {
+                Ok(0) => Ok(()),
+                Ok(_) => Err("Windows Security did not take it. If another antivirus is installed, add the OASIS folder to its exceptions.".to_string()),
+                Err(1223) => Err("Nothing changed: Windows asked for permission and the answer was no.".to_string()),
+                Err(code) => Err(format!("Windows could not ask for permission (error {code}).")),
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    Err("Only on Windows.".into())
+}
+
+/// The same pop-up's "Open Smart App Control": Windows Security at App & browser control.
+#[tauri::command]
+fn open_app_control() -> Result<(), String> {
+    #[cfg(windows)]
+    return oasis_win::shell::open("windowsdefender://appbrowser", None).map_err(|code| format!("Windows Security could not be opened (error {code})."));
+    #[cfg(not(windows))]
+    Err("Only on Windows.".into())
+}
+
 /// Run `f` on the engine, or say why there is none.
 fn with_engine<R>(
     slot: &EngineSlot,
@@ -192,6 +232,8 @@ fn start_engine(app: &AppHandle, hold_keys: bool) -> Result<EngineHandle, String
             event,
             oasis_engine::EngineEvent::Reminder { .. }
                 | oasis_engine::EngineEvent::MeetingReminder { .. }
+                // Voice was blocked: the pop-up that says what to do is in the window.
+                | oasis_engine::EngineEvent::SpeechBlocked { .. }
         ) {
             show_window(&events);
         }
@@ -377,6 +419,8 @@ fn main() {
             forget_pad,
             browse_pads,
             rescan_pad,
+            allow_speech_engine,
+            open_app_control,
             update::update_status,
             restart::restart_pending,
             restart::engine_busy,

@@ -62,6 +62,10 @@ pub enum EngineEvent {
     /// A recording that produced nothing: `too_short`, `no_speech` (only quiet), or `no_microphone`
     /// (the microphone could not be started). The first-run guide turns these into captions.
     VoiceDropped { reason: String },
+    /// Windows (or an antivirus) would not let the speech engine run (`code`: the Windows error).
+    /// `smart_app_control`: Smart App Control is on, which has no exception list; otherwise an
+    /// antivirus exclusion can help. The window explains and offers what works.
+    SpeechBlocked { code: u32, smart_app_control: bool },
     /// A spoken command was understood (or not). `outcome`: `ran`, `preview` (actions are off),
     /// `asking` (waiting for a pad press), `blocked`, `no_match` or `ignored`.
     VoiceCommand { heard: String, label: String, outcome: String, detail: String },

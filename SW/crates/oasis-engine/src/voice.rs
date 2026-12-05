@@ -484,6 +484,10 @@ impl Voice {
             };
             // A piece that failed would leave a hole in the middle: report it and type nothing.
             if let Some(why) = self.failed.take() {
+                if let Some(code) = oasis_voice::sherpa::blocked_code(&why) {
+                    let smart_app_control = oasis_win::hardware::smart_app_control().is_some_and(|s| s != 0);
+                    (ctx.emit)(EngineEvent::SpeechBlocked { code, smart_app_control });
+                }
                 (ctx.emit)(EngineEvent::Note { text: format!("Voice: {why}") });
             } else if !text.is_empty() {
                 let audio = (!self.recording.is_empty()).then(|| AudioClip { samples: std::mem::take(&mut self.recording), sample_rate: self.recording_rate });
