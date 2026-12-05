@@ -7,7 +7,8 @@ All scripts run from `SW/` on Windows.
 
 ## Interface
 
-- `copy-speech-engine.ps1 -From <folder> [-To <dir>]`: copies `sherpa-onnx-c-api.dll` and `onnxruntime.dll` (found in `-From` or `-From\runtimes\win-x64\native`) to `target\debug\native`.
+- `copy-speech-engine.ps1 -From <folder> [-To <dir>] [-OnnxRuntimeVersion 1.29.0]`: copies `sherpa-onnx-c-api.dll` (found in `-From` or `-From\runtimes\win-x64\native`) and Microsoft's signed `onnxruntime.dll` and `onnxruntime_providers_shared.dll` (from the nuget.org package) to `target\debug\native`. Unsigned copies are blocked by Smart App Control.
+- `check-signed-runtime.ps1 -Folder <dir>`: fails unless both ONNX Runtime files there are signed by Microsoft; `package-beta.ps1` runs it before building.
 - `package-beta.ps1 [-SpeechEngine] [-Notes] [-Publish] [-ReleaseRepo] [-SigningKey]`: stages `dist\stage\native`, runs `npm run build` in `apps\oasis-desktop\web`, builds the signed NSIS installer with the Tauri CLI (`tauri.beta.conf.json`), writes `latest.json`, and with `-Publish` creates the GitHub release via `gh`. Default repo `dhanushscience/PROJECT-OASIS`; key `%USERPROFILE%\.tauri\oasis-updater.key`.
 - `publish-models.ps1 -LlamaZip -LlamaLicense [-Tag] [-Repo] [-Stage] [-Publish]`: stages the voice model files from `%LOCALAPPDATA%\ProjectOASIS\Models`, hashes them (SHA-256), regenerates `crates\oasis-core\src\voice\model_files.rs`, and with `-Publish` uploads them to a pre-release (`--latest=false`).
 - `models/` holds `parakeet.NOTICE.txt` and `s1-mini-oasis.NOTICE`, the licence notices shipped beside those models (no contract file).

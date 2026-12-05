@@ -27,6 +27,7 @@ foreach ($f in "sherpa-onnx-c-api.dll", "onnxruntime.dll", "onnxruntime_provider
     if (-not (Test-Path $src)) { throw "Missing $src. Run copy-speech-engine.ps1 first, or pass -SpeechEngine." }
     Copy-Item $src $native
 }
+& (Join-Path $PSScriptRoot "check-signed-runtime.ps1") -Folder $native
 # No speech model is packed: the app downloads the set that fits the PC on first start.
 
 # 2. The window's page, then the installer (the Tauri CLI matches the tauri crate, 2.12).
