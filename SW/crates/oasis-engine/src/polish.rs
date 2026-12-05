@@ -331,8 +331,10 @@ fn stop_locked(server: &mut Option<Running>) {
     *lock(&CACHE) = None;
 }
 
+/// One agent for the session (a clone shares it): the local server's connection is kept open.
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().http_status_as_error(false).build().into()
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::Agent::config_builder().http_status_as_error(false).build().into()).clone()
 }
 
 fn ready_base() -> Option<String> {

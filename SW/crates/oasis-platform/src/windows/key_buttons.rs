@@ -121,6 +121,9 @@ impl KeyboardButtons {
                     _ => {}
                 }
             }
+            // Not `is_down` to spot a missed release: a key this hook keeps from other programs is
+            // never marked down by Windows, so every auto-repeat would look like a new press (hold to
+            // speak broke, 2026-12-03).
             let verdicts = state.matcher.key(key, down);
             for verdict in &verdicts {
                 match verdict {

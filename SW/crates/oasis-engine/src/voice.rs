@@ -144,12 +144,12 @@ struct SttJob {
     hotwords: Arc<Vec<String>>,
 }
 
-/// What decides which speech engine is loaded. A change in any of these needs a fresh load.
+/// What decides which speech engine is loaded. A change in any of these needs a fresh load. Groq's
+/// prompt (the Dictionary) is not one: it is set on the loaded engine with each recording, so a
+/// Dictionary edit never reloads the local fallback model (audit #14).
 fn engine_key(settings: &Settings) -> String {
     let v = VoiceSettings::from(settings);
-    // The Dictionary is part of Groq's engine (its prompt); it does not touch the local one.
-    let prompt = if v.use_groq { crate::groq::prompt_for(&v.dictation_glossary) } else { String::new() };
-    format!("{}|{}|{}|{}|{}|{prompt}", v.model_folder, v.use_groq, v.groq_model, v.language, v.groq_fallback_to_local)
+    format!("{}|{}|{}|{}|{}", v.model_folder, v.use_groq, v.groq_model, v.language, v.groq_fallback_to_local)
 }
 
 enum SttOutcome {
@@ -303,11 +303,18 @@ impl Voice {
         if self.dictate_this {
             crate::polish::wake();
         }
-        if self.last_stt.elapsed() < STT_IDLE || VoiceSettings::from(settings).use_groq {
+        if VoiceSettings::from(settings).use_groq {
+            return;
+        }
+        // A command needs the names' beam recognizer, built in seconds the first time (and after it
+        // was freed for idling): build it now, while the person talks, not after release (the first
+        // command after start took 6.3 s, 2026-12-03).
+        let names = if self.command_names { self.hotwords(settings) } else { Arc::default() };
+        if self.last_stt.elapsed() < STT_IDLE && names.is_empty() {
             return;
         }
         if let Some(jobs) = &self.jobs {
-            let _ = jobs.send(SttJob { clip: None, settings: settings.clone(), last: false, wake: true, hotwords: Arc::default() });
+            let _ = jobs.send(SttJob { clip: None, settings: settings.clone(), last: false, wake: true, hotwords: names });
             self.last_stt = StdInstant::now();
         }
     }
@@ -718,6 +725,14 @@ fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: 
         }
         let (Some((_, stt)), Some(job_clip)) = (engine.as_mut(), job.clip) else {
             if let (true, Some((_, stt))) = (job.wake, engine.as_mut()) {
+                // A command press: its names (and the beam recognizer they need) are set up now.
+                if !job.hotwords.is_empty() {
+                    if *job.hotwords != last_hotwords {
+                        stt.set_hotwords(&job.hotwords);
+                        last_hotwords = job.hotwords.to_vec();
+                    }
+                    named_at = Some(StdInstant::now());
+                }
                 let _ = stt.transcribe(&AudioClip { samples: vec![0.0; 8_000], sample_rate: 16_000 });
             }
             continue;
@@ -735,6 +750,10 @@ fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: 
         };
         let mut job_clip = job_clip;
         oasis_core::speech::audio::normalize(&mut job_clip.samples); // a quiet built-in mic decodes worse
+        let voice = VoiceSettings::from(&job.settings);
+        if voice.use_groq {
+            stt.set_prompt(&crate::groq::prompt_for(&voice.dictation_glossary));
+        }
         if *job.hotwords != last_hotwords {
             stt.set_hotwords(&job.hotwords);
             last_hotwords = job.hotwords.to_vec();
@@ -828,12 +847,12 @@ mod tests {
         ] {
             assert_ne!(engine_key(&local), engine_key(&settings(other.clone())), "{other}");
         }
-        // A Dictionary change is Groq's prompt; the local model is not reloaded for it.
+        // A Dictionary change reloads nothing: Groq's prompt is set on the loaded engine (audit #14).
         let words = serde_json::json!([{ "Spoken": "kay cad", "Canonical": "KiCad" }]);
         let local_words = settings(serde_json::json!({ "Enabled": true, "DictationGlossary": words }));
         assert_eq!(engine_key(&local), engine_key(&local_words));
         let groq = settings(serde_json::json!({ "Enabled": true, "SttProvider": 1 }));
         let groq_words = settings(serde_json::json!({ "Enabled": true, "SttProvider": 1, "DictationGlossary": words }));
-        assert_ne!(engine_key(&groq), engine_key(&groq_words));
+        assert_eq!(engine_key(&groq), engine_key(&groq_words));
     }
 }

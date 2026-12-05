@@ -101,7 +101,9 @@ fn apply_stage(stage: Stage, text: &str, context: &CleanupContext, corrections: 
             _ => text.to_string(),
         },
         Stage::Revision => {
-            let repaired = if dictate { repair::apply(text) } else { text.to_string() };
+            // "uh" and "um" go first: left in, they stood between a time and its day and the correction
+            // lined up wrong ("at uh 5pm uh Friday or no actually 6pm Saturday", 2026-12-03).
+            let repaired = if dictate { repair::apply(&filler::hesitations(text)) } else { text.to_string() };
             let mut next = revision::apply_for(&repaired, context.mode);
             if !text.eq_ignore_ascii_case(&next) && !text.is_empty() && !next.is_empty() {
                 corrections.push(CorrectionPair::new(text, &next, "revision"));

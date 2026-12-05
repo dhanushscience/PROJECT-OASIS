@@ -83,6 +83,7 @@ impl KeyMatcher {
 
     /// Every held button comes up (the listener was turned off).
     pub fn release_all(&mut self) -> Vec<KeyVerdict> {
+        self.orphans.clear();
         let mut out = Vec::new();
         for (i, slot) in self.held.iter_mut().enumerate() {
             if slot.take().is_some() {
@@ -204,6 +205,17 @@ mod tests {
         m.key(ChordKey::Tab, false);
         m.sync_modifiers(false, false, false, false); // the system says nothing is down
         assert_eq!(m.key(ChordKey::Tab, true), vec![Press(1)]);
+    }
+
+    #[test]
+    fn holding_a_button_key_repeats_quietly_and_release_all_clears_leftovers() {
+        let mut m = KeyMatcher::new([None, Binding::parse("F13"), None]);
+        assert_eq!(m.key(ChordKey::Function(13), true), vec![Press(1)]);
+        for _ in 0..5 {
+            assert_eq!(m.key(ChordKey::Function(13), true), vec![Quiet], "auto-repeat keeps the button down");
+        }
+        assert_eq!(m.release_all(), vec![Release(1)]);
+        assert_eq!(m.key(ChordKey::Function(13), true), vec![Press(1)], "after release-all a press is a press");
     }
 
     #[test]

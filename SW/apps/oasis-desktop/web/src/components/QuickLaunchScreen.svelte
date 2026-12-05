@@ -263,7 +263,7 @@
         <div class="row on"><span class="pick"><span class="ico" style="background: {color(0)}">{(draft.name.trim() || 'N').charAt(0).toUpperCase()}</span>
           <span class="txt"><span class="nm">{draft.name.trim() || 'New setup'}</span><span class="vc"><span>Voice cmd:</span> {draft.call_name || '—'}</span></span></span></div>
       {/if}
-      {#each shown as s, i}
+      {#each shown as s, i (s.id)}
         <div class="row" class:on={current === s.id}>
           <button class="pick" onclick={() => go(s)} aria-current={current === s.id}>
             <span class="ico" style="background: {color(i)}">{s.name.charAt(0).toUpperCase()}</span>
@@ -331,7 +331,7 @@
       <div class="panel apps">
         <span class="lab">Apps in this setup</span>
         <div class="alist" role="listbox" aria-label="Apps in this setup">
-          {#each draft.items as item, n}
+          {#each draft.items as item, n (item)}
             <div class="app" class:sel={n === picked} role="option" aria-selected={n === picked} tabindex="0" onclick={() => (picked = n)} onkeydown={(e) => e.key === 'Enter' && (picked = n)}>
               <span class="chip" style="--c: {color(n)}">{n + 1}</span>
               {#if n === picked}

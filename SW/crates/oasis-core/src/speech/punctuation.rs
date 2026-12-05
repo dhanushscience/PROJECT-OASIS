@@ -213,7 +213,7 @@ pub(crate) fn matches_words(toks: &[String], index: usize, words: &[&str]) -> bo
     }
     for (k, word) in words.iter().enumerate() {
         let token = &toks[index + k];
-        if !token.chars().next().is_some_and(char::is_alphabetic) || token_key(token) != *word {
+        if !token.chars().next().is_some_and(char::is_alphabetic) || !crate::speech::text::key_eq(token, word) {
             return false;
         }
         if k < words.len() - 1 && !trailing_punctuation(token).is_empty() {

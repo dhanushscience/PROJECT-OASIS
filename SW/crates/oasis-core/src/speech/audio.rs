@@ -125,9 +125,11 @@ pub const MIN_SEGMENT_MS: usize = 5000;
 
 /// Where to cut a recording still being made (16 kHz-style mono `samples` at `rate`): inside the
 /// first pause of [`SEGMENT_PAUSE_MS`] after at least [`MIN_SEGMENT_MS`] of audio, a little after
-/// the last word so its tail is kept. `None` while there is no such pause yet.
+/// the last word so its tail is kept. Talk with no such pause is cut by [`decode_cut`] once it is
+/// past [`MAX_DECODE_MS`], so it is decoded while the person still talks, not all after release
+/// (a 54 s clip waited 6.9 s, 2026-12-03). `None` while neither cut is due.
 pub fn segment_cut(samples: &[f32], rate: u32) -> Option<usize> {
-    cut_at_pause(samples, rate, SEGMENT_PAUSE_MS, MIN_SEGMENT_MS)
+    cut_at_pause(samples, rate, SEGMENT_PAUSE_MS, MIN_SEGMENT_MS).or_else(|| decode_cut(samples, rate))
 }
 
 /// Pause that ends a piece of a spoken command (`docs/APP_WINDOWS.md` W11).
@@ -401,6 +403,9 @@ mod tests {
         assert_eq!(segment_cut(&talk(&[(6000, true), (800, false), (1000, true)]), 16_000), None);
         assert_eq!(segment_cut(&talk(&[(2000, true), (1500, false)]), 16_000), None, "too short to stand alone");
         assert_eq!(segment_cut(&talk(&[(5000, false)]), 16_000), None, "no speech at all");
+        assert_eq!(segment_cut(&talk(&[(30_000, true)]), 16_000), None, "30 s with no pause waits");
+        let cut = segment_cut(&talk(&[(40_000, true)]), 16_000).expect("past 31 s it is cut anyway");
+        assert!((25_000 * 16..=30_000 * 16).contains(&cut), "{cut}");
     }
 
     #[test]

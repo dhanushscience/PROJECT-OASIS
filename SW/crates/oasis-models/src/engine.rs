@@ -42,6 +42,9 @@ pub trait SttEngine: Send {
     /// No recording with names came for a while: forget the hotwords and free what was kept for
     /// them. The next [`SttEngine::set_hotwords`] brings them back.
     fn release_idle(&mut self) {}
+    /// The text prompt a cloud engine sends with each recording (Groq: the Dictionary). Changed in
+    /// place, so a Dictionary edit does not reload the engine. Others ignore it.
+    fn set_prompt(&mut self, _prompt: &str) {}
 }
 
 pub trait LlmEngine: Send {

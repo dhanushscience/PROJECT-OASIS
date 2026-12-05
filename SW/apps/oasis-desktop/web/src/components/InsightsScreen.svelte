@@ -110,6 +110,14 @@
     }
     return out;
   }
+  // An entry never changes once saved: each comparison is worked out once, not again after every reload.
+  /** @type {Map<string, { t: string, k: string }[]>} */
+  const diffs = new Map();
+  function diffOf(/** @type {Entry} */ e) {
+    let d = diffs.get(e.id);
+    if (!d) diffs.set(e.id, (d = diff(e.raw, e.text)));
+    return d;
+  }
   // ---- stats: fixes = runs of changed words between what was heard and what was typed
   const stats = $derived.by(() => {
     let words = 0, fixes = 0;
@@ -293,7 +301,7 @@
           {#each d.items as e (e.id)}
             <li class="row">
               <time class="when mono" datetime={e.time.replace(' ', 'T')} title={e.time}>{e.time.slice(11, 16)}</time>
-              <p class="text">{#if raws[e.id]}{#each diff(e.raw, e.text) as s}<span class={s.k}>{s.t}</span>{/each}{:else}{e.text}{/if}</p>
+              <p class="text">{#if raws[e.id]}{#each diffOf(e) as s}<span class={s.k}>{s.t}</span>{/each}{:else}{e.text}{/if}</p>
               <span class="acts" class:show={playing === e.id || copied === e.id || menu === e.id}>
                 {#if e.has_audio}
                   <button type="button" class="quiet" onclick={() => play(e)}>{playing === e.id ? 'Stop audio' : 'Play audio'}</button>

@@ -70,8 +70,9 @@ fn stem(path: &str) -> Option<String> {
     Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty())
 }
 
+/// The full path of the program process `pid` runs.
 #[allow(unsafe_code)]
-pub(crate) fn image_path(pid: u32) -> Option<String> {
+pub fn image_path(pid: u32) -> Option<String> {
     // SAFETY: plain call; a null handle means it failed.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
     if process.is_null() {

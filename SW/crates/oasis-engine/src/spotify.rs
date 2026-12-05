@@ -211,8 +211,10 @@ pub trait Api: Send + Sync {
 
 pub struct UreqApi;
 
+/// One agent for the session (a clone shares it): open secure connections are reused.
 pub(crate) fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().into()
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build().into()).clone()
 }
 
 pub(crate) fn read_error(body: &str, fallback: &str) -> String {

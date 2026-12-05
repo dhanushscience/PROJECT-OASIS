@@ -186,7 +186,7 @@ fn correct_previous_sentence(toks: &[String], cue: usize, start: usize, count: u
         *last = last.trim_end_matches(['.', '!', '?', ',']).to_string();
     }
 
-    let mut fixed = by_item(&before, &said).or_else(|| by_words(&before, &said)).or_else(|| by_name(&before, &said))?;
+    let mut fixed = by_item(&before, without_it_is(&said)).or_else(|| by_words(&before, &said)).or_else(|| by_name(&before, &said))?;
     // "Let's use Python. Actually, let's use C++.": the sentence keeps its capital.
     if before[0].chars().next().is_some_and(char::is_uppercase) {
         if let Some(word) = fixed.first_mut() {
@@ -207,6 +207,22 @@ fn correct_previous_sentence(toks: &[String], cue: usize, start: usize, count: u
     repaired.extend(fixed);
     repaired.extend(after_correction(toks, end));
     Some(repaired)
+}
+
+/// "No, actually it is Saturday 5pm", "make it Sunday": the words before the item only say "this
+/// is the new one" (2026-12-03: "it is" kept the day and time from lining up).
+fn without_it_is(said: &[String]) -> &[String] {
+    let keys: Vec<String> = said.iter().take(3).map(|t| token_key(t)).collect();
+    let skip = match keys.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["it", "is", ..] | ["it", "was", ..] | ["make", "it", ..] => 2,
+        ["it's", ..] | ["its", ..] => 1,
+        _ => 0,
+    };
+    let rest = &said[skip..];
+    // Only when an item follows (or a lead-in and an item): "it is fine" is no correction.
+    let item_next = rest.first().is_some_and(|t| classify(t) != Class::None)
+        || (rest.len() > 1 && LEAD_INS.contains(&token_key(&rest[0]).as_str()) && classify(&rest[1]) != Class::None);
+    if skip > 0 && item_next { rest } else { said }
 }
 
 /// A day, month or number for one of its own kind: "…at 10 AM. No, 11:30 AM.", "…five interns.
@@ -321,6 +337,8 @@ fn try_replace(toks: &[String], cue: usize, start: usize, count: usize, strong: 
 
     let mut item = toks[start + lead].clone();
     let mut anchor;
+    // "make it a Sunday" where the old day had no lead-in: the "a" is not pasted in.
+    let mut drop_lead = false;
     let class_anchor = if kind == Class::None { None } else { find_class_anchor(toks, floor, cue, kind, start + lead, start + count) };
     if class_anchor.is_none() && strong && lead == 1 && !modifier {
         // Nothing of the same kind to replace (the model misheard it: "by when this day"), but the
@@ -357,9 +375,29 @@ fn try_replace(toks: &[String], cue: usize, start: usize, count: usize, strong: 
                 anchor -= 1;
             } else {
                 matched -= 1;
+                drop_lead = ARTICLES.contains(&token_key(&toks[start]).as_str());
             }
         }
         let mut replace = matched.min(cue - anchor);
+        // "at 6 p.m. Friday. No, make it Sunday 6 pm": the correction names a time as well as a
+        // day, so the old time right before the old day goes too (2026-12-03: "6 p.m. a Sunday 6 pm").
+        let said_kinds: Vec<Class> = toks[start..start + count].iter().map(|t| classify(t)).filter(|k| *k != Class::None && *k != kind).collect();
+        if !said_kinds.is_empty() && !(lead == 1 && !drop_lead && anchor < cue && LEAD_INS.contains(&token_key(&toks[anchor]).as_str())) {
+            let mut from = anchor;
+            while from > floor {
+                let prev = &toks[from - 1];
+                let part = said_kinds.contains(&classify(prev)) || matches!(token_key(prev).as_str(), "am" | "pm");
+                if !part || ends_sentence(prev) || prev.ends_with(',') {
+                    break;
+                }
+                from -= 1;
+            }
+            // Only a whole old item: "6 p.m." both, never "p.m." alone.
+            if from < anchor && classify(&toks[from]) != Class::None {
+                replace += anchor - from;
+                anchor = from;
+            }
+        }
         // "tomorrow morning … No, on Monday": the morning was part of what is replaced.
         let said_part = toks[start..start + count].iter().any(|t| PARTS_OF_DAY.contains(&token_key(t).as_str()));
         if kind == Class::Day && !said_part && anchor + replace < cue && PARTS_OF_DAY.contains(&token_key(&toks[anchor + replace]).as_str()) {
@@ -375,9 +413,18 @@ fn try_replace(toks: &[String], cue: usize, start: usize, count: usize, strong: 
 
     let mut repaired: Vec<String> = toks[..anchor].to_vec();
     for (i, token) in toks.iter().enumerate().skip(start).take(count) {
+        if drop_lead && i == start {
+            continue;
+        }
         repaired.push(if i == start + lead { item.clone() } else { token.clone() });
     }
 
+    // "Friday or, no actually, Saturday": the "or" led into the correction and goes with it.
+    let mut cue_from = cue;
+    if cue_from > anchor + replace && token_key(&toks[cue_from - 1]) == "or" {
+        cue_from -= 1;
+    }
+    let cue = cue_from;
     let kept_from = anchor + replace;
     if kept_from < cue {
         // "2 kids, I mean 3" → "3 kids": the kept tail ends the clause the correction ended.
@@ -505,6 +552,10 @@ mod tests {
             ("we ship in March, sorry, I meant April", "we ship in April"),
             ("it was Tuesday, actually Wednesday", "it was Wednesday"),
             ("I have 2 kids, I mean 3", "I have 3 kids"),
+            // The owner's dictations of 2026-12-03 (hesitations already out, as the pipeline does).
+            ("Hey, let's meet at 5pm Friday or no actually 6pm Saturday.", "Hey, let's meet at 6pm Saturday."),
+            ("Hey, let's meet Shashankush at 6 p.m. Friday. No, make it a Sunday 6 pm.", "Hey, let's meet Shashankush at Sunday 6 pm."),
+            ("we should meet on Friday 3pm. No, actually it is Saturday 5pm.", "we should meet on Saturday 5pm."),
         ];
         for (raw, expected) in cases {
             assert_eq!(apply(raw), expected, "{raw}");

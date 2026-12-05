@@ -10,7 +10,7 @@
 
 use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HWND;
@@ -51,17 +51,23 @@ enum Request {
 /// handle is dropped.
 #[derive(Clone)]
 pub struct FieldReader {
-    requests: Sender<Request>,
+    /// Each request with the moment its caller stops waiting.
+    requests: Sender<(Instant, Request)>,
 }
 
 impl FieldReader {
     pub fn new() -> FieldReader {
-        let (requests, inbox) = mpsc::channel::<Request>();
+        let (requests, inbox) = mpsc::channel::<(Instant, Request)>();
         thread::Builder::new()
             .name("oasis-uia".into())
             .spawn(move || {
                 let mut automation: Option<IUIAutomation> = None;
-                for request in inbox {
+                for (deadline, request) in inbox {
+                    // Its caller gave up while a slow read ran: skip it, so the next ones are not
+                    // held behind work nobody waits for (audit #18).
+                    if Instant::now() >= deadline {
+                        continue;
+                    }
                     match request {
                         Request::Fields(request) => {
                             let fields = worker_read(&mut automation, &request).unwrap_or_default();
@@ -92,6 +98,10 @@ impl FieldReader {
         FieldReader { requests }
     }
 
+    fn ask(&self, request: Request, timeout: Duration) -> bool {
+        self.requests.send((Instant::now() + timeout, request)).is_ok()
+    }
+
     /// The edit fields of `window` whose names `accept_name` accepts, with their text. Empty if
     /// the window has none, is gone, or does not answer within `timeout`.
     pub fn edit_fields(
@@ -102,7 +112,7 @@ impl FieldReader {
     ) -> Vec<Field> {
         let (reply, answer) = mpsc::channel();
         let request = Request::Fields(FieldsRequest { window: window.0, accept_name, reply });
-        if self.requests.send(request).is_err() {
+        if !self.ask(request, timeout) {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()
@@ -169,7 +179,7 @@ impl FieldReader {
     /// has the focus, as in a browser page before its accessibility tree is up).
     pub fn editable_focus(&self, timeout: Duration) -> Option<bool> {
         let (reply, answer) = mpsc::channel();
-        self.requests.send(Request::EditableFocus(reply)).ok()?;
+        self.ask(Request::EditableFocus(reply), timeout).then_some(())?;
         answer.recv_timeout(timeout).ok().flatten()
     }
 
@@ -177,7 +187,7 @@ impl FieldReader {
     /// by hand. `None` for a password box, a field that cannot be read, or no answer in `timeout`.
     pub fn focused_text(&self, timeout: Duration) -> Option<String> {
         let (reply, answer) = mpsc::channel();
-        self.requests.send(Request::FocusedText(reply)).ok()?;
+        self.ask(Request::FocusedText(reply), timeout).then_some(())?;
         answer.recv_timeout(timeout).ok().flatten()
     }
 
@@ -185,7 +195,7 @@ impl FieldReader {
     /// read within `timeout`.
     pub fn focus_chain(&self, window: WindowId, timeout: Duration) -> Vec<crate::uia_panel::RawNode> {
         let (reply, answer) = mpsc::channel();
-        if self.requests.send(Request::FocusChain(window.0, reply)).is_err() {
+        if !self.ask(Request::FocusChain(window.0, reply), timeout) {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()
@@ -194,7 +204,7 @@ impl FieldReader {
     /// A scan of `window`'s controls (see `uia_panel::scan_window`).
     pub fn scan_window(&self, window: WindowId, timeout: Duration) -> Vec<crate::uia_panel::RawScanNode> {
         let (reply, answer) = mpsc::channel();
-        if self.requests.send(Request::Scan(window.0, reply)).is_err() {
+        if !self.ask(Request::Scan(window.0, reply), timeout) {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()

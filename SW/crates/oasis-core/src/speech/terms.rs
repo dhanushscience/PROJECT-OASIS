@@ -44,8 +44,14 @@ const WINDOWS_VERSIONS: [&str; 4] = ["7", "8", "10", "11"];
 
 /// Technical words, units and compounds as they are written.
 pub fn apply(text: &str) -> String {
-    let pairs: Vec<(String, String)> = TERMS.iter().map(|(s, w)| ((*s).to_string(), (*w).to_string())).collect();
-    let text = replace(text, &pairs);
+    // Built once (audit #16); `replace` finds them already longest-first.
+    static PAIRS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+    let pairs = PAIRS.get_or_init(|| {
+        let mut pairs: Vec<(String, String)> = TERMS.iter().map(|(s, w)| ((*s).to_string(), (*w).to_string())).collect();
+        pairs.sort_by_key(|(s, _)| std::cmp::Reverse(s.chars().count()));
+        pairs
+    });
+    let text = replace(text, pairs);
     let toks = tokens(&text);
     if toks.is_empty() {
         return text;

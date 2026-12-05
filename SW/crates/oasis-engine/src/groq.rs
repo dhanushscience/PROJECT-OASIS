@@ -158,7 +158,9 @@ pub fn transcribe(audio: &AudioClip, key: &str, model: &str, language: &str, pro
 }
 
 fn send(body: &[u8], boundary: &str, key: &str) -> Result<String, Failure> {
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build().into();
+    // One agent for the session: its open secure connection is reused instead of a new handshake each time.
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    let agent = AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build().into());
     let mut response = agent
         .post(ENDPOINT)
         .header("Authorization", format!("Bearer {key}"))
@@ -229,6 +231,10 @@ impl SttEngine for GroqStt {
     /// Groq gets the Dictionary as its prompt; the names reach the local fallback when it decodes.
     fn set_hotwords(&mut self, phrases: &[String]) {
         self.hotwords = phrases.to_vec();
+    }
+
+    fn set_prompt(&mut self, prompt: &str) {
+        prompt.clone_into(&mut self.prompt);
     }
 
     fn release_idle(&mut self) {

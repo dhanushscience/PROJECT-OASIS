@@ -244,8 +244,8 @@ fn cut_short(first: &str, second: &str) -> bool {
 
 fn same_words(toks: &[String], a: usize, b: usize, n: usize) -> bool {
     (0..n).all(|k| {
-        let left = token_key(&toks[a + k]);
-        !left.is_empty() && left == token_key(&toks[b + k])
+        let left = &toks[a + k];
+        left.chars().any(crate::speech::text::is_word_char) && crate::speech::text::same_key(left, &toks[b + k])
     })
 }
 

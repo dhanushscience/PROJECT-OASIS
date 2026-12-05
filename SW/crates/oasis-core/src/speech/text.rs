@@ -1,6 +1,6 @@
 //! Shared tokenization for cleanup. Port of `TranscriptText.cs` (the parts cleanup uses).
 
-fn is_word_char(c: char) -> bool {
+pub(crate) fn is_word_char(c: char) -> bool {
     c.is_alphanumeric() || c == '\'' || c == '%'
 }
 
@@ -28,7 +28,22 @@ pub fn tokens(text: &str) -> Vec<String> {
 
 /// Comparison key: the token's word characters, lower-cased. Empty for pure punctuation.
 pub fn token_key(token: &str) -> String {
-    token.chars().filter(|c| is_word_char(*c)).flat_map(char::to_lowercase).collect()
+    key_chars(token).collect()
+}
+
+fn key_chars(token: &str) -> impl Iterator<Item = char> + '_ {
+    token.chars().filter(|c| is_word_char(*c)).flat_map(char::to_lowercase)
+}
+
+/// `token_key(token) == key`, without building the key: the matching loops ask this for every word
+/// against every command and filler (audit #15).
+pub fn key_eq(token: &str, key: &str) -> bool {
+    key_chars(token).eq(key.chars())
+}
+
+/// `token_key(a) == token_key(b)`, without building either.
+pub fn same_key(a: &str, b: &str) -> bool {
+    key_chars(a).eq(key_chars(b))
 }
 
 /// Punctuation after the last word character: "no," → ",", "right?" → "?".

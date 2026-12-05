@@ -106,11 +106,16 @@ fn is_near(word: &str, name: &str) -> bool {
 /// phrase first (stable). The flag marks a built-in.
 fn combine(glossary: &[GlossaryEntry]) -> Vec<(bool, GlossaryEntry)> {
     let by_len = |l: &mut Vec<GlossaryEntry>| l.sort_by_key(|e| std::cmp::Reverse(e.spoken.chars().count()));
-    let mut builtin: Vec<GlossaryEntry> = BUILTIN_HOMOPHONES.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
+    // The built-ins never change: sorted once (audit #16).
+    static BUILTIN: std::sync::OnceLock<Vec<GlossaryEntry>> = std::sync::OnceLock::new();
+    let builtin = BUILTIN.get_or_init(|| {
+        let mut list: Vec<GlossaryEntry> = BUILTIN_HOMOPHONES.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
+        by_len(&mut list);
+        list
+    });
     let mut user = glossary.to_vec();
-    by_len(&mut builtin);
     by_len(&mut user);
-    builtin.into_iter().map(|e| (true, e)).chain(user.into_iter().map(|e| (false, e))).collect()
+    builtin.iter().cloned().map(|e| (true, e)).chain(user.into_iter().map(|e| (false, e))).collect()
 }
 
 /// `keep_caps`: leave a match already written as the canonical in capitals ("OASIS").

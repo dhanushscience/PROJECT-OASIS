@@ -76,6 +76,20 @@ pub fn profile_icons(slot: State<'_, EngineSlot>) -> std::collections::BTreeMap<
     .unwrap_or_default()
 }
 
+/// Icons already read this session, by program file or site host: each read starts PowerShell.
+static ICONS: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// `read`, unless `key`'s icon was read before; only icons that were found are kept.
+fn cached_icon(key: String, read: impl FnOnce() -> Result<Vec<u8>, String>) -> Result<Vec<u8>, String> {
+    let icons = || ICONS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(png) = icons().get(&key) {
+        return Ok(png.clone());
+    }
+    let png = read()?;
+    icons().insert(key, png.clone());
+    Ok(png)
+}
+
 /// A program's own icon as a 64-pixel PNG. `target` is a file path, or the name of a program that is
 /// open or installed.
 #[tauri::command]
@@ -107,16 +121,18 @@ pub async fn app_icon(target: String) -> Result<Vec<u8>, String> {
                     .ok_or("OASIS cannot find that program to read its icon.")?
             };
             const SCRIPT: &str = "Add-Type -AssemblyName System.Drawing; $i = [System.Drawing.Icon]::ExtractAssociatedIcon($env:OASIS_ICON_FILE); if (-not $i) { exit 1 }; $b = New-Object System.Drawing.Bitmap 64, 64; $g = [System.Drawing.Graphics]::FromImage($b); $g.InterpolationMode = 'HighQualityBicubic'; $g.DrawImage($i.ToBitmap(), 0, 0, 64, 64); $m = New-Object System.IO.MemoryStream; $b.Save($m, [System.Drawing.Imaging.ImageFormat]::Png); [Convert]::ToBase64String($m.ToArray())";
-            let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-                .env("OASIS_ICON_FILE", &path)
-                .creation_flags(0x0800_0000)
-                .output()
-                .map_err(|e| e.to_string())?;
-            let text = String::from_utf8_lossy(&out.stdout);
-            base64::engine::general_purpose::STANDARD
-                .decode(text.trim())
-                .map_err(|_| "That program has no icon OASIS can read.".to_string())
+            cached_icon(path.to_lowercase(), || {
+                let out = std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+                    .env("OASIS_ICON_FILE", &path)
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                let text = String::from_utf8_lossy(&out.stdout);
+                base64::engine::general_purpose::STANDARD
+                    .decode(text.trim())
+                    .map_err(|_| "That program has no icon OASIS can read.".to_string())
+            })
         })
         .await
         .map_err(|e| e.to_string())?
@@ -149,15 +165,17 @@ pub async fn site_icon(host: String) -> Result<Vec<u8>, String> {
             }
             // The script is passed encoded, so its quotes and new lines reach PowerShell untouched.
             let script: Vec<u8> = include_str!("site_icon.ps1").encode_utf16().flat_map(u16::to_le_bytes).collect();
-            let out = std::process::Command::new("powershell")
-                .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64::engine::general_purpose::STANDARD.encode(script)])
-                .env("OASIS_SITE", &host)
-                .creation_flags(0x0800_0000)
-                .output()
-                .map_err(|e| e.to_string())?;
-            base64::engine::general_purpose::STANDARD
-                .decode(String::from_utf8_lossy(&out.stdout).trim())
-                .map_err(|_| "That site has no icon OASIS can read.".to_string())
+            cached_icon(format!("site:{host}"), || {
+                let out = std::process::Command::new("powershell")
+                    .args(["-NoProfile", "-NonInteractive", "-EncodedCommand", &base64::engine::general_purpose::STANDARD.encode(script)])
+                    .env("OASIS_SITE", &host)
+                    .creation_flags(0x0800_0000)
+                    .output()
+                    .map_err(|e| e.to_string())?;
+                base64::engine::general_purpose::STANDARD
+                    .decode(String::from_utf8_lossy(&out.stdout).trim())
+                    .map_err(|_| "That site has no icon OASIS can read.".to_string())
+            })
         })
         .await
         .map_err(|e| e.to_string())?

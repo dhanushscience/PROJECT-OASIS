@@ -196,8 +196,8 @@ fn is_filler_at(toks: &[String], i: usize, filler: &[&str]) -> bool {
     let n = filler.len();
     let said = i + n <= toks.len()
         && filler.iter().enumerate().all(|(k, w)| {
-            let key = token_key(&toks[i + k]);
-            key == *w || (n == 1 && HESITATIONS.contains(w) && squeeze(&key) == squeeze(w))
+            let token = &toks[i + k];
+            crate::speech::text::key_eq(token, w) || (n == 1 && HESITATIONS.contains(w) && squeeze(&token_key(token)) == squeeze(w))
         })
         // "I, mean" is not the phrase; only its last word may carry punctuation.
         && toks[i..i + n - 1].iter().all(|t| trailing_punctuation(t).is_empty());

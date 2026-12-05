@@ -35,37 +35,15 @@ pub(crate) struct RunningApp {
     title: String,
 }
 
-/// Programs with a window open right now (one PowerShell call).
+/// Programs with a window open right now: the windows on the taskbar, read directly (no PowerShell).
 #[cfg(windows)]
 pub(crate) fn running_programs() -> Vec<RunningApp> {
-    use std::os::windows::process::CommandExt;
-    const SCRIPT: &str = "Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle } | ForEach-Object { [pscustomobject]@{ n = $_.ProcessName; p = $_.Path; t = $_.MainWindowTitle } } | ConvertTo-Json -Compress";
-    let Ok(out) = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
-        .creation_flags(0x0800_0000) // no console window
-        .output()
-    else {
-        return Vec::new();
-    };
-    let Ok(json) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
-        return Vec::new();
-    };
-    // One result comes back as an object, several as an array.
-    let rows = match json {
-        serde_json::Value::Array(rows) => rows,
-        one @ serde_json::Value::Object(_) => vec![one],
-        _ => Vec::new(),
-    };
-    let text = |row: &serde_json::Value, key: &str| {
-        row.get(key)
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string()
-    };
+    use oasis_win::window::{image_path, window_process_id, WindowId};
     let mut seen = std::collections::BTreeSet::new();
     let mut apps = Vec::new();
-    for row in &rows {
-        let (name, path, title) = (text(row, "n"), text(row, "p"), text(row, "t"));
+    for w in oasis_win::desktop::app_windows() {
+        let path = window_process_id(WindowId(w.handle as isize)).and_then(image_path).unwrap_or_default();
+        let (name, title) = (w.process, w.title);
         // Skip what cannot be launched again, this app itself, and the Store-app frame.
         if path.is_empty()
             || name.eq_ignore_ascii_case("oasis-desktop")

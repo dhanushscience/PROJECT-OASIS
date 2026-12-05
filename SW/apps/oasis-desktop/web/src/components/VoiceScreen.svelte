@@ -1,3 +1,14 @@
+<script module>
+  /** @type {Promise<[any, any]> | null} */
+  let reading = null;
+  /** The Voice screen is on the page more than once (title row, section, Settings) and each copy reloads
+      on every change: copies asking while a read is under way share it (audit #21). */
+  function readFields(/** @type {(cmd: string) => Promise<any>} */ invoke) {
+    reading ??= Promise.all([invoke('settings_fields'), invoke('groq_key_status')]).finally(() => (reading = null));
+    return reading;
+  }
+</script>
+
 <script>
   import { status } from '../status.svelte.js';
   import Select from './Select.svelte';
@@ -33,7 +44,7 @@
     loaded = true;
   }
   async function load() {
-    try { take(await invoke('settings_fields')); groqKey = await invoke('groq_key_status'); } catch (e) { problem = String(e); }
+    try { const [reply, key] = await readFields(invoke); take(reply); groqKey = key; } catch (e) { problem = String(e); }
   }
   $effect(() => { if (ready && !loaded) load(); });
   // A change made elsewhere (a word the overlay learned from a fix) shows up here at once.

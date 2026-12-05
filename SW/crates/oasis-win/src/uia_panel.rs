@@ -103,7 +103,7 @@ pub fn focus_chain(ui: &IUIAutomation, window: WindowId) -> Vec<RawNode> {
             }
         }
         if let Some(root) = &root {
-            if let Some(found) = find_best_descendant(root, deadline) {
+            if let Some(found) = find_best_descendant(ui, root, deadline) {
                 return chain_from(ui, &found);
             }
         }
@@ -177,20 +177,16 @@ fn has_keyboard_focus(element: &IUIAutomationElement) -> bool {
     unsafe { element.CurrentHasKeyboardFocus().map(|b| b.as_bool()).unwrap_or(false) }
 }
 
-fn find_best_descendant(root: &IUIAutomationElement, deadline: Instant) -> Option<IUIAutomationElement> {
-    let condition = true_condition()?;
+fn find_best_descendant(ui: &IUIAutomation, root: &IUIAutomationElement, deadline: Instant) -> Option<IUIAutomationElement> {
+    let condition = true_condition(ui)?;
     find_focused(root, &condition, deadline).or_else(|| find_signature(root, &condition, deadline))
 }
 
 #[allow(unsafe_code)]
-fn true_condition() -> Option<windows::Win32::UI::Accessibility::IUIAutomationCondition> {
-    use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
-    use windows::Win32::UI::Accessibility::CUIAutomation;
-    // SAFETY: plain COM creation on a thread already initialised for COM.
-    unsafe {
-        let ui: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?;
-        ui.CreateTrueCondition().ok()
-    }
+fn true_condition(ui: &IUIAutomation) -> Option<windows::Win32::UI::Accessibility::IUIAutomationCondition> {
+    // The worker's own UI Automation object: making a new one each time cost a COM creation per read (audit #19).
+    // SAFETY: a plain call on a live object of this thread.
+    unsafe { ui.CreateTrueCondition().ok() }
 }
 
 fn find_focused(
@@ -272,7 +268,7 @@ pub fn scan_window(ui: &IUIAutomation, window: WindowId) -> Vec<RawScanNode> {
     #[allow(unsafe_code)]
     // SAFETY: a handle is only a handle; failure gives an empty scan.
     let Some(root) = (unsafe { ui.ElementFromHandle(HWND(window.0 as *mut _)).ok() }) else { return Vec::new() };
-    let Some(condition) = true_condition() else { return Vec::new() };
+    let Some(condition) = true_condition(ui) else { return Vec::new() };
     let mut out = Vec::new();
     scan(&root, &condition, 0, deadline, &mut out);
     out
