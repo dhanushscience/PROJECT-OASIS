@@ -267,7 +267,7 @@ pub mod windows {
         ))
     }
 
-    /// Fails with a sentence for the user if this computer has no Bluetooth adapter.
+    /// A PC with no Bluetooth adapter still starts; only the pad link reports it unavailable.
     pub fn parts(paths: &OasisPaths) -> PlatformResult<EngineParts<BleTransport>> {
         // The installed-app lists, read now in the background so no "open X" waits for them (W3).
         app_discovery::warm();

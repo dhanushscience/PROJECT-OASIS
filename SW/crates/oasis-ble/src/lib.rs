@@ -47,7 +47,8 @@ struct Link {
 
 pub struct BleTransport {
     runtime: Runtime,
-    adapter: Adapter,
+    /// None while this computer has no Bluetooth adapter; each scan looks again (a dongle plugged in later).
+    adapter: Option<Adapter>,
     known: HashMap<String, Peripheral>,
     link: Option<Link>,
     notifications: Receiver<Vec<u8>>,
@@ -55,23 +56,34 @@ pub struct BleTransport {
 }
 
 impl BleTransport {
-    /// Fails with a sentence for the status panel if this computer has no Bluetooth adapter.
+    /// Starts without an adapter too, so keyboard keys and voice work on a PC with no Bluetooth;
+    /// scans then fail with a sentence for the status panel.
     pub fn new() -> PlatformResult<BleTransport> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_time()
             .build()
             .map_err(|e| PlatformError::Io(e.to_string()))?;
-        let adapter = runtime.block_on(async {
-            let manager = Manager::new().await.map_err(map_error)?;
-            let adapters = manager.adapters().await.map_err(map_error)?;
-            adapters.into_iter().next().ok_or_else(|| {
-                PlatformError::Unavailable("This computer has no Bluetooth adapter.".into())
-            })
-        })?;
+        let adapter = runtime.block_on(find_adapter()).ok();
         let (sender, notifications) = mpsc::channel();
         Ok(BleTransport { runtime, adapter, known: HashMap::new(), link: None, notifications, sender })
     }
+
+    fn adapter(&mut self) -> PlatformResult<Adapter> {
+        if self.adapter.is_none() {
+            self.adapter = Some(self.runtime.block_on(find_adapter())?);
+        }
+        Ok(self.adapter.clone().expect("set above"))
+    }
+}
+
+async fn find_adapter() -> PlatformResult<Adapter> {
+    let manager = Manager::new().await.map_err(map_error)?;
+    let adapters = manager.adapters().await.map_err(map_error)?;
+    adapters
+        .into_iter()
+        .next()
+        .ok_or_else(|| PlatformError::Unavailable("This computer has no Bluetooth adapter.".into()))
 }
 
 fn service_uuid() -> Uuid {
@@ -133,7 +145,7 @@ async fn windows_connected_pads() -> Vec<(u64, String)> {
 
 impl PadTransport for BleTransport {
     fn scan(&mut self, timeout: Duration) -> PlatformResult<Vec<PadInfo>> {
-        let adapter = &self.adapter;
+        let adapter = &self.adapter()?;
         let found = self.runtime.block_on(async {
             // Filter by the UART service so the OS only reports pads, not every earbud in range.
             adapter
