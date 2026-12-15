@@ -145,6 +145,15 @@ pub(super) fn handle_heard(
                 // No steps: approving must not trust a screen position for later commands.
                 return Some(Pending { action, steps: Vec::new(), summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
             }
+            Some(crate::screen_control::Outcome::Message { name, launch }) => {
+                if launch {
+                    let open = ButtonAction { kind: "LaunchApp".into(), value: "whatsapp".into(), steps: vec![] };
+                    run_voice_action(ctx.shared, ctx.jobs, &open, "WhatsApp", &heard.text);
+                }
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Message {name}"), outcome: "ran".into(), detail: "Typed, not sent. Say “send it” to send.".into() });
+                crate::screen_control::message_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), name);
+                return None;
+            }
             Some(crate::screen_control::Outcome::Note(text)) => {
                 ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: text });
                 return None;

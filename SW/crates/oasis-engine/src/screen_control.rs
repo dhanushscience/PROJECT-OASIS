@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
-use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, name_score, rule_kind, scored_shortlist, search_text, MATCH, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -209,7 +209,13 @@ pub enum Outcome {
     Ask { action: ButtonAction, label: String, summary: String },
     /// Nothing to do; say why.
     Note(String),
+    /// Stage 3: message `name` in WhatsApp. Open WhatsApp first when `launch`, then run
+    /// [`message_task`].
+    Message { name: String, launch: bool },
 }
+
+/// Typed instead of a written message until a writing model comes (owner, 2026-12-15).
+pub const FILLER: &str = "Test from OASIS: one two three";
 
 /// The list item last clicked, per window title, for "next" / "previous".
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -333,7 +339,9 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         return Ok(Some(Outcome::Run { action: ButtonAction { kind: "Shortcut".into(), value: key.into(), steps: vec![] }, label: format!("Press {key}") }));
     }
     if kind == "send_message" {
-        return Err("messages come in stage 3.".into());
+        let (name, _text) = message_parts(heard).ok_or("say who the message is for: write a message to … saying …")?;
+        line["did"] = serde_json::json!(format!("message {name}"));
+        return Ok(Some(Outcome::Message { name, launch: !window.to_lowercase().contains("(whatsapp") }));
     }
     // OASIS's own window is never the target (owner's log: "click on search" pressed inside OASIS).
     if window.ends_with("(oasis-desktop)") {
@@ -446,6 +454,86 @@ fn focus(e: &Element) -> &'static str {
         "not on this system"
     }
 }
+
+/// Stage 3 on its own thread: wait for WhatsApp, search `name`, open the top chat, check it is that
+/// person's, and type [`FILLER`] into the message box. Never sends. One log line with each step.
+pub fn message_task(log: PathBuf, heard: String, name: String) {
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+        let mut steps: Vec<String> = Vec::new();
+        let result = run_message(&name, &mut steps);
+        let line = serde_json::json!({
+            "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": "WhatsApp", "verdict": null,
+            "route": "screen", "kind": "send_message", "kind_by": "rule", "confidence": 1.0,
+            "chosen": format!("message {name}"), "did": result.as_ref().map_or_else(|e| e.clone(), |d| d.clone()),
+            "error": result.err(), "steps": steps, "ms": started.elapsed().as_millis() as u64,
+        });
+        let _guard = lock(&LOG_LOCK);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+            let _ = writeln!(f, "{line}");
+        }
+    });
+}
+
+#[cfg(windows)]
+fn run_message(name: &str, steps: &mut Vec<String>) -> Result<String, String> {
+    use oasis_win::input::{send_key, send_text, KeyEvent};
+    let front_is_whatsapp = || {
+        oasis_win::window::foreground_window()
+            .and_then(oasis_win::window::window_process_id)
+            .and_then(oasis_win::window::process_name)
+            .is_some_and(|p| p.to_lowercase().contains("whatsapp"))
+    };
+    let waited = Instant::now();
+    while !front_is_whatsapp() {
+        if waited.elapsed() > Duration::from_secs(8) {
+            return Err("WhatsApp did not come to the front.".into());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+    steps.push(format!("WhatsApp in front after {} ms", waited.elapsed().as_millis()));
+    // A just-opened WhatsApp builds its page a moment after the window shows.
+    let find = |test: &dyn Fn(&Element) -> bool| -> Option<Element> {
+        for _ in 0..10 {
+            let found = read_elements().into_iter().filter(|e| roles_for("type").contains(&e.role.as_str()) && test(e)).min_by_key(|e| (e.rect.0, e.rect.1));
+            if found.is_some() {
+                return found;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        None
+    };
+    let search = find(&|e| e.name.to_lowercase().contains("search")).ok_or("no search box in WhatsApp.")?;
+    steps.push(format!("search box {} ({})", search.name, focus(&search)));
+    // Ctrl+A, so a name left in the box is replaced.
+    let key = |vk: u16, release: bool| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
+    let _ = key(0x11, false).and_then(|_| key(0x41, false)).and_then(|_| key(0x41, true)).and_then(|_| key(0x11, true));
+    send_text(name).map_err(|e| format!("could not type the name: {e:?}"))?;
+    std::thread::sleep(Duration::from_millis(900));
+    send_text("\n").map_err(|e| format!("could not press Enter: {e:?}"))?;
+    steps.push(format!("searched {name}, pressed Enter"));
+    std::thread::sleep(Duration::from_millis(900));
+    // WhatsApp names its message box "Type a message to <chat>": the check that the right chat opened.
+    let wanted: Vec<String> = name.to_lowercase().split_whitespace().map(str::to_string).collect();
+    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+    let boxed = find(&|e| e.name.to_lowercase().starts_with("type a message")).ok_or("no chat opened.")?;
+    let chat = boxed.name.get("Type a message to ".len()..).unwrap_or(&boxed.name).to_string();
+    let score = name_score(&wanted, &chat);
+    steps.push(format!("chat opened: {chat} ({score:.2})"));
+    if score < MATCH {
+        return Err(format!("the chat that opened is {chat}, not {name}; nothing typed."));
+    }
+    steps.push(format!("message box ({})", focus(&boxed)));
+    send_text(FILLER).map_err(|e| format!("could not type the message: {e:?}"))?;
+    Ok(format!("typed into {chat}; say “send it” to send"))
+}
+
+#[cfg(not(windows))]
+fn run_message(_name: &str, _steps: &mut Vec<String>) -> Result<String, String> {
+    Err("not on this system".into())
+}
+
 
 #[cfg(windows)]
 fn reader() -> &'static oasis_win::uia::FieldReader {

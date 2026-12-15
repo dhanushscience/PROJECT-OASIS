@@ -40,7 +40,9 @@ pub fn worth_asking(text: &str) -> bool {
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
     let rest = words[start..].join(" ");
-    words.len() <= MAX_WORDS
+    // A message carries its own text, so it may run longer.
+    let message = ["write a message", "send a message", "message"].iter().any(|l| rest.starts_with(&format!("{l} ")));
+    words.len() <= if message { 30 } else { MAX_WORDS }
         && LEADS.iter().any(|l| rest == *l || rest.starts_with(&format!("{l} ")))
         // A command OASIS already knows ("select all", "copy that", "next tab") is never a screen
         // command (owner test 2026-12-16: "select all" clicked WhatsApp's "All" filter).
@@ -318,6 +320,26 @@ pub fn key_for(phrase: &str) -> Option<&'static str> {
     }
 }
 
+/// Who a message is for and what it says: "write a message to my friend Kaver saying I'll be
+/// late" → ("Kaver", "I'll be late"). The text may be empty ("message Kaver").
+pub fn message_parts(phrase: &str) -> Option<(String, String)> {
+    let lower = phrase.to_lowercase();
+    let body = ["write a message to ", "send a message to ", "message to ", "text ", "message "]
+        .iter()
+        .find_map(|l| lower.find(l).map(|i| i + l.len()))?;
+    let (who, text) = match [" saying ", " that says ", " that ", " say "].iter().find_map(|s| lower[body..].find(s).map(|i| (body + i, body + i + s.len()))) {
+        Some((end, start)) => (&phrase[body..end], phrase[start..].trim().trim_end_matches('.').trim()),
+        None => (&phrase[body..], ""),
+    };
+    let mut who = who.trim().trim_end_matches(['.', ',']).trim();
+    for lead in ["to ", "my friend ", "my ", "friend "] {
+        if who.to_lowercase().starts_with(lead) {
+            who = who[lead.len()..].trim();
+        }
+    }
+    (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who.to_string(), text.to_string()))
+}
+
 /// A click on this asks first (design §7).
 pub fn is_risky(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -507,12 +529,22 @@ mod tests {
     }
 
     #[test]
+    fn message_parts_split_who_and_what() {
+        assert_eq!(message_parts("write a message to my friend Kaver saying I will be late."), Some(("Kaver".into(), "I will be late".into())));
+        assert_eq!(message_parts("Send a message to Mahesh Sir that I am on the way"), Some(("Mahesh Sir".into(), "I am on the way".into())));
+        assert_eq!(message_parts("message Danush"), Some(("Danush".into(), String::new())));
+        assert_eq!(message_parts("write a message to"), None);
+        assert_eq!(message_parts("click on search"), None);
+    }
+
+    #[test]
     fn known_commands_never_go_to_screen_control() {
         for known in ["Select all", "select all.", "copy that", "undo"] {
             assert!(!worth_asking(known), "{known}");
         }
         assert!(worth_asking("search Kaver"));
         assert!(!worth_asking("go back")); // the browser's back, as before
+        assert!(worth_asking("write a message to my friend Kaver saying I will be late because the bus did not come on time today"));
     }
 
     #[test]
