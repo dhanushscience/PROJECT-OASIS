@@ -742,8 +742,9 @@ pub fn show_welcome(app: &AppHandle) {
     }
 }
 
-/// The caption panel: made once, hidden, low in the middle of the main screen. It never takes a
-/// click or the keyboard, so what is dictated cannot land in it.
+/// The caption panel: made once, hidden, low in the middle of the main screen. It never takes the
+/// keyboard (not focusable), so what is dictated cannot land in it. It takes clicks for its close mark:
+/// testers could not get rid of it when a voice step did not move on.
 pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
     let (w, h) = PANEL_SIZE;
     let panel = WebviewWindowBuilder::new(app, PANEL, WebviewUrl::App("guide.html".into()))
@@ -759,7 +760,6 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
-    panel.set_ignore_cursor_events(true)?;
     if let Some(screen) = app.primary_monitor()? {
         let scale = screen.scale_factor();
         let x = f64::from(screen.position().x) + (f64::from(screen.size().width) - w * scale) / 2.0;

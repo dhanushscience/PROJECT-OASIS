@@ -89,6 +89,7 @@
   <aside class="guide" aria-label="Getting Started">
     <div class="who"><MrScience {mood} scale={4} /></div>
     <div class="say">
+      <button class="x" aria-label="Close the guide" title="Close the guide (Settings › Show me again brings it back)" onclick={() => send('skip_all')}>×</button>
       {#key text}<p class="bubble" role="status">{text}</p>{/key}
       {#if guide.step === 'first_press' && guide.keyboard && guide.chord}
         <div class="chord"><span>Button 2 on your keyboard</span><kbd>{guide.chord}</kbd></div>
@@ -111,7 +112,10 @@
 {:else if finished}
   <aside class="guide" aria-label="Getting Started">
     <div class="who"><MrScience mood="success" scale={4} /></div>
-    <div class="say"><p class="bubble" role="status">{LINES.done[0]}</p></div>
+    <div class="say">
+      <button class="x" aria-label="Close" title="Close" onclick={() => (finished = false)}>×</button>
+      <p class="bubble" role="status">{LINES.done[0]}</p>
+    </div>
   </aside>
 {:else if waiting && download}
   <!-- the voice part waits for a model: one quiet row that says how the download is doing -->
@@ -126,8 +130,12 @@
   /* low on the left of the stage: clear of the Configure panel's Save, which sits bottom right */
   .guide { position: fixed; z-index: 40; left: 248px; bottom: 36px; max-width: 420px; display: flex; align-items: flex-end; gap: 12px; animation: in .24s var(--ease); }
   .who { flex: none; }
-  .say { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px 18px; border-radius: 20px 20px 20px 4px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 12px 34px var(--shadow); }
-  .bubble { margin: 0; font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em; animation: in .24s var(--ease); }
+  .say { position: relative; display: flex; flex-direction: column; align-items: flex-start; gap: 10px; padding: 16px 18px; border-radius: 20px 20px 20px 4px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 12px 34px var(--shadow); }
+  /* close: small, top right of the bubble; the text keeps clear of it */
+  .x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: var(--r-pill); background: transparent; color: var(--muted); font-size: 18px; line-height: 1; }
+  .x:hover { background: var(--hair); color: var(--ink); }
+  .x:focus-visible { outline: 2px solid var(--ink); outline-offset: 1px; }
+  .bubble { margin: 0; padding-right: 18px; font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em; animation: in .24s var(--ease); }
   .chord { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
   kbd { padding: 4px 10px; border-radius: 8px; background: var(--ink); color: var(--inv); font: 600 13px/1.2 var(--mono); }
   .acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

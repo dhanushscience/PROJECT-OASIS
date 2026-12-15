@@ -9,21 +9,26 @@
     Written by hand, not built by Vite. It draws him itself from mrscience.js and looks his line up in
     lines.js; both are copied here by the build (web/scripts/copy-guide.mjs). The app tells it only
     which step, which line and which mood: `guide-overlay` with { animation, step, line }, or {} to hide.
-    The window takes no clicks and never the keyboard, so dictated words cannot land in it.
+    The window never takes the keyboard, so dictated words cannot land in it. Its one click is the
+    close mark, which stops the guide (Settings › Show me again brings it back).
   -->
   <style>
     @font-face { font-family: 'Geist'; src: url('./fonts/Geist-Variable.woff2') format('woff2'); font-weight: 100 900; }
     /* the same surface, ink and line as tokens.css, in both themes */
-    :root { --surface: #F8FCFF; --ink: #141414; --line: #C5C5C5; --shadow: rgb(0 0 0 / .22); }
-    :root[data-theme='dark'] { --surface: #141414; --ink: #EDEDED; --line: #2E2E2E; --shadow: rgb(0 0 0 / .7); }
+    :root { --surface: #F8FCFF; --ink: #141414; --muted: #5E5E5E; --line: #C5C5C5; --shadow: rgb(0 0 0 / .22); }
+    :root[data-theme='dark'] { --surface: #141414; --ink: #EDEDED; --muted: #9E9E9E; --line: #2E2E2E; --shadow: rgb(0 0 0 / .7); }
     html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
     body { display: flex; align-items: flex-end; justify-content: center; font-family: 'Geist', system-ui, 'Segoe UI', sans-serif; -webkit-font-smoothing: antialiased; user-select: none; }
     /* a solid panel, so his black coat and its outline read over any desktop */
     #panel { margin: 0 12px 12px; display: none; align-items: flex-end; gap: 12px; }
     #panel.on { display: flex; animation: in .24s cubic-bezier(.22, 1, .36, 1); }
     #who { flex: none; line-height: 0; padding: 8px 8px 6px; border-radius: 16px; background: var(--surface); border: 1px solid var(--line); transform-origin: 50% 100%; }
-    #say { max-width: 380px; margin: 0 0 6px; padding: 14px 18px; border-radius: 20px 20px 20px 4px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 28px var(--shadow); color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em;
+    #bubble { position: relative; max-width: 380px; margin: 0 0 6px; padding: 14px 36px 14px 18px; border-radius: 20px 20px 20px 4px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 28px var(--shadow); }
+    #say { margin: 0; color: var(--ink); font-size: 16px; font-weight: 600; line-height: 1.35; letter-spacing: -.01em;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    /* close: small, top right of the bubble */
+    #x { position: absolute; top: 6px; right: 6px; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--muted); font-family: inherit; font-size: 18px; line-height: 1; cursor: pointer; }
+    #x:hover { background: var(--line); color: var(--ink); }
     .eye { transform-box: fill-box; transform-origin: center; animation: blink 4.3s steps(1) infinite; }
     #who svg { transform-origin: 50% 100%; }
     .idle svg { animation: bob 3.2s ease-in-out infinite; }
@@ -42,7 +47,7 @@
   </style>
 </head>
 <body>
-  <div id="panel" role="status"><div id="who"></div><p id="say"></p></div>
+  <div id="panel"><div id="who"></div><div id="bubble"><p id="say" role="status"></p><button id="x" type="button" aria-label="Close the guide" title="Close the guide">×</button></div></div>
   <script>
     (async function () {
       var theme = null;
@@ -55,6 +60,10 @@
       var lines = await import('./lines.js');
       var panel = document.getElementById('panel'), who = document.getElementById('who'), say = document.getElementById('say');
       who.innerHTML = sprite.svg(theme, 4);
+      document.getElementById('x').onclick = function () {
+        panel.className = '';
+        window.__TAURI__.core.invoke('onboarding_event', { event: { type: 'skip_all' } });
+      };
 
       window.__TAURI__.event.listen('guide-overlay', function (e) {
         var p = e.payload || {};
