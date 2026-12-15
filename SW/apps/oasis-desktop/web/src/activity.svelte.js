@@ -31,6 +31,10 @@ function toast(/** @type {string} */ text) {
 }
 
 export function startActivity() {
+  // Windows started OASIS again after a crash: say so until dismissed (it starts in the tray, so a toast would be missed).
+  tauri?.core.invoke('started_after_crash').then((/** @type {boolean} */ yes) => {
+    if (yes) activity.reminders.push({ id: next++, text: 'OASIS stopped unexpectedly and started again — if this happens again, use Report a problem or tell us' });
+  });
   tauri?.event.listen('engine-event', (/** @type {{ payload: any }} */ { payload: e }) => {
     switch (e.type) {
       case 'press':

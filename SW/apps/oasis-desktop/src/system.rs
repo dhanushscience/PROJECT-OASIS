@@ -103,6 +103,14 @@ pub fn begin() -> Begin {
         .as_ref()
         .and_then(|r| win::consume_window_request(r))
         .is_some();
+    // shortcut: one automatic restart per start by hand, so a crash that repeats cannot loop.
+    // Upgrade to a count over time if testers see a second crash in one session.
+    if !args.recovered && !system::restart_after_crash("--tray --recovered") {
+        if let Some(p) = &paths {
+            oasis_platform::security_log::SecurityLog::at(p.security_log())
+                .write("Windows did not accept the restart-after-crash request.");
+        }
+    }
     Begin::Run(Startup {
         show_window: !args.tray || asked,
         lock: Some(lock),

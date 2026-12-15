@@ -69,6 +69,12 @@ fn status(slot: State<'_, EngineSlot>) -> StatusReply {
     }
 }
 
+/// Windows started this OASIS again after a crash: the window says so once.
+#[tauri::command]
+fn started_after_crash() -> bool {
+    oasis_core::startup::LaunchArgs::parse(std::env::args().skip(1)).recovered
+}
+
 /// The pop-up for a pad found while none is trusted (`PadPairPrompt.svelte`): pair with it.
 #[tauri::command]
 fn pair_pad(slot: State<'_, EngineSlot>, id: String) -> Result<(), String> {
@@ -326,6 +332,20 @@ fn main() {
     if let Some(paths) = oasis_platform::paths::OasisPaths::detect() {
         oasis_platform::crash_log::CrashLog::at(paths.crash_log()).install_panic_hook();
     }
+    // A panic on any thread ends OASIS, after it is written down: a half-working OASIS (a dead
+    // engine thread, the pad doing nothing) is worse, and Windows starts a crashed OASIS again.
+    let write_down = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        write_down(info);
+        std::process::abort();
+    }));
+    // For the manual restart test only: OASIS_TEST_CRASH=<seconds> panics on a worker thread.
+    if let Some(after) = std::env::var("OASIS_TEST_CRASH").ok().and_then(|s| s.parse().ok()) {
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(after));
+            panic!("OASIS_TEST_CRASH: test crash after {after} s");
+        });
+    }
     let startup = match system::begin() {
         system::Begin::Run(startup) => startup,
         system::Begin::Exit => return,
@@ -339,6 +359,7 @@ fn main() {
         .manage(restart::RestartState::default())
         .invoke_handler(tauri::generate_handler![
             status,
+            started_after_crash,
             profiles::settings_view,
             profiles::save_button,
             profiles::set_typing,

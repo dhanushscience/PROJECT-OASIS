@@ -564,6 +564,16 @@ pub fn utc_offset_seconds() -> i32 {
     -(zone.Bias + extra) * 60
 }
 
+/// Ask Windows to start OASIS again, with `args`, if it crashes or hangs after it ran 60 s or
+/// more. Not after an update or a restart of Windows. False if Windows said no.
+#[allow(unsafe_code)]
+pub fn restart_after_crash(args: &str) -> bool {
+    use windows_sys::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_PATCH, RESTART_NO_REBOOT};
+    let wide: Vec<u16> = args.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: a NUL-terminated string that lives for the call; Windows copies it.
+    unsafe { RegisterApplicationRestart(wide.as_ptr(), RESTART_NO_PATCH | RESTART_NO_REBOOT) == 0 }
+}
+
 /// The Windows "exclamation" sound, once.
 #[allow(unsafe_code)]
 pub fn beep() {

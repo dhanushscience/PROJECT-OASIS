@@ -14,6 +14,8 @@ pub const ELEVATED_START_ARGUMENT: &str = "--elevated-start";
 pub const TRAY_ARGUMENT: &str = "--tray";
 /// Passed by an OASIS that restarts itself; the new one waits for the old one to let go.
 pub const RESTART_ARGUMENT: &str = "--restart";
+/// Passed by Windows when it starts OASIS again after a crash.
+pub const RECOVERED_ARGUMENT: &str = "--recovered";
 /// The Run-key value name and the arguments it carries (login startup).
 pub const AUTOSTART_VALUE_NAME: &str = "ProjectOASIS";
 
@@ -26,6 +28,8 @@ pub struct LaunchArgs {
     pub elevated_start: bool,
     /// Started by an OASIS that is replacing itself.
     pub restart: bool,
+    /// Started again by Windows after a crash.
+    pub recovered: bool,
 }
 
 impl LaunchArgs {
@@ -44,6 +48,8 @@ impl LaunchArgs {
                 parsed.elevated_start = true;
             } else if arg.eq_ignore_ascii_case(RESTART_ARGUMENT) {
                 parsed.restart = true;
+            } else if arg.eq_ignore_ascii_case(RECOVERED_ARGUMENT) {
+                parsed.recovered = true;
             }
         }
         parsed
@@ -172,6 +178,13 @@ mod tests {
         assert!(LaunchArgs::parse(["--restart"]).replaces_running_instance());
         assert!(LaunchArgs::parse(["--elevated-start"]).replaces_running_instance());
         assert!(!LaunchArgs::parse(["--tray"]).replaces_running_instance());
+    }
+
+    #[test]
+    fn a_start_after_a_crash_is_known_and_stays_in_the_tray() {
+        let a = LaunchArgs::parse(["--tray", "--Recovered"]);
+        assert!(a.recovered && a.tray && !a.replaces_running_instance());
+        assert!(!LaunchArgs::parse(["--tray"]).recovered);
     }
 
     #[test]
