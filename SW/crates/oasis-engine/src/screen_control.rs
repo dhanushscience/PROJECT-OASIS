@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
-use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, scored_shortlist, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -319,7 +319,11 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     if opening && (words.is_empty() || is_app(&words) || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) {
         return Ok(None);
     }
-    if !opening && !is_screen(&kind, confidence) {
+    let searching = kind == "search";
+    if searching && window.ends_with("(oasis-desktop)") {
+        return Ok(None);
+    }
+    if !opening && !searching && !is_screen(&kind, confidence) {
         return Ok(None);
     }
     line["route"] = serde_json::json!("screen");
@@ -339,6 +343,23 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     line["elements"] = serde_json::json!(elements.len());
     if elements.is_empty() {
         return Err("can't read this window.".into());
+    }
+    if searching {
+        // "search X": type X into this app's own search box, the left-most when there are two
+        // (WhatsApp: the chat list's box, not the one inside a chat). None: the normal web search.
+        let Some(text) = search_text(heard) else { return Ok(None) };
+        let Some(e) = elements
+            .iter()
+            .filter(|e| roles_for("type").contains(&e.role.as_str()) && e.name.to_lowercase().contains("search"))
+            .min_by_key(|e| (e.rect.0, e.rect.1))
+        else {
+            line["route"] = serde_json::json!("today");
+            return Ok(None);
+        };
+        line["chosen"] = serde_json::json!(describe(e));
+        line["did"] = serde_json::json!(focus(e));
+        let label = format!("Search {text}");
+        return Ok(Some(Outcome::Run { action: ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] }, label }));
     }
     let (chosen, sure) = match kind.as_str() {
         "type" => {

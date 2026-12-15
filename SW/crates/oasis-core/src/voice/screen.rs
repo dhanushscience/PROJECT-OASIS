@@ -25,8 +25,8 @@ pub fn is_screen(kind: &str, confidence: f64) -> bool {
 
 /// How a phrase may start to be asked about at all (after "please", "ok", "now", "and").
 /// Owner test 2026-12-15: long dictation went to D1 and came back "click" at 0.97-0.99.
-const LEADS: [&str; 27] = [
-    "click", "tap", "press", "hit", "type", "select", "choose", "pick", "open", "go to", "show me", "switch to", "next", "previous", "go back",
+const LEADS: [&str; 30] = [
+    "click", "tap", "press", "hit", "type", "select", "choose", "pick", "open", "go to", "show me", "switch to", "search", "find", "move to", "next", "previous", "go back",
     "go to the next", "go to the previous", "back to", "not this", "skip", "delete", "remove", "reply",
     "forward", "send", "write a message", "message",
 ];
@@ -40,7 +40,11 @@ pub fn worth_asking(text: &str) -> bool {
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
     let rest = words[start..].join(" ");
-    words.len() <= MAX_WORDS && LEADS.iter().any(|l| rest == *l || rest.starts_with(&format!("{l} ")))
+    words.len() <= MAX_WORDS
+        && LEADS.iter().any(|l| rest == *l || rest.starts_with(&format!("{l} ")))
+        // A command OASIS already knows ("select all", "copy that", "next tab") is never a screen
+        // command (owner test 2026-12-16: "select all" clicked WhatsApp's "All" filter).
+        && crate::voice::command::edit::keys(&crate::voice::command::text::normalize(text)).is_none()
 }
 
 /// A control in the window in front, as screen control sees it (read by `oasis-win`).
@@ -109,14 +113,19 @@ pub fn name_score(spoken: &[&str], name: &str) -> f64 {
         return 0.0;
     }
     let said = spoken.join(" ");
+    // "twenty four k gold" is the chat "24k GOLD" (owner's log 2026-12-16).
+    let with_digits = crate::speech::numbers::apply(&said).to_lowercase();
+    let m = with_digits.split_whitespace().count();
+    let digits = with_digits.replace(' ', "");
     let mut best: f64 = 0.0;
-    for len in n.saturating_sub(1).max(1)..=(n + 1).min(name.len()) {
+    for len in n.min(m).saturating_sub(1).max(1)..=(n.max(m) + 1).min(name.len()) {
         for run in name.windows(len) {
             let part = run.join(" ");
             best = best
                 .max(score(&said, &part))
                 .max(score(&said.replace(' ', ""), &part.replace(' ', "")))
-                .max(score(&sound(&said), &sound(&part)));
+                .max(score(&sound(&said), &sound(&part)))
+                .max(score(&digits, &part.replace(' ', "")));
         }
     }
     best
@@ -167,6 +176,8 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
     let roles = roles_for(kind);
     let wanted = target_words(phrase);
     let field_hint = wanted.iter().any(|w| FIELD_HINTS.contains(&w.as_str()));
+    // "button" / "icon" are small words for the name, but say what kind of control.
+    let button_hint = words(phrase).iter().any(|w| w == "button" || w == "icon");
     let mut naming: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !FIELD_HINTS.contains(w)).collect();
     // "open Dana's chat": "chat" says what kind of thing, not its name (when a name is left).
     if naming.iter().any(|w| !CONTAINERS.contains(w)) {
@@ -181,7 +192,10 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
                 if field_hint { f64::from(u8::from(e.is_field())) } else { f64::from(u8::from(e.focused || e.selected)) }
             } else {
                 let s = name_score(&naming, &e.name);
-                if s < MATCH { 0.0 } else { s + if field_hint && e.is_field() { 0.3 } else { 0.0 } }
+                // "search": a box to type in, not the magnifier button beside it (owner, 2026-12-16).
+                let searching = naming.iter().any(|w| *w == "search" || *w == "find") && !button_hint;
+                let bonus = if (field_hint || searching) && e.is_field() || button_hint && e.role.contains("Button") { 0.3 } else { 0.0 };
+                if s < MATCH { 0.0 } else { s + bonus }
             };
             // Something to press beats a label with the same words.
             let score = if score > 0.0 && e.role != "Text" { score + 0.05 } else { score };
@@ -218,11 +232,13 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
         Some("send_message")
     } else if starts("type") {
         Some("type")
-    } else if ["next", "skip", "not this", "go to the next"].iter().any(|l| starts(l)) {
+    } else if ["next", "skip", "not this", "go to the next", "go to next", "move to the next", "move to next"].iter().any(|l| starts(l)) {
         Some("next_item")
-    } else if ["previous", "go back", "back to", "go to the previous"].iter().any(|l| starts(l)) {
+    } else if ["previous", "go back", "back to", "go to the previous", "go to previous", "move to the previous", "move to previous"].iter().any(|l| starts(l)) {
         Some("previous_item")
-    } else if ["open", "go to", "show me", "switch to"].iter().any(|l| starts(l)) {
+    } else if ["search", "find"].iter().any(|l| starts(l)) {
+        Some("search")
+    } else if ["open", "go to", "show me", "switch to", "move to"].iter().any(|l| starts(l)) {
         Some("open")
     } else if (starts("press") || starts("hit") || starts("send")) && key_for(phrase).is_some() && target_words(phrase).len() <= 2 {
         Some("press_key")
@@ -234,10 +250,23 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
 }
 
 /// "first", "second", … "last" in the phrase: which list item, counted from the top (last = -1).
+/// Only when nothing else names the item: "go to First Source via Superset" is a name, not a place
+/// (owner's mail test 2026-12-16).
 pub fn position(phrase: &str) -> Option<i32> {
-    let w = words(phrase);
-    let has = |x: &str| w.iter().any(|v| v == x);
-    [("first", 0), ("second", 1), ("third", 2), ("fourth", 3), ("fifth", 4), ("last", -1)].iter().find(|(k, _)| has(k)).map(|&(_, n)| n)
+    const PLACES: [(&str, i32); 6] = [("first", 0), ("second", 1), ("third", 2), ("fourth", 3), ("fifth", 4), ("last", -1)];
+    let rest = target_words(phrase);
+    let place = PLACES.iter().find(|(k, _)| rest.iter().any(|w| w == k)).map(|&(_, n)| n)?;
+    rest.iter()
+        .all(|w| PLACES.iter().any(|(k, _)| k == w) || CONTAINERS.contains(&w.as_str()) || ["item", "result", "row", "email", "mail", "one"].contains(&w.as_str()))
+        .then_some(place)
+}
+
+/// The words to search for: what follows "search", "search for" or "find".
+pub fn search_text(phrase: &str) -> Option<String> {
+    let lower = phrase.to_lowercase();
+    let at = ["search for ", "search ", "find "].iter().find_map(|l| lower.find(l).map(|i| i + l.len()))?;
+    let text = phrase[at..].trim().trim_end_matches(['.', '?']).trim();
+    (!text.is_empty()).then(|| text.to_string())
 }
 
 /// The list items of the window, top to bottom.
@@ -362,7 +391,9 @@ mod tests {
     fn bar_or_box_prefers_the_text_box() {
         let e = vec![el("Search", "Button", 50), el("Search or start a new chat", "Edit", 100)];
         assert_eq!(e[shortlist("click", &e, "click on the search bar")[0]].role, "Edit");
-        assert_eq!(e[shortlist("click", &e, "click on search")[0]].role, "Button");
+        // "search" itself favours the box (owner's screenshot 2026-12-16: two search controls).
+        assert_eq!(e[shortlist("click", &e, "click on search")[0]].role, "Edit");
+        assert_eq!(e[shortlist("click", &e, "click on the search button")[0]].role, "Button");
     }
 
     #[test]
@@ -381,6 +412,10 @@ mod tests {
         assert_eq!(rule_kind("go to Dana's chat"), Some("open"));
         assert_eq!(rule_kind("go to the next one"), Some("next_item"));
         assert_eq!(rule_kind("what is the weather"), None);
+        assert_eq!(rule_kind("Go to next one."), Some("next_item"));
+        assert_eq!(rule_kind("search Kaver"), Some("search"));
+        assert_eq!(search_text("Search for Kaver."), Some("Kaver".into()));
+        assert_eq!(search_text("find the invoice"), Some("the invoice".into()));
     }
 
     #[test]
@@ -391,8 +426,9 @@ mod tests {
             el("CHIMPANZEE 6:29 pm Reacted to: Yup", "DataItem", 80),
             el("HIGH SCHOOL TEACHER 11:35 pm No I will not record", "DataItem", 160),
             el("VIKAS AGV 2 8:31 pm", "DataItem", 240),
+            el("24k GOLD Yesterday Okay", "DataItem", 320),
         ];
-        for (heard, chat) in [("click on Danosh Signs", 0), ("click on Dana Signs", 0), ("click on chimpanzees", 1), ("click on Chimpaji", 1), ("click on high school teacher", 2), ("click on Vikas A G V 2", 3)] {
+        for (heard, chat) in [("click on Danosh Signs", 0), ("click on Dana Signs", 0), ("click on chimpanzees", 1), ("click on Chimpaji", 1), ("click on high school teacher", 2), ("click on Vikas A G V 2", 3), ("open twenty four K gold chat", 4), ("Open twenty-four k gold", 4)] {
             let s = shortlist("click", &chats, heard);
             assert_eq!(s.first(), Some(&chat), "{heard}: {:?}", scored_shortlist("click", &chats, heard));
         }
@@ -439,6 +475,8 @@ mod tests {
         assert_eq!(position("open the first one"), Some(0));
         assert_eq!(position("open the last email"), Some(-1));
         assert_eq!(position("open the invoice"), None);
+        assert_eq!(position("go to First Source via Superset"), None);
+        assert_eq!(position("open the first email"), Some(0));
         assert_eq!(e[nth_item(&e, 0).unwrap()].name, "Invoice 4821 overdue - Acme Billing");
         assert_eq!(e[nth_item(&e, -1).unwrap()].name, "Your flight to Berlin - Lufthansa");
         assert_eq!(nth_item(&e, 7), None);
@@ -469,9 +507,18 @@ mod tests {
     }
 
     #[test]
+    fn known_commands_never_go_to_screen_control() {
+        for known in ["Select all", "select all.", "copy that", "undo"] {
+            assert!(!worth_asking(known), "{known}");
+        }
+        assert!(worth_asking("search Kaver"));
+        assert!(!worth_asking("go back")); // the browser's back, as before
+    }
+
+    #[test]
     fn only_short_command_like_phrases_are_asked() {
         // Phrases from the owner's log, 2026-12-15.
-        for yes in ["Click on search.", "Please click on Danush", "Open WhatsApp.", "Type hello there", "next one", "Not this one, the next one", "go back", "write a message to Kaver saying I'll be late"] {
+        for yes in ["Click on search.", "Please click on Danush", "Open WhatsApp.", "Type hello there", "next one", "Not this one, the next one", "go back to the previous one", "write a message to Kaver saying I'll be late"] {
             assert!(worth_asking(yes), "{yes}");
         }
         for no in [
