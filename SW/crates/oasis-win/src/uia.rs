@@ -45,6 +45,8 @@ enum Request {
     FocusChain(isize, Sender<Vec<crate::uia_panel::RawNode>>),
     /// A scan of a whole window for telltale controls (panel detection fallback).
     Scan(isize, Sender<Vec<crate::uia_panel::RawScanNode>>),
+    /// The visible controls of a window with their places (screen control).
+    Elements(isize, Sender<Vec<crate::uia_panel::UiElement>>),
 }
 
 /// A handle to the UI Automation worker thread. Cheap to clone; the thread ends when the last
@@ -84,6 +86,12 @@ impl FieldReader {
                                 .map(|ui| crate::uia_panel::scan_window(ui, WindowId(window)))
                                 .unwrap_or_default();
                             let _ = reply.send(nodes);
+                        }
+                        Request::Elements(window, reply) => {
+                            let found = ensure_automation(&mut automation)
+                                .map(|ui| crate::uia_panel::screen_elements(ui, WindowId(window)))
+                                .unwrap_or_default();
+                            let _ = reply.send(found);
                         }
                         Request::EditableFocus(reply) => {
                             let _ = reply.send(worker_editable_focus(&mut automation).unwrap_or(None));
@@ -196,6 +204,15 @@ impl FieldReader {
     pub fn focus_chain(&self, window: WindowId, timeout: Duration) -> Vec<crate::uia_panel::RawNode> {
         let (reply, answer) = mpsc::channel();
         if !self.ask(Request::FocusChain(window.0, reply), timeout) {
+            return Vec::new();
+        }
+        answer.recv_timeout(timeout).unwrap_or_default()
+    }
+
+    /// The visible controls of `window` with their places (see `uia_panel::screen_elements`).
+    pub fn screen_elements(&self, window: WindowId, timeout: Duration) -> Vec<crate::uia_panel::UiElement> {
+        let (reply, answer) = mpsc::channel();
+        if !self.ask(Request::Elements(window.0, reply), timeout) {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()

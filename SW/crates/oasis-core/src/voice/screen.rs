@@ -41,6 +41,149 @@ pub fn worth_asking(text: &str) -> bool {
     words.len() <= MAX_WORDS && LEADS.iter().any(|l| rest == *l || rest.starts_with(&format!("{l} ")))
 }
 
+/// A control in the window in front, as screen control sees it (read by `oasis-win`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Element {
+    pub name: String,
+    /// The UI Automation control type without "ControlType.": `Button`, `ListItem`, `Edit`, …
+    pub role: String,
+    /// Screen pixels: left, top, right, bottom.
+    pub rect: (i32, i32, i32, i32),
+    pub focused: bool,
+    pub selected: bool,
+}
+
+impl Element {
+    pub fn centre(&self) -> (i32, i32) {
+        ((self.rect.0 + self.rect.2) / 2, (self.rect.1 + self.rect.3) / 2)
+    }
+    fn visible(&self) -> bool {
+        self.rect.2 > self.rect.0 && self.rect.3 > self.rect.1
+    }
+    fn is_field(&self) -> bool {
+        matches!(self.role.as_str(), "Edit" | "Document" | "ComboBox")
+    }
+}
+
+/// Roles each kind may act on.
+pub fn roles_for(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "type" => &["Edit", "Document", "ComboBox"],
+        "next_item" | "previous_item" => LIST_ROLES,
+        _ => &["Button", "ListItem", "DataItem", "TreeItem", "Hyperlink", "TabItem", "MenuItem", "Edit", "Document", "ComboBox", "CheckBox", "RadioButton", "SplitButton", "Text"],
+    }
+}
+const VERBS: [&str; 10] = ["click", "click on", "tap", "tap on", "press", "hit", "select", "choose", "pick", "open"];
+const LIST_ROLES: &[&str] = &["ListItem", "DataItem", "TreeItem"];
+/// D1 did well on 6-9 options and badly on 16 (tests 2026-12-15).
+pub const SHORTLIST: usize = 12;
+const STOP: [&str; 14] = ["on", "the", "a", "an", "button", "to", "this", "that", "it", "please", "one", "item", "in", "of"];
+
+fn words(text: &str) -> Vec<String> {
+    text.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_string).collect()
+}
+
+/// The words that name the target: the phrase without its lead, fillers and small words.
+pub fn target_words(phrase: &str) -> Vec<String> {
+    let all = words(phrase);
+    let start = all.iter().take_while(|w| FILLERS.contains(&w.as_str())).count();
+    let rest = all[start..].join(" ");
+    // Only pure verbs go: "delete", "reply", "send" also name the button to press.
+    let lead = VERBS.iter().filter(|l| rest == **l || rest.starts_with(&format!("{l} "))).map(|l| l.split(' ').count()).max().unwrap_or(0);
+    all[start + lead..].iter().filter(|w| !STOP.contains(&w.as_str())).cloned().collect()
+}
+
+/// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`]. An element whose
+/// name shares words with the phrase comes first; ties keep screen order (top to bottom).
+pub fn shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<usize> {
+    let roles = roles_for(kind);
+    let wanted = target_words(phrase);
+    let mut scored: Vec<(usize, usize)> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.visible() && roles.contains(&e.role.as_str()) && (!e.name.trim().is_empty() || e.is_field()))
+        .map(|(i, e)| {
+            let name = words(&e.name);
+            let hits = wanted.iter().filter(|w| name.iter().any(|n| near(w, n))).count();
+            // "this" / "that": the focused or selected one is the likely target.
+            let here = usize::from(wanted.is_empty() && (e.focused || e.selected));
+            (i, hits * 2 + here)
+        })
+        .collect();
+    scored.sort_by_key(|&(i, score)| (std::cmp::Reverse(score), elements[i].rect.1, elements[i].rect.0));
+    scored.into_iter().take(SHORTLIST).map(|(i, _)| i).collect()
+}
+
+/// A spoken word matches a name word: the same, its start, or one slip in five letters (speech
+/// heard "Danish" for the chat "Danush", owner test 2026-12-15).
+fn near(spoken: &str, name: &str) -> bool {
+    spoken == name
+        || (spoken.len() > 3 && name.starts_with(spoken))
+        || (spoken.len() >= 5 && crate::matching::levenshtein(spoken, name) * 5 <= spoken.len())
+}
+
+/// "first", "second", … "last" in the phrase: which list item, counted from the top (last = -1).
+pub fn position(phrase: &str) -> Option<i32> {
+    let w = words(phrase);
+    let has = |x: &str| w.iter().any(|v| v == x);
+    [("first", 0), ("second", 1), ("third", 2), ("fourth", 3), ("fifth", 4), ("last", -1)].iter().find(|(k, _)| has(k)).map(|&(_, n)| n)
+}
+
+/// The list items of the window, top to bottom.
+pub fn list_items(elements: &[Element]) -> Vec<usize> {
+    let mut items: Vec<usize> = (0..elements.len()).filter(|&i| LIST_ROLES.contains(&elements[i].role.as_str()) && elements[i].visible() && !elements[i].name.trim().is_empty()).collect();
+    items.sort_by_key(|&i| (elements[i].rect.1, elements[i].rect.0));
+    items
+}
+
+/// The list item at `pos` (see [`position`]).
+pub fn nth_item(elements: &[Element], pos: i32) -> Option<usize> {
+    let items = list_items(elements);
+    if pos < 0 { items.last().copied() } else { items.get(pos as usize).copied() }
+}
+
+/// The list item `step` places after (1) or before (-1) the one named `anchor`; with no anchor
+/// found, after or before the selected item.
+pub fn neighbour(elements: &[Element], anchor: Option<&str>, step: i32) -> Option<usize> {
+    let items = list_items(elements);
+    let at = anchor
+        .and_then(|a| items.iter().position(|&i| elements[i].name == a))
+        .or_else(|| items.iter().position(|&i| elements[i].selected || elements[i].focused))?;
+    let to = at as i32 + step;
+    (to >= 0).then(|| items.get(to as usize).copied()).flatten()
+}
+
+/// The words to type: everything after "type", as spoken (a final full stop dropped).
+pub fn typed_text(phrase: &str) -> Option<String> {
+    let lower = phrase.to_lowercase();
+    let at = lower.find("type ")? + 5;
+    let text = phrase[at..].trim().trim_end_matches('.').trim();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// The key a "press" phrase names, as a shortcut value.
+pub fn key_for(phrase: &str) -> Option<&'static str> {
+    let w = words(phrase);
+    let has = |x: &str| w.iter().any(|v| v == x);
+    if has("enter") || has("return") || has("send") {
+        Some("Enter")
+    } else if has("escape") || has("cancel") {
+        Some("Escape")
+    } else if has("tab") {
+        Some("Tab")
+    } else if has("backspace") {
+        Some("Backspace")
+    } else {
+        None
+    }
+}
+
+/// A click on this asks first (design §7).
+pub fn is_risky(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["delete", "remove", "send", "pay", "buy", "sign out", "log out", "close", "discard", "uninstall"].iter().any(|r| n.contains(r))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +196,86 @@ mod tests {
         assert!(!is_screen("open_app", 0.99));
         assert!(!is_screen("other", 0.99));
         assert!(!is_screen("unknown", 0.99));
+    }
+
+
+    fn el(name: &str, role: &str, top: i32) -> Element {
+        Element { name: name.into(), role: role.into(), rect: (0, top, 100, top + 20), ..Default::default() }
+    }
+
+    fn inbox() -> Vec<Element> {
+        vec![
+            el("Search", "Edit", 0),
+            el("Delete", "Button", 10),
+            el("Reply", "Button", 10),
+            el("Invoice 4821 overdue - Acme Billing", "ListItem", 100),
+            el("Lunch on Friday? - Sarah Chen", "ListItem", 130),
+            el("Your flight to Berlin - Lufthansa", "ListItem", 160),
+            el("", "Button", 20),
+            Element { name: "Hidden".into(), role: "Button".into(), ..Default::default() },
+        ]
+    }
+
+    #[test]
+    fn target_words_drop_the_lead_and_small_words() {
+        assert_eq!(target_words("Please click on the search button."), ["search"]);
+        assert_eq!(target_words("open the email from Sarah"), ["email", "from", "sarah"]);
+        assert_eq!(target_words("delete that"), ["delete"]);
+        assert_eq!(inbox()[shortlist("click", &inbox(), "delete that")[0]].name, "Delete");
+    }
+
+    #[test]
+    fn shortlist_ranks_name_matches_first_and_skips_hidden_and_nameless() {
+        let e = inbox();
+        let s = shortlist("click", &e, "open the one from Sarah");
+        assert_eq!(e[s[0]].name, "Lunch on Friday? - Sarah Chen");
+        assert!(!s.iter().any(|&i| e[i].name.is_empty() || e[i].name == "Hidden"));
+        let t = shortlist("type", &e, "type hello");
+        assert_eq!(t.iter().map(|&i| e[i].name.as_str()).collect::<Vec<_>>(), ["Search"]);
+        let many: Vec<Element> = (0..30).map(|i| el(&format!("Item {i}"), "Button", i)).collect();
+        assert_eq!(shortlist("click", &many, "click").len(), SHORTLIST);
+    }
+
+    #[test]
+    fn a_one_letter_slip_still_finds_the_name() {
+        let e = vec![el("Danush", "ListItem", 0), el("Daniel", "ListItem", 20), el("Kaver", "ListItem", 40)];
+        assert_eq!(e[shortlist("click", &e, "click on Danish")[0]].name, "Danush");
+        assert!(!near("cat", "car"));
+    }
+
+    #[test]
+    fn position_words_pick_list_items_top_down() {
+        let e = inbox();
+        assert_eq!(position("open the first one"), Some(0));
+        assert_eq!(position("open the last email"), Some(-1));
+        assert_eq!(position("open the invoice"), None);
+        assert_eq!(e[nth_item(&e, 0).unwrap()].name, "Invoice 4821 overdue - Acme Billing");
+        assert_eq!(e[nth_item(&e, -1).unwrap()].name, "Your flight to Berlin - Lufthansa");
+        assert_eq!(nth_item(&e, 7), None);
+    }
+
+    #[test]
+    fn next_and_previous_move_from_the_last_click_or_the_selection() {
+        let mut e = inbox();
+        assert_eq!(e[neighbour(&e, Some("Lunch on Friday? - Sarah Chen"), 1).unwrap()].name, "Your flight to Berlin - Lufthansa");
+        assert_eq!(e[neighbour(&e, Some("Lunch on Friday? - Sarah Chen"), -1).unwrap()].name, "Invoice 4821 overdue - Acme Billing");
+        assert_eq!(neighbour(&e, Some("Your flight to Berlin - Lufthansa"), 1), None);
+        assert_eq!(neighbour(&e, None, 1), None);
+        e[3].selected = true;
+        assert_eq!(e[neighbour(&e, Some("gone"), 1).unwrap()].name, "Lunch on Friday? - Sarah Chen");
+    }
+
+    #[test]
+    fn typed_text_keys_and_risky_names() {
+        assert_eq!(typed_text("Type Hello there."), Some("Hello there".into()));
+        assert_eq!(typed_text("type"), None);
+        assert_eq!(key_for("press enter"), Some("Enter"));
+        assert_eq!(key_for("send it"), Some("Enter"));
+        assert_eq!(key_for("press escape"), Some("Escape"));
+        assert_eq!(key_for("press the button"), None);
+        assert!(is_risky("Delete"));
+        assert!(is_risky("Send message"));
+        assert!(!is_risky("Reply"));
     }
 
     #[test]

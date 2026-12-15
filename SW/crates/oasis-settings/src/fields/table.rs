@@ -435,7 +435,7 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             id: "voice.screen_control",
             section: "voice",
             label: "Screen control (test)",
-            hint: "D1-Omni on this computer sorts each spoken phrase. Stage 1 only logs what it would do; nothing is clicked.",
+            hint: "D1-Omni on this computer picks what to click in the window in front when you say click, type, press, next or previous. Delete, send and close ask first.",
             place: Place::In("Voice", "ScreenControl"),
             default: json!(false),
             kind: Kind::Toggle,

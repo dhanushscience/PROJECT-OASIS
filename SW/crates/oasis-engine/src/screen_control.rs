@@ -1,5 +1,6 @@
-//! Screen control (test, stage 1): D1-Omni on this computer sorts each spoken phrase into a command
-//! kind, and the result is logged. Nothing is clicked yet; the phrase is handled as before.
+//! Screen control (test, stage 2): D1-Omni on this computer sorts a spoken command into a kind,
+//! picks the element in the window in front, and OASIS clicks, types or presses a key. Every phrase
+//! is logged on this computer.
 //! Design: `docs/superpowers/specs/2026-12-15-screen-control-design.md`.
 
 use std::io::{Read, Write};
@@ -10,7 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use oasis_core::voice::screen::{is_screen, KINDS};
+use oasis_core::actions::{ActionStep, ButtonAction};
+use oasis_core::voice::screen::{is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, shortlist, typed_text, is_risky, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -178,16 +180,9 @@ fn ready_base() -> Option<String> {
         .map(|r| r.base.clone())
 }
 
-/// D1 question 1: the command kind and its confidence.
-fn classify(base: &str, heard: &str, window: &str) -> Result<(String, f64), String> {
-    let criteria: serde_json::Map<String, serde_json::Value> = KINDS
-        .iter()
-        .map(|(k, d)| (k.to_string(), serde_json::json!(d)))
-        .collect();
-    let body = serde_json::json!({
-        "state": format!("Window in front: {window}. User said: {heard}"),
-        "questions": { "kind": { "type": "choice", "instructions": "What does the user want to do on the screen?", "criteria": criteria } },
-    });
+/// One D1 `choice` question; the chosen key and its confidence.
+fn ask_choice(base: &str, state: &str, instructions: &str, criteria: serde_json::Map<String, serde_json::Value>) -> Result<(String, f64), String> {
+    let body = serde_json::json!({ "state": state, "questions": { "q": { "type": "choice", "instructions": instructions, "criteria": criteria } } });
     let mut response = agent()
         .post(&format!("{base}/v1/systemone"))
         .config()
@@ -197,65 +192,157 @@ fn classify(base: &str, heard: &str, window: &str) -> Result<(String, f64), Stri
         .send(body.to_string().as_bytes())
         .map_err(|e| e.to_string())?;
     let mut raw = String::new();
-    response
-        .body_mut()
-        .as_reader()
-        .read_to_string(&mut raw)
-        .map_err(|e| e.to_string())?;
+    response.body_mut().as_reader().read_to_string(&mut raw).map_err(|e| e.to_string())?;
     let reply: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-    let answer = reply
-        .pointer("/answers/kind")
-        .ok_or_else(|| format!("no answer: {raw}"))?;
-    let kind = answer
-        .get("choice")
-        .and_then(|v| v.as_str())
-        .ok_or("no choice")?
-        .to_string();
-    Ok((
-        kind,
-        answer
-            .get("confidence")
-            .and_then(|v| v.as_f64())
-            .unwrap_or(0.0),
-    ))
+    let answer = reply.pointer("/answers/q").ok_or_else(|| format!("no answer: {raw}"))?;
+    let key = answer.get("choice").and_then(|v| v.as_str()).ok_or("no choice")?.to_string();
+    Ok((key, answer.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0)))
 }
 
-/// Sort `heard` on a background thread and log what screen control would do. Never waits.
-pub fn dry_run(log: PathBuf, heard: String, window: String) {
-    std::thread::spawn(move || {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default();
-        let started = Instant::now();
-        let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null });
-        match ready_base()
-            .ok_or_else(|| "model not ready".to_string())
-            .and_then(|base| classify(&base, &heard, &window))
-        {
-            Ok((kind, confidence)) => {
-                line["route"] = serde_json::json!(if is_screen(&kind, confidence) {
-                    "screen"
-                } else {
-                    "today"
-                });
-                line["kind"] = serde_json::json!(kind);
-                line["confidence"] = serde_json::json!(confidence);
-            }
-            Err(e) => {
-                line["route"] = serde_json::json!("today");
-                line["error"] = serde_json::json!(e);
-            }
-        }
-        line["ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
+/// What screen control decided for a phrase.
+pub enum Outcome {
+    /// Run this now.
+    Run { action: ButtonAction, label: String },
+    /// A risky click: ask run / cancel first.
+    Ask { action: ButtonAction, label: String, summary: String },
+    /// Nothing to do; say why.
+    Note(String),
+}
+
+/// The list item last clicked, per window title, for "next" / "previous".
+static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+fn click(e: &Element) -> ButtonAction {
+    let (x, y) = e.centre();
+    ButtonAction { kind: "MouseClick".into(), value: format!("{x},{y},left"), steps: vec![] }
+}
+
+fn step(kind: &str, value: String) -> ActionStep {
+    ActionStep { kind: kind.into(), value, ..Default::default() }
+}
+
+fn describe(e: &Element) -> String {
+    if e.name.trim().is_empty() { format!("{} (no name)", e.role) } else { format!("{}: {}", e.role, e.name) }
+}
+
+/// D1 question 2: which of `picks` the phrase means. One candidate needs no question.
+fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: &str, line: &mut serde_json::Value) -> Result<usize, String> {
+    line["shortlist"] = serde_json::json!(picks.iter().map(|&i| describe(&elements[i])).collect::<Vec<_>>());
+    if picks.len() == 1 {
+        return Ok(picks[0]);
+    }
+    let criteria = picks.iter().enumerate().map(|(n, &i)| (format!("e{n}"), serde_json::json!(describe(&elements[i])))).collect();
+    let (key, confidence) = ask_choice(base, &format!("Window: {window}. User said: {heard}"), "Which element on the screen does the user mean?", criteria)?;
+    line["pick_confidence"] = serde_json::json!(confidence);
+    key.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()).and_then(|n| picks.get(n).copied()).ok_or_else(|| format!("unknown pick {key}"))
+}
+
+/// Decide and build the action for a screen command (stage 2). `None`: not a screen command, or
+/// the model is not ready; the phrase then goes the normal way. Each call adds one log line.
+pub fn handle(log: &Path, heard: &str, window: &str) -> Option<Outcome> {
+    let started = Instant::now();
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null, "route": "today" });
+    let outcome = decide(heard, window, &mut line);
+    if let Err(e) = &outcome {
+        line["error"] = serde_json::json!(e);
+    }
+    line["ms"] = serde_json::json!(started.elapsed().as_millis() as u64);
+    {
         let _guard = lock(&LOG_LOCK);
-        if let Ok(mut f) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&log)
-        {
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
             let _ = writeln!(f, "{line}");
         }
-    });
+    }
+    outcome.unwrap_or_else(|e| Some(Outcome::Note(format!("Screen control: {e}"))))
+}
+
+fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
+    let Some(base) = ready_base() else {
+        line["error"] = serde_json::json!("model not ready");
+        return Ok(None);
+    };
+    let criteria = KINDS.iter().map(|(k, d)| (k.to_string(), serde_json::json!(d))).collect();
+    let (kind, confidence) = ask_choice(&base, &format!("Window in front: {window}. User said: {heard}"), "What does the user want to do on the screen?", criteria)?;
+    line["kind"] = serde_json::json!(kind);
+    line["confidence"] = serde_json::json!(confidence);
+    if !is_screen(&kind, confidence) {
+        return Ok(None);
+    }
+    line["route"] = serde_json::json!("screen");
+    if kind == "press_key" {
+        let key = key_for(heard).ok_or("which key? Say press enter, escape or tab.")?;
+        line["did"] = serde_json::json!(format!("key {key}"));
+        return Ok(Some(Outcome::Run { action: ButtonAction { kind: "Shortcut".into(), value: key.into(), steps: vec![] }, label: format!("Press {key}") }));
+    }
+    if kind == "send_message" {
+        return Err("messages come in stage 3.".into());
+    }
+    let elements = read_elements();
+    line["elements"] = serde_json::json!(elements.len());
+    if elements.is_empty() {
+        return Err("can't read this window.".into());
+    }
+    let chosen = match kind.as_str() {
+        "type" => {
+            let text = typed_text(heard).ok_or("say type and then the words.")?;
+            // Already in a text box: type there.
+            if elements.iter().any(|e| e.focused && roles_for("type").contains(&e.role.as_str())) {
+                line["did"] = serde_json::json!("typed into the focused field");
+                return Ok(Some(Outcome::Run { action: ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] }, label: "Type".into() }));
+            }
+            let picks = shortlist("type", &elements, heard);
+            let i = pick(&base, &elements, &picks, heard, window, line).map_err(|e| if picks.is_empty() { "no text box here.".into() } else { e })?;
+            let (x, y) = elements[i].centre();
+            line["chosen"] = serde_json::json!(describe(&elements[i]));
+            let steps = vec![step("MouseClick", format!("{x},{y},left")), step("Delay", "150".into()), step("PasteText", text)];
+            return Ok(Some(Outcome::Run { action: ButtonAction { kind: "Automation".into(), value: String::new(), steps }, label: format!("Type into {}", elements[i].name) }));
+        }
+        "next_item" | "previous_item" => {
+            let anchor = lock(&LAST).as_ref().filter(|(w, _)| w == window).map(|(_, name)| name.clone());
+            neighbour(&elements, anchor.as_deref(), if kind == "next_item" { 1 } else { -1 }).ok_or("no next or previous item in a list here.")?
+        }
+        _ => match position(heard).and_then(|p| nth_item(&elements, p)) {
+            Some(i) => i,
+            None => {
+                let picks = shortlist("click", &elements, heard);
+                if picks.is_empty() {
+                    return Err("nothing here to click.".into());
+                }
+                pick(&base, &elements, &picks, heard, window, line)?
+            }
+        },
+    };
+    let e = &elements[chosen];
+    line["chosen"] = serde_json::json!(describe(e));
+    line["rect"] = serde_json::json!([e.rect.0, e.rect.1, e.rect.2, e.rect.3]);
+    if list_items(&elements).contains(&chosen) {
+        *lock(&LAST) = Some((window.to_string(), e.name.clone()));
+    }
+    let label = format!("Click {}", if e.name.is_empty() { e.role.as_str() } else { e.name.as_str() });
+    if is_risky(&e.name) {
+        line["did"] = serde_json::json!("asked first");
+        return Ok(Some(Outcome::Ask { action: click(e), summary: format!("{label}?"), label }));
+    }
+    line["did"] = serde_json::json!("clicked");
+    Ok(Some(Outcome::Run { action: click(e), label }))
+}
+
+/// The controls of the window in front (empty off Windows or when it cannot be read).
+fn read_elements() -> Vec<Element> {
+    #[cfg(windows)]
+    {
+        static READER: std::sync::OnceLock<oasis_win::uia::FieldReader> = std::sync::OnceLock::new();
+        let Some(window) = oasis_win::window::foreground_window() else { return Vec::new() };
+        READER
+            .get_or_init(oasis_win::uia::FieldReader::new)
+            .screen_elements(window, Duration::from_millis(1500))
+            .into_iter()
+            .map(|e| Element { name: e.name, role: e.role, rect: e.rect, focused: e.focused, selected: e.selected })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
 }
 
 /// The newest `n` log lines, newest first; unreadable lines are skipped.

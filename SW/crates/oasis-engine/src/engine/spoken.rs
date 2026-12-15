@@ -125,10 +125,26 @@ pub(super) fn handle_heard(
     let glossary: Vec<GlossaryEntry> = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
     let trusted = trusted_targets(ctx.settings);
     let front = foreground.current().ok();
-    // Screen control test, stage 1: log what it would do, off this thread; the phrase goes on as before.
+    // Screen control test (stage 2): a short command-like phrase may click, type or press a key in
+    // the window in front. Not a screen command (or model not ready): the normal way below.
     if crate::screen_control::enabled() && oasis_core::voice::screen::worth_asking(&heard.text) {
         let window = front.as_ref().map_or(String::new(), |f| format!("{} ({})", f.window_title, f.process));
-        crate::screen_control::dry_run(ctx.shared.paths.screen_control_log(), heard.text.clone(), window);
+        match crate::screen_control::handle(&ctx.shared.paths.screen_control_log(), &heard.text, &window) {
+            Some(crate::screen_control::Outcome::Run { action, label }) => {
+                run_voice_action(ctx.shared, ctx.jobs, &action, &label, &heard.text);
+                return None;
+            }
+            Some(crate::screen_control::Outcome::Ask { action, label, summary }) => {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: label.clone(), outcome: "asking".into(), detail: summary.clone() });
+                // No steps: approving must not trust a screen position for later commands.
+                return Some(Pending { action, steps: Vec::new(), summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
+            }
+            Some(crate::screen_control::Outcome::Note(text)) => {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: text });
+                return None;
+            }
+            None => {}
+        }
     }
     let context = learn::context_of(front.as_ref().map_or("", |f| f.process.as_str()), in_text_field);
     let now_ms = u64::try_from(now.0 / 1_000_000).unwrap_or(0);

@@ -310,9 +310,117 @@ fn focus_within(
         || children(element, condition).iter().any(|child| focus_within(child, condition, depth + 1, deadline))
 }
 
+/// A control on screen, for screen control (voice clicks): its type, name and where it is.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UiElement {
+    pub name: String,
+    /// `Button`, `ListItem`, `Edit`, … (no "ControlType." prefix).
+    pub role: String,
+    /// Screen pixels: left, top, right, bottom.
+    pub rect: (i32, i32, i32, i32),
+    pub focused: bool,
+    pub selected: bool,
+}
+
+/// Most controls read from one window.
+const MAX_ELEMENTS: usize = 1500;
+/// A screen-control read gives up after this long and returns what it has.
+const ELEMENTS_BUDGET: Duration = Duration::from_millis(1500);
+const MAX_ELEMENT_DEPTH: usize = 60;
+
+/// The visible, enabled controls of `window`. The tree is walked one level per call, and a branch
+/// that lies outside the window is never opened: WhatsApp keeps its whole chat history in the tree
+/// (31,000 controls, 15 s to read in one go; owner's PC 2026-12-15). Password fields are left out.
+#[allow(unsafe_code)]
+pub fn screen_elements(ui: &IUIAutomation, window: WindowId) -> Vec<UiElement> {
+    use windows::Win32::UI::Accessibility::*;
+    // SAFETY: calls on live COM objects of this thread; any failure gives an empty or shorter list.
+    unsafe {
+        let Ok(root) = ui.ElementFromHandle(HWND(window.0 as *mut _)) else { return Vec::new() };
+        let Ok(frame) = root.CurrentBoundingRectangle() else { return Vec::new() };
+        let Ok(request) = ui.CreateCacheRequest() else { return Vec::new() };
+        for id in [
+            UIA_NamePropertyId,
+            UIA_ControlTypePropertyId,
+            UIA_BoundingRectanglePropertyId,
+            UIA_IsOffscreenPropertyId,
+            UIA_IsEnabledPropertyId,
+            UIA_IsPasswordPropertyId,
+            UIA_HasKeyboardFocusPropertyId,
+            UIA_SelectionItemIsSelectedPropertyId,
+        ] {
+            let _ = request.AddProperty(id);
+        }
+        let Some(condition) = true_condition(ui) else { return Vec::new() };
+        let frame = (frame.left, frame.top, frame.right, frame.bottom);
+        let deadline = Instant::now() + ELEMENTS_BUDGET;
+        let mut out = Vec::new();
+        let mut stack = vec![(root, 0usize)];
+        while let Some((parent, depth)) = stack.pop() {
+            if depth > MAX_ELEMENT_DEPTH || out.len() >= MAX_ELEMENTS || Instant::now() > deadline {
+                break;
+            }
+            let Ok(found) = parent.FindAllBuildCache(TreeScope_Children, &condition, &request) else { continue };
+            let count = found.Length().unwrap_or(0);
+            let mut next = Vec::new();
+            for i in 0..count {
+                let Ok(e) = found.GetElement(i) else { continue };
+                let yes = |b: windows::core::Result<windows::core::BOOL>| b.is_ok_and(|b| b.as_bool());
+                let Ok(r) = e.CachedBoundingRectangle() else { continue };
+                let rect = (r.left, r.top, r.right, r.bottom);
+                // A box of no size (WhatsApp's page wrapper) says nothing about where its contents are:
+                // look inside, but it is no target itself.
+                let sized = rect.2 > rect.0 && rect.3 > rect.1;
+                // Outside the window (scrolled away, minimised): neither it nor anything inside it is seen.
+                if sized && (yes(e.CachedIsOffscreen()) || !overlaps(rect, frame)) {
+                    continue;
+                }
+                next.push(e.clone());
+                if !sized || !yes(e.CachedIsEnabled()) || yes(e.CachedIsPassword()) {
+                    continue;
+                }
+                let selected = e
+                    .GetCachedPropertyValue(UIA_SelectionItemIsSelectedPropertyId)
+                    .ok()
+                    .and_then(|v| bool::try_from(&v).ok())
+                    .unwrap_or(false);
+                out.push(UiElement {
+                    name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
+                    role: e.CachedControlType().map(|t| control_type_name(t.0).to_string()).unwrap_or_default(),
+                    rect: clip(rect, frame),
+                    focused: yes(e.CachedHasKeyboardFocus()),
+                    selected,
+                });
+            }
+            // Pushed in reverse, so the walk goes on in screen order.
+            stack.extend(next.into_iter().rev().map(|e| (e, depth + 1)));
+        }
+        out
+    }
+}
+
+/// Whether two rectangles (left, top, right, bottom) share any area.
+fn overlaps(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3
+}
+
+/// The part of `a` inside `b`, so a click on its centre lands on what is visible.
+fn clip(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    (a.0.max(b.0), a.1.max(b.1), a.2.min(b.2), a.3.min(b.3))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_controls_inside_the_window_count_and_are_clipped_to_it() {
+        let window = (0, 0, 1000, 800);
+        assert!(overlaps((10, 10, 50, 50), window));
+        assert!(!overlaps((0, 900, 100, 950), window)); // scrolled below
+        assert!(!overlaps((-32000, -32000, -31000, -31000), window)); // minimised
+        assert_eq!(clip((900, 700, 1200, 900), window), (900, 700, 1000, 800));
+    }
 
     #[test]
     fn control_type_ids_have_their_programmatic_names() {
