@@ -262,3 +262,21 @@ pub async fn test_groq_key(slot: State<'_, EngineSlot>) -> Result<String, String
         Err("Groq is only wired up on Windows.".into())
     }
 }
+
+/// Screen control (test): the newest log lines, newest first.
+#[tauri::command]
+pub fn screen_control_recent(slot: State<'_, EngineSlot>) -> Result<Vec<serde_json::Value>, String> {
+    with_engine(&slot, |engine| Ok(oasis_engine::screen_control::recent(&engine.paths().screen_control_log(), 10)))
+}
+
+/// Screen control (test): the owner marks a logged phrase right or wrong.
+#[tauri::command]
+pub fn screen_control_verdict(slot: State<'_, EngineSlot>, id: String, ok: bool) -> Result<(), String> {
+    with_engine(&slot, |engine| oasis_engine::screen_control::set_verdict(&engine.paths().screen_control_log(), &id, ok))
+}
+
+/// Screen control (test): "off", "missing", "loading" or "ready".
+#[tauri::command]
+pub fn screen_control_status() -> &'static str {
+    oasis_engine::screen_control::status()
+}

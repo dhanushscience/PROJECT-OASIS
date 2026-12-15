@@ -195,6 +195,7 @@ fn run_loop<T: PadTransport + 'static>(
     let mut bridge: Option<(BridgeServer, u16)> = None;
     sync_bridge(shared, bridge_config.as_ref(), &settings, &mut bridge);
     crate::polish::sync(&shared.paths.models_folder(), &settings);
+    crate::screen_control::sync(&shared.paths.models_folder(), &settings);
     sync_preferences(&settings);
     let mut watch = YouTubeWatchState::default();
     let mut last_near_end = String::new();
@@ -351,6 +352,7 @@ fn run_loop<T: PadTransport + 'static>(
             report_front(shared, &settings, last_front.as_ref());
             sync_bridge(shared, bridge_config.as_ref(), &settings, &mut bridge);
             crate::polish::sync(&shared.paths.models_folder(), &settings);
+            crate::screen_control::sync(&shared.paths.models_folder(), &settings);
             sync_preferences(&settings);
         }
         // With the pad off the pad thread lets go of it and stops looking.
@@ -828,6 +830,7 @@ fn run_loop<T: PadTransport + 'static>(
         server.stop();
     }
     crate::polish::stop();
+    crate::screen_control::stop();
     // Ends the pad and front threads (each finishes the read it is in).
     drop((power, front, inbox, settings_watch));
     let _ = pad_thread.join();

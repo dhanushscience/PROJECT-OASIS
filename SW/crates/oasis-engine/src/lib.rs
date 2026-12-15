@@ -28,6 +28,7 @@ pub mod polish;
 pub mod model_download;
 pub mod quick_launch;
 pub mod reminders;
+pub mod screen_control;
 pub mod self_check;
 pub mod spotify;
 pub mod stats;

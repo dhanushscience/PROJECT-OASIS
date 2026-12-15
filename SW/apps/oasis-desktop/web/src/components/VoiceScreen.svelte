@@ -16,6 +16,7 @@
   import Head from './Head.svelte';
   import Ico from './Ico.svelte';
   import TryCommands from './TryCommands.svelte';
+  import ScreenControlCard from './ScreenControlCard.svelte';
   import { data } from '../profiles.svelte.js';
   import { paint } from '../hues.js';
   import { openSettings } from '../settings.svelte.js';
@@ -437,6 +438,8 @@
         </div>
       {/if}
     </section>
+
+    {#if fields['voice.screen_control']}<ScreenControlCard on={!!v('voice.screen_control')} onchange={(on) => set('voice.screen_control', on)} />{/if}
 
     <section class="group" aria-label="Try voice commands">
       <Head title="Try voice commands" text="Practise select all, copy, paste, undo and save, out loud.">

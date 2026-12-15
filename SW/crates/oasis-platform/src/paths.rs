@@ -156,6 +156,10 @@ impl OasisPaths {
     pub fn dictation_history_folder(&self) -> PathBuf {
         self.local_app_data_root.join("DictationHistory")
     }
+    /// Screen control (test): one JSON line per spoken phrase, kept on this computer.
+    pub fn screen_control_log(&self) -> PathBuf {
+        self.local_app_data_root.join("screen-control.jsonl")
+    }
     pub fn models_folder(&self) -> PathBuf {
         self.local_app_data_root.join("Models")
     }

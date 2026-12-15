@@ -125,6 +125,11 @@ pub(super) fn handle_heard(
     let glossary: Vec<GlossaryEntry> = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
     let trusted = trusted_targets(ctx.settings);
     let front = foreground.current().ok();
+    // Screen control test, stage 1: log what it would do, off this thread; the phrase goes on as before.
+    if crate::screen_control::enabled() {
+        let window = front.as_ref().map_or(String::new(), |f| format!("{} ({})", f.window_title, f.process));
+        crate::screen_control::dry_run(ctx.shared.paths.screen_control_log(), heard.text.clone(), window);
+    }
     let context = learn::context_of(front.as_ref().map_or("", |f| f.process.as_str()), in_text_field);
     let now_ms = u64::try_from(now.0 / 1_000_000).unwrap_or(0);
     let learning = ctx.shared.learning();

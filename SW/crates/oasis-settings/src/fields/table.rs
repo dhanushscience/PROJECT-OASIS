@@ -432,6 +432,15 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             kind: Kind::Choice([600, 800, 1000, 1500, 2000, 3000].iter().map(|ms| (json!(ms), format!("{ms} ms"))).collect()),
         },
         Spec {
+            id: "voice.screen_control",
+            section: "voice",
+            label: "Screen control (test)",
+            hint: "D1-Omni on this computer sorts each spoken phrase. Stage 1 only logs what it would do; nothing is clicked.",
+            place: Place::In("Voice", "ScreenControl"),
+            default: json!(false),
+            kind: Kind::Toggle,
+        },
+        Spec {
             id: "voice.dictation_glossary",
             section: "voice",
             label: "Your own spellings",

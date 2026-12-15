@@ -10,6 +10,7 @@ pub mod media_duck;
 pub mod models;
 pub mod placement;
 pub mod reducer;
+pub mod screen;
 pub mod self_check;
 
 /// Where keyboard focus was when a recording started. `Unknown`: the probe timed out, failed, or
