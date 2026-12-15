@@ -16,7 +16,7 @@
     off: 'Off.',
     missing: 'Model not found. Put d1-omni-600M-Q8_0.gguf in Models\llm\d1-omni.',
     loading: 'Starting D1-Omni…',
-    ready: 'Ready · D1-Omni 600M on this computer. Speak a command; nothing is clicked in this stage.',
+    ready: 'Ready · D1-Omni 600M on this computer. Phrases that start like a command (click, type, press, open, next…) are sorted; nothing is clicked in this stage. ✓ / ✗ judge only the kind.',
   };
 
   async function refresh() {
@@ -44,12 +44,12 @@
         <li class="run">
           <span class="heard">“{r.heard}”</span>
           <span class="what mono">
-            {#if r.error}{r.error}{:else}{r.kind} {Number(r.confidence).toFixed(2)} → {r.route === 'screen' ? 'screen control' : 'normal voice'}{/if}
+            {#if r.error}{r.error}{:else}{r.kind} {Number(r.confidence).toFixed(2)} → {r.route === 'screen' ? 'would use screen control' : 'normal voice'}{/if}
             · {r.ms} ms
           </span>
           <span class="mark">
-            <button type="button" class="quiet" class:on={r.verdict === 'right'} aria-pressed={r.verdict === 'right'} aria-label="Right" title="Right" onclick={() => mark(r.id, true)}>✓</button>
-            <button type="button" class="quiet" class:on={r.verdict === 'wrong'} aria-pressed={r.verdict === 'wrong'} aria-label="Wrong" title="Wrong" onclick={() => mark(r.id, false)}>✗</button>
+            <button type="button" class="quiet" class:on={r.verdict === 'right'} aria-pressed={r.verdict === 'right'} aria-label="Kind is right" title="Kind is right" onclick={() => mark(r.id, true)}>✓</button>
+            <button type="button" class="quiet" class:on={r.verdict === 'wrong'} aria-pressed={r.verdict === 'wrong'} aria-label="Kind is wrong" title="Kind is wrong" onclick={() => mark(r.id, false)}>✗</button>
           </span>
         </li>
       {/each}

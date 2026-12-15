@@ -126,7 +126,7 @@ pub(super) fn handle_heard(
     let trusted = trusted_targets(ctx.settings);
     let front = foreground.current().ok();
     // Screen control test, stage 1: log what it would do, off this thread; the phrase goes on as before.
-    if crate::screen_control::enabled() {
+    if crate::screen_control::enabled() && oasis_core::voice::screen::worth_asking(&heard.text) {
         let window = front.as_ref().map_or(String::new(), |f| format!("{} ({})", f.window_title, f.process));
         crate::screen_control::dry_run(ctx.shared.paths.screen_control_log(), heard.text.clone(), window);
     }
