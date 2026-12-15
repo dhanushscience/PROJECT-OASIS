@@ -25,8 +25,8 @@ pub fn is_screen(kind: &str, confidence: f64) -> bool {
 
 /// How a phrase may start to be asked about at all (after "please", "ok", "now", "and").
 /// Owner test 2026-12-15: long dictation went to D1 and came back "click" at 0.97-0.99.
-const LEADS: [&str; 24] = [
-    "click", "tap", "press", "hit", "type", "select", "choose", "pick", "open", "next", "previous", "go back",
+const LEADS: [&str; 27] = [
+    "click", "tap", "press", "hit", "type", "select", "choose", "pick", "open", "go to", "show me", "switch to", "next", "previous", "go back",
     "go to the next", "go to the previous", "back to", "not this", "skip", "delete", "remove", "reply",
     "forward", "send", "write a message", "message",
 ];
@@ -76,7 +76,7 @@ pub fn roles_for(kind: &str) -> &'static [&'static str] {
         _ => &["Button", "ListItem", "DataItem", "TreeItem", "Hyperlink", "TabItem", "MenuItem", "Edit", "ComboBox", "CheckBox", "RadioButton", "SplitButton", "Text"],
     }
 }
-const VERBS: [&str; 10] = ["click", "click on", "tap", "tap on", "press", "hit", "select", "choose", "pick", "open"];
+const VERBS: [&str; 14] = ["click", "click on", "tap", "tap on", "press", "hit", "select", "choose", "pick", "open", "open up", "go to", "show me", "switch to"];
 const LIST_ROLES: &[&str] = &["ListItem", "DataItem", "TreeItem"];
 /// D1 did well on 6-9 options and badly on 16 (tests 2026-12-15).
 pub const SHORTLIST: usize = 12;
@@ -147,6 +147,9 @@ pub fn sound(text: &str) -> String {
     out
 }
 
+/// Words that say what kind of thing is meant ("the chat", "the email"), not its name.
+const CONTAINERS: [&str; 9] = ["chat", "chats", "conversation", "email", "mail", "message", "messages", "group", "s"];
+
 /// A name scoring this or more is a match (the router's "Did you mean" bar).
 pub const MATCH: f64 = 0.55;
 
@@ -164,7 +167,11 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
     let roles = roles_for(kind);
     let wanted = target_words(phrase);
     let field_hint = wanted.iter().any(|w| FIELD_HINTS.contains(&w.as_str()));
-    let naming: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !FIELD_HINTS.contains(w)).collect();
+    let mut naming: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !FIELD_HINTS.contains(w)).collect();
+    // "open Dana's chat": "chat" says what kind of thing, not its name (when a name is left).
+    if naming.iter().any(|w| !CONTAINERS.contains(w)) {
+        naming.retain(|w| !CONTAINERS.contains(w));
+    }
     let mut scored: Vec<(usize, f64)> = elements
         .iter()
         .enumerate()
@@ -215,6 +222,8 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
         Some("next_item")
     } else if ["previous", "go back", "back to", "go to the previous"].iter().any(|l| starts(l)) {
         Some("previous_item")
+    } else if ["open", "go to", "show me", "switch to"].iter().any(|l| starts(l)) {
+        Some("open")
     } else if (starts("press") || starts("hit") || starts("send")) && key_for(phrase).is_some() && target_words(phrase).len() <= 2 {
         Some("press_key")
     } else if ["click", "tap", "press", "hit", "select", "choose", "pick", "delete", "remove", "reply", "forward"].iter().any(|l| starts(l)) {
@@ -322,6 +331,7 @@ mod tests {
     fn target_words_drop_the_lead_and_small_words() {
         assert_eq!(target_words("Please click on the search button."), ["search"]);
         assert_eq!(target_words("open the email from Sarah"), ["email", "from", "sarah"]);
+        assert_eq!(target_words("go to Dana's chat"), ["dana", "s", "chat"]);
         assert_eq!(target_words("delete that"), ["delete"]);
         assert_eq!(inbox()[shortlist("click", &inbox(), "delete that")[0]].name, "Delete");
     }
@@ -367,7 +377,10 @@ mod tests {
         assert_eq!(rule_kind("Click on search."), Some("click"));
         assert_eq!(rule_kind("delete that"), Some("click"));
         assert_eq!(rule_kind("write a message to Kaver saying hi"), Some("send_message"));
-        assert_eq!(rule_kind("open the email from Sarah"), None);
+        assert_eq!(rule_kind("open the email from Sarah"), Some("open"));
+        assert_eq!(rule_kind("go to Dana's chat"), Some("open"));
+        assert_eq!(rule_kind("go to the next one"), Some("next_item"));
+        assert_eq!(rule_kind("what is the weather"), None);
     }
 
     #[test]
@@ -387,6 +400,9 @@ mod tests {
         assert!(shortlist("click", &chats, "click on Diverse Signs").is_empty());
         assert!(shortlist("click", &chats, "click on payment").is_empty());
         assert!(shortlist("click", &chats, "click on minimize").is_empty());
+        // Said without "click" (owner, 2026-12-16): "chat" is no part of the name.
+        assert_eq!(shortlist("open", &chats, "open Dana Signs chat").first(), Some(&0));
+        assert_eq!(shortlist("open", &chats, "go to the chimpanzee chat").first(), Some(&1));
     }
 
     #[test]

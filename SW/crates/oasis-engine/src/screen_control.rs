@@ -275,11 +275,11 @@ pub fn approve(action: &ButtonAction) -> bool {
 
 /// Decide and act for a screen command. `None`: not a screen command, or the model is not ready;
 /// the phrase then goes the normal way. Each call adds one log line.
-pub fn handle(log: &Path, heard: &str, window: &str) -> Option<Outcome> {
+pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool) -> Option<Outcome> {
     let started = Instant::now();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null, "route": "today" });
-    let outcome = decide(heard, window, &mut line);
+    let outcome = decide(heard, window, is_app, &mut line);
     if let Err(e) = &outcome {
         line["error"] = serde_json::json!(e);
     }
@@ -293,7 +293,7 @@ pub fn handle(log: &Path, heard: &str, window: &str) -> Option<Outcome> {
     outcome.unwrap_or_else(|e| Some(Outcome::Note(format!("Screen control: {e}"))))
 }
 
-fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
+fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
     let Some(base) = ready_base() else {
         line["error"] = serde_json::json!("model not ready");
         return Ok(None);
@@ -311,7 +311,15 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
     };
     line["kind"] = serde_json::json!(kind);
     line["confidence"] = serde_json::json!(confidence);
-    if !is_screen(&kind, confidence) {
+    // "open X": an item on screen when one matches (a chat, an email); an app, a place or nothing
+    // on screen goes the normal way (owner, 2026-12-16: "open someone's chat" in WhatsApp).
+    let opening = kind == "open";
+    let words = target_words(heard).join(" ");
+    // The Desktop and File Explorer already open their items by name ("open anything", O11).
+    if opening && (words.is_empty() || is_app(&words) || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) {
+        return Ok(None);
+    }
+    if !opening && !is_screen(&kind, confidence) {
         return Ok(None);
     }
     line["route"] = serde_json::json!("screen");
@@ -332,7 +340,6 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
     if elements.is_empty() {
         return Err("can't read this window.".into());
     }
-    let words = target_words(heard).join(" ");
     let (chosen, sure) = match kind.as_str() {
         "type" => {
             let text = typed_text(heard).ok_or("say type and then the words.")?;
@@ -359,9 +366,13 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
         _ => match position(heard).and_then(|p| nth_item(&elements, p)) {
             Some(i) => (i, 1.0),
             None => {
-                let scored = scored_shortlist("click", &elements, heard);
+                let scored = scored_shortlist(&kind, &elements, heard);
                 line["scores"] = serde_json::json!(scored.iter().map(|&(i, s)| format!("{:.2} {}", s, describe(&elements[i]))).collect::<Vec<_>>());
                 let Some(&(_, top)) = scored.first() else {
+                    if opening {
+                        line["route"] = serde_json::json!("today");
+                        return Ok(None);
+                    }
                     return Err(if words.is_empty() { "nothing is selected here.".into() } else { format!("nothing called “{words}” here.") });
                 };
                 // A clear winner by name is clicked; D1 decides only between near ties.

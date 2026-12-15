@@ -129,7 +129,9 @@ pub(super) fn handle_heard(
     // the window in front. Not a screen command (or model not ready): the normal way below.
     if crate::screen_control::enabled() && oasis_core::voice::screen::worth_asking(&heard.text) {
         let window = front.as_ref().map_or(String::new(), |f| format!("{} ({})", f.window_title, f.process));
-        match crate::screen_control::handle(&ctx.shared.paths.screen_control_log(), &heard.text, &window) {
+        // "open chrome" stays an app: the words name an app exactly.
+        let is_app = |words: &str| installed(words) || app_names().iter().any(|a| a.eq_ignore_ascii_case(words));
+        match crate::screen_control::handle(&ctx.shared.paths.screen_control_log(), &heard.text, &window, &is_app) {
             Some(crate::screen_control::Outcome::Done(label)) => {
                 ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label, outcome: "ran".into(), detail: String::new() });
                 return None;
