@@ -428,12 +428,13 @@ fn focus(e: &Element) -> &'static str {
     {
         oasis_win::highlight::flash(e.rect, Duration::from_millis(900));
         let (x, y) = e.centre();
-        if reader().act_at(x, y, true, Duration::from_millis(800)) == oasis_win::uia_panel::Pressed::Focused {
-            std::thread::sleep(Duration::from_millis(80));
+        if reader().act_at(x, y, true, Duration::from_millis(1200)) == oasis_win::uia_panel::Pressed::Focused {
+            std::thread::sleep(Duration::from_millis(120));
             return "focused";
         }
+        // The focus never arrived: a real click gives it, then the pointer goes back.
         if oasis_win::input::click_and_return(x, y).is_ok() {
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(250));
             "clicked"
         } else {
             "click failed"

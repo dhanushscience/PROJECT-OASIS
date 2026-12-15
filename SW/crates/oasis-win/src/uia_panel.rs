@@ -421,7 +421,20 @@ pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
     unsafe {
         let Ok(mut element) = ui.ElementFromPoint(POINT { x, y }) else { return Pressed::No };
         if focus {
-            return if element.SetFocus().is_ok() { Pressed::Focused } else { Pressed::No };
+            if element.SetFocus().is_err() {
+                return Pressed::No;
+            }
+            // Web apps move their caret a moment later (WhatsApp: the first paste after a focus was
+            // lost, owner test 2026-12-16). Done only once the focus reads back on this box.
+            let rect = element.CurrentBoundingRectangle().ok();
+            for _ in 0..12 {
+                std::thread::sleep(Duration::from_millis(50));
+                let here = ui.GetFocusedElement().ok().and_then(|f| f.CurrentBoundingRectangle().ok());
+                if rect.is_some() && here == rect {
+                    return Pressed::Focused;
+                }
+            }
+            return Pressed::No;
         }
         let Ok(walker) = ui.ControlViewWalker() else { return Pressed::No };
         for _ in 0..3 {
