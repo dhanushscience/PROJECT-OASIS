@@ -1,6 +1,8 @@
 //! Screen control (test, `docs/superpowers/specs/2026-12-15-screen-control-design.md`): the command
 //! kinds D1-Omni sorts a spoken phrase into, and which of them screen control takes.
 
+use crate::voice::command::router::score;
+
 /// Kind key and the description D1 reads. No "none" kind: tests showed it pulled answers wrongly.
 pub const KINDS: [(&str, &str); 8] = [
     ("click", "Click something on the screen: a button, an email, a chat, a link, a tab"),
@@ -97,36 +99,105 @@ pub fn target_words(phrase: &str) -> Vec<String> {
 /// Words that say the target is a text box ("the search bar").
 const FIELD_HINTS: [&str; 5] = ["bar", "box", "field", "input", "textbox"];
 
-/// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`]. Only elements
-/// whose name shares a word with the phrase (a slip allowed); with no naming words ("delete that"
-/// has one, "click on this" none), the focused or selected one. Empty: nothing on screen fits, so
-/// nothing is clicked (owner test 2026-12-15: guesses clicked the title bar). The same control read
-/// twice (WhatsApp shows its page twice) counts once.
+/// How well the spoken words match a control's name, 0 to 1: the router's own score (the one
+/// behind "Did you mean …?"), on the words as spoken, run together ("paymonth" / "pay month"), and
+/// by sound ("danosh signs" / "Dhanush Science"), against every run of about as many name words.
+pub fn name_score(spoken: &[&str], name: &str) -> f64 {
+    let name = words(name);
+    let n = spoken.len();
+    if n == 0 || name.is_empty() {
+        return 0.0;
+    }
+    let said = spoken.join(" ");
+    let mut best: f64 = 0.0;
+    for len in n.saturating_sub(1).max(1)..=(n + 1).min(name.len()) {
+        for run in name.windows(len) {
+            let part = run.join(" ");
+            best = best
+                .max(score(&said, &part))
+                .max(score(&said.replace(' ', ""), &part.replace(' ', "")))
+                .max(score(&sound(&said), &sound(&part)));
+        }
+    }
+    best
+}
+
+/// A rough sound key: letters that sound alike made the same, each vowel run one "a", doubles
+/// dropped. "science" and "signs" come out close; "dhanush" and "danosh" the same.
+pub fn sound(text: &str) -> String {
+    let t = text.to_lowercase();
+    let t = t.replace("ph", "f").replace("ck", "k").replace("sc", "s").replace("ce", "se").replace("ci", "si").replace("cy", "sy");
+    let mut out = String::new();
+    let mut prev = '\0';
+    for c in t.chars() {
+        let c = match c {
+            'a' | 'e' | 'i' | 'o' | 'u' | 'y' => 'a',
+            'c' | 'q' => 'k',
+            'z' => 's',
+            'h' if prev != ' ' && prev != '\0' => continue, // "dh", "sh", "th": the h is soft
+            ' ' => ' ',
+            c if c.is_alphanumeric() => c,
+            _ => continue,
+        };
+        if c != prev {
+            out.push(c);
+        }
+        prev = c;
+    }
+    out
+}
+
+/// A name scoring this or more is a match (the router's "Did you mean" bar).
+pub const MATCH: f64 = 0.55;
+
+/// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`], with their
+/// scores. Only elements whose name matches the phrase (see [`name_score`]); with no naming words
+/// ("click on this"), the focused or selected one. Empty: nothing on screen fits, so nothing is
+/// clicked (owner test 2026-12-15: guesses clicked the title bar). A control inside a better one
+/// (a chat's name inside its row) and the same control read twice are dropped.
 pub fn shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<usize> {
+    scored_shortlist(kind, elements, phrase).into_iter().map(|(i, _)| i).collect()
+}
+
+/// [`shortlist`] with each score.
+pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(usize, f64)> {
     let roles = roles_for(kind);
     let wanted = target_words(phrase);
     let field_hint = wanted.iter().any(|w| FIELD_HINTS.contains(&w.as_str()));
-    let naming: Vec<&String> = wanted.iter().filter(|w| !FIELD_HINTS.contains(&w.as_str())).collect();
-    let mut seen = std::collections::HashSet::new();
-    let mut scored: Vec<(usize, usize)> = elements
+    let naming: Vec<&str> = wanted.iter().map(String::as_str).filter(|w| !FIELD_HINTS.contains(w)).collect();
+    let mut scored: Vec<(usize, f64)> = elements
         .iter()
         .enumerate()
         .filter(|(_, e)| e.visible() && roles.contains(&e.role.as_str()) && (!e.name.trim().is_empty() || e.is_field()))
-        .filter(|(_, e)| seen.insert((e.role.clone(), e.name.clone(), e.rect)))
         .filter_map(|(i, e)| {
-            let name = words(&e.name);
-            let hits = naming.iter().filter(|w| name.iter().any(|n| near(w, n))).count();
-            let score = if naming.is_empty() && !field_hint {
-                usize::from(e.focused || e.selected)
+            let score = if naming.is_empty() {
+                if field_hint { f64::from(u8::from(e.is_field())) } else { f64::from(u8::from(e.focused || e.selected)) }
             } else {
-                hits * 2 + if field_hint && e.is_field() { 3 } else { 0 }
+                let s = name_score(&naming, &e.name);
+                if s < MATCH { 0.0 } else { s + if field_hint && e.is_field() { 0.3 } else { 0.0 } }
             };
+            // Something to press beats a label with the same words.
+            let score = if score > 0.0 && e.role != "Text" { score + 0.05 } else { score };
             // "type …" may land in any text box; a click needs a reason.
-            (score > 0 || kind == "type").then_some((i, score))
+            (score > 0.0 || kind == "type").then_some((i, score))
         })
         .collect();
-    scored.sort_by_key(|&(i, score)| (std::cmp::Reverse(score), elements[i].rect.1, elements[i].rect.0));
-    scored.into_iter().take(SHORTLIST).map(|(i, _)| i).collect()
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then((elements[a.0].rect.1, elements[a.0].rect.0).cmp(&(elements[b.0].rect.1, elements[b.0].rect.0))));
+    let mut kept: Vec<(usize, f64)> = Vec::new();
+    for (i, s) in scored {
+        let e = &elements[i];
+        let inside = |o: &Element| o.rect.0 <= e.rect.0 && o.rect.1 <= e.rect.1 && o.rect.2 >= e.rect.2 && o.rect.3 >= e.rect.3;
+        let around = |o: &Element| e.rect.0 <= o.rect.0 && e.rect.1 <= o.rect.1 && e.rect.2 >= o.rect.2 && e.rect.3 >= o.rect.3;
+        // Same place, or one inside the other with as good a score: one thing on screen.
+        if kept.iter().any(|&(k, ks)| (inside(&elements[k]) || around(&elements[k])) && ks >= s - 0.06 && s > 0.0) {
+            continue;
+        }
+        kept.push((i, s));
+        if kept.len() == SHORTLIST {
+            break;
+        }
+    }
+    kept
 }
 
 /// The kind told by the first words, when they leave no doubt; `None`: ask D1 ("open …" may be an
@@ -151,14 +222,6 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
     } else {
         None
     }
-}
-
-/// A spoken word matches a name word: the same, its start, or one slip in five letters (speech
-/// heard "Danish" for the chat "Danush", owner test 2026-12-15).
-fn near(spoken: &str, name: &str) -> bool {
-    spoken == name
-        || (spoken.len() > 3 && name.starts_with(spoken))
-        || (spoken.len() >= 5 && crate::matching::levenshtein(spoken, name) * 5 <= spoken.len())
 }
 
 /// "first", "second", … "last" in the phrase: which list item, counted from the top (last = -1).
@@ -308,10 +371,50 @@ mod tests {
     }
 
     #[test]
+    fn misheard_names_from_the_owners_log_still_match() {
+        // Owner's WhatsApp, 2026-12-15: what speech heard, and the chat it meant.
+        let chats = vec![
+            el("DHANUSH SCIENCE (You) 8:24 pm", "DataItem", 0),
+            el("CHIMPANZEE 6:29 pm Reacted to: Yup", "DataItem", 80),
+            el("HIGH SCHOOL TEACHER 11:35 pm No I will not record", "DataItem", 160),
+            el("VIKAS AGV 2 8:31 pm", "DataItem", 240),
+        ];
+        for (heard, chat) in [("click on Danosh Signs", 0), ("click on Dana Signs", 0), ("click on chimpanzees", 1), ("click on Chimpaji", 1), ("click on high school teacher", 2), ("click on Vikas A G V 2", 3)] {
+            let s = shortlist("click", &chats, heard);
+            assert_eq!(s.first(), Some(&chat), "{heard}: {:?}", scored_shortlist("click", &chats, heard));
+        }
+        // Too far to be safe: speech must get closer, or the Dictionary must hold the name.
+        assert!(shortlist("click", &chats, "click on Diverse Signs").is_empty());
+        assert!(shortlist("click", &chats, "click on payment").is_empty());
+        assert!(shortlist("click", &chats, "click on minimize").is_empty());
+    }
+
+    #[test]
+    fn a_chat_row_and_its_name_inside_count_once() {
+        let mut row = el("CHIMPANZEE 6:29 pm Reacted to: Yup", "DataItem", 80);
+        row.rect = (0, 80, 400, 150);
+        let mut name = el("CHIMPANZEE 6:29 pm", "DataItem", 85);
+        name.rect = (10, 85, 300, 110);
+        let mut message = el("You can chip it Frequent chimpanzee?", "Text", 400);
+        message.rect = (500, 400, 900, 420);
+        let e = vec![name, row, message];
+        let s = scored_shortlist("click", &e, "click on chimpanzee");
+        assert_eq!(s.len(), 2, "{s:?}");
+        assert_eq!(e[s[0].0].role, "DataItem");
+        assert!(s[0].1 > s[1].1);
+    }
+
+    #[test]
+    fn sound_keys() {
+        assert_eq!(sound("Dhanush"), sound("danosh"));
+        assert_eq!(sound("pay month"), "pa mant");
+    }
+
+    #[test]
     fn a_one_letter_slip_still_finds_the_name() {
         let e = vec![el("Danush", "ListItem", 0), el("Daniel", "ListItem", 20), el("Kaver", "ListItem", 40)];
         assert_eq!(e[shortlist("click", &e, "click on Danish")[0]].name, "Danush");
-        assert!(!near("cat", "car"));
+
     }
 
     #[test]

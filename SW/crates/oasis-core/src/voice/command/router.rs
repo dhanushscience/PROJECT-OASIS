@@ -636,7 +636,7 @@ fn spoken_to_chord(spoken: &str) -> String {
 }
 
 /// How well a spoken phrase matches a vocabulary entry, 0 to 1.
-fn score(a: &str, b: &str) -> f64 {
+pub(crate) fn score(a: &str, b: &str) -> f64 {
     if a.is_empty() || b.is_empty() {
         return 0.0;
     }

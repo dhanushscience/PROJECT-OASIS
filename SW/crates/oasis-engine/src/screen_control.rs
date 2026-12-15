@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
-use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, scored_shortlist, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -217,6 +217,8 @@ static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
 static WAITING: Mutex<Option<Element>> = Mutex::new(None);
 /// D1 picked with less than this: ask before clicking (owner's log: wrong clicks at 0.10-0.49).
 const SURE: f64 = 0.5;
+/// Name scores this close are a tie for D1 to settle.
+const CLOSE: f64 = 0.1;
 
 fn describe(e: &Element) -> String {
     if e.name.trim().is_empty() { format!("{} (no name)", e.role) } else { format!("{}: {}", e.role, e.name) }
@@ -357,11 +359,14 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
         _ => match position(heard).and_then(|p| nth_item(&elements, p)) {
             Some(i) => (i, 1.0),
             None => {
-                let picks = shortlist("click", &elements, heard);
-                if picks.is_empty() {
+                let scored = scored_shortlist("click", &elements, heard);
+                line["scores"] = serde_json::json!(scored.iter().map(|&(i, s)| format!("{:.2} {}", s, describe(&elements[i]))).collect::<Vec<_>>());
+                let Some(&(_, top)) = scored.first() else {
                     return Err(if words.is_empty() { "nothing is selected here.".into() } else { format!("nothing called “{words}” here.") });
-                }
-                pick(&base, &elements, &picks, heard, window, line)?
+                };
+                // A clear winner by name is clicked; D1 decides only between near ties.
+                let ties: Vec<usize> = scored.iter().filter(|&&(_, s)| s >= top - CLOSE).map(|&(i, _)| i).collect();
+                pick(&base, &elements, &ties, heard, window, line)?
             }
         },
     };
