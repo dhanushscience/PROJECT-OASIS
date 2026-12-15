@@ -16,7 +16,7 @@ use crate::actions::ActionKind;
 /// `(kind, value, label)` for a window phrase, or `None` when the phrase is something else.
 pub fn plan(normalized: &str) -> Option<(&'static str, String, String)> {
     let text = normalized.strip_prefix("please ").unwrap_or(normalized).trim();
-    layout(text).or_else(|| split(text)).or_else(|| single(text))
+    layout(text).or_else(|| except(text)).or_else(|| split(text)).or_else(|| single(text))
 }
 
 /// One app and the screen it should end up on.
@@ -81,6 +81,35 @@ fn layout(text: &str) -> Option<(&'static str, String, String)> {
     let name = if before.is_empty() { after.join(" ") } else { before.join(" ") };
     let label = if verb == "save" { "SAVE LAYOUT" } else { "RESTORE LAYOUT" };
     Some((ActionKind::WindowLayout.as_str(), format!("{verb}|{name}"), label.into()))
+}
+
+/// "minimize everything except chrome", "close all windows but chrome and spotify", "close all other
+/// windows" (keeps the one in front). `min_except|apps` or `close_except|apps`, the apps joined by
+/// commas, an empty name being the window in front. Close asks first (`safety.rs`).
+fn except(text: &str) -> Option<(&'static str, String, String)> {
+    let (verb, rest) = [("minimize ", "min_except"), ("minimise ", "min_except"), ("close ", "close_except")]
+        .into_iter()
+        .find_map(|(said, verb)| text.strip_prefix(said).map(|rest| (verb, rest)))?;
+    let rest = rest.trim();
+    let all = ["everything", "all windows", "all the windows", "all my windows", "all apps", "all the apps", "all my apps", "every window", "every app", "all"];
+    // "minimize everything": every window, none kept. ("close everything" is not offered.)
+    if verb == "min_except" && all.contains(&rest) {
+        return Some((ActionKind::WindowCommand.as_str(), "min_all|".into(), "MINIMIZE ALL".into()));
+    }
+    let kept: Vec<String> = if matches!(rest, "all other windows" | "all the other windows" | "every other window" | "all other apps" | "all the other apps" | "the other windows" | "other windows" | "everything else") {
+        vec![String::new()]
+    } else {
+        let joiners = [" except for ", " except ", " but ", " apart from ", " other than ", " besides "];
+        let apps = all.into_iter().find_map(|a| {
+            let after = rest.strip_prefix(a)?;
+            joiners.into_iter().find_map(|j| after.strip_prefix(j))
+        })?;
+        apps.replace(", and ", " and ").replace(',', " and ").split(" and ").map(|a| named(a.trim())).collect::<Option<Vec<_>>>()?
+    };
+    let shown: Vec<&str> = kept.iter().map(|a| if a.is_empty() { "this" } else { a.as_str() }).collect();
+    let said = if verb == "close_except" { "CLOSE" } else { "MINIMIZE" };
+    let label = format!("{said} ALL EXCEPT {}", shown.join(" + ").to_uppercase());
+    Some((ActionKind::WindowCommand.as_str(), format!("{verb}|{}", kept.join(",")), label))
 }
 
 /// "put chrome and vs code side by side", "split chrome and notepad".
@@ -238,6 +267,24 @@ mod tests {
     }
     fn is(text: &str, kind: &str, value: &str) {
         assert_eq!(p(text), Some((kind.to_string(), value.to_string())), "{text}");
+    }
+
+    #[test]
+    fn everything_except_some_apps_is_minimized_or_closed() {
+        is("minimize everything except chrome", "WindowCommand", "min_except|chrome");
+        is("minimise all windows but chrome and spotify", "WindowCommand", "min_except|chrome,spotify");
+        is("close everything except vs code", "WindowCommand", "close_except|vs code");
+        is("close all the apps apart from chrome, spotify and notepad", "WindowCommand", "close_except|chrome,spotify,notepad");
+        is("close all apps except for this one", "WindowCommand", "close_except|");
+        is("close all other windows", "WindowCommand", "close_except|");
+        is("please minimize everything else", "WindowCommand", "min_except|");
+        assert_eq!(plan("close everything except chrome").unwrap().2, "CLOSE ALL EXCEPT CHROME");
+        is("minimize everything", "WindowCommand", "min_all|");
+        is("minimise all windows", "WindowCommand", "min_all|");
+        // not this: a sentence is not an app list; "close everything" names nothing to keep
+        assert_ne!(p("close everything").map(|(_, v)| v), Some("min_all|".into()));
+        assert_eq!(p("close everything except the file from my backup"), None);
+        assert_eq!(p("close all"), None);
     }
 
     #[test]

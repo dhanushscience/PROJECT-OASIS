@@ -24,6 +24,9 @@ pub fn run(kind: &str, value: &str) -> Result<(), String> {
         return share_screen(&value.split(',').map(str::trim).filter(|a| !a.is_empty()).collect::<Vec<_>>());
     }
     let (verb, app) = value.split_once('|').unwrap_or((value, ""));
+    if matches!(verb, "min_except" | "close_except" | "min_all") {
+        return all_except(verb == "close_except", (verb != "min_all").then_some(app));
+    }
     let windows = windows_of(app.trim())?;
     let first = windows[0];
     match verb {
@@ -69,6 +72,32 @@ fn windows_of(app: &str) -> Result<Vec<i64>, String> {
     } else {
         Ok(found)
     }
+}
+
+/// "minimize / close everything except chrome": every app window except the kept apps' (`kept` is
+/// names joined by commas; an empty name is the window in front; `None` keeps nothing) and OASIS's
+/// own. A kept app that is not open stops it before anything is touched. Close is WM_CLOSE, never a
+/// forced end, so an app with unsaved work still asks to save.
+fn all_except(close: bool, kept: Option<&str>) -> Result<(), String> {
+    let mut keep = Vec::new();
+    for app in kept.into_iter().flat_map(|k| k.split(',')).map(str::trim) {
+        let what = if close { "closed" } else { "minimized" };
+        keep.extend(windows_of(app).map_err(|why| format!("{why} Nothing was {what}."))?);
+    }
+    let me = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_lowercase()));
+    let others: Vec<i64> = desktop::app_windows()
+        .into_iter()
+        .filter(|w| !keep.contains(&w.handle) && Some(w.process.to_lowercase()) != me && !oasis_win::window::is_shell_window(WindowId(w.handle as isize)))
+        .map(|w| w.handle)
+        .collect();
+    for handle in others {
+        if close {
+            desktop::close(handle);
+        } else {
+            desktop::minimize(handle);
+        }
+    }
+    Ok(())
 }
 
 fn screens() -> Vec<(isize, Screen)> {
@@ -168,6 +197,9 @@ mod tests {
     #[test]
     fn a_missing_app_or_screen_is_said_in_words() {
         assert_eq!(run("WindowCommand", "maximize|no-such-program-here").unwrap_err(), "'no-such-program-here' is not open.");
+        // a kept app that is not open: refused before any window is touched
+        assert_eq!(run("WindowCommand", "min_except|no-such-program-here").unwrap_err(), "'no-such-program-here' is not open. Nothing was minimized.");
+        assert_eq!(run("WindowCommand", "close_except|no-such-program-here").unwrap_err(), "'no-such-program-here' is not open. Nothing was closed.");
         assert!(run("WindowCommand", "dance|").unwrap_err().contains("do not know") || run("WindowCommand", "dance|").is_err());
     }
 

@@ -9,7 +9,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetForegroundWindow, ShowWindow, GW_OWNER, SW_RESTORE,
 };
 
-use crate::window::{foreground_window, process_name, window_process_id, window_title, WindowId};
+use crate::window::{foreground_window, window_process_id, window_program, window_title, WindowId};
 
 /// How long to let Windows finish switching before checking it worked (C# waited 60 ms).
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(60);
@@ -65,7 +65,7 @@ pub fn main_windows_where(is_it: impl Fn(&str) -> bool) -> Vec<WindowId> {
     top_level_windows()
         .into_iter()
         .filter(|&w| !has_owner(w) && !window_title(w).trim().is_empty())
-        .filter(|&w| window_process_id(w).and_then(process_name).is_some_and(|name| is_it(&name)))
+        .filter(|&w| window_program(w).is_some_and(|name| is_it(&name)))
         .collect()
 }
 

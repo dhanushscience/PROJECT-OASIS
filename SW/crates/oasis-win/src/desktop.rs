@@ -18,7 +18,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SetWindowPos, ShowWindow, GWL_EXSTYLE, GW_OWNER, HWND_TOPMOST, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE, WS_EX_TOOLWINDOW,
 };
 
-use crate::window::{process_name, window_process_id, window_title, WindowId};
+use crate::window::{window_program, window_title, WindowId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Rect {
@@ -110,7 +110,7 @@ pub fn app_windows() -> Vec<AppWindow> {
             if title.is_empty() || !got || too_small {
                 continue;
             }
-            let process = window_process_id(id).and_then(process_name).unwrap_or_default();
+            let process = window_program(id).unwrap_or_default();
             out.push(AppWindow { handle: hwnd as i64, process, title });
         }
         out

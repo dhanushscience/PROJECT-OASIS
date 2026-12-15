@@ -100,7 +100,7 @@ pub fn step_tier(kind: &str, value: &str) -> SafetyTier {
         return SafetyTier::Caution;
     }
     // Every close asks first (owner rule 2026-11-13, replaces W8's "one window does not ask").
-    let closes_a_window = k == ActionKind::WindowCommand && value.to_lowercase().starts_with("close|");
+    let closes_a_window = k == ActionKind::WindowCommand && ["close|", "close_except|"].iter().any(|v| value.to_lowercase().starts_with(v));
     if k == ActionKind::CloseWindow || k == ActionKind::CloseApp || closes_a_window {
         return SafetyTier::Caution;
     }
@@ -304,11 +304,12 @@ mod tests {
     #[test]
     fn every_close_and_delete_asks_in_every_mode() {
         for mode in [ApprovalMode::FirstUse, ApprovalMode::Always, ApprovalMode::RiskyOnly] {
-            for (kind, value) in [("WindowCommand", "close|"), ("WindowCommand", "close|chrome"), ("CloseApp", "WhatsApp"), ("Shortcut", "Delete"), ("Shortcut", "Del"), ("Shortcut", "Shift+Del"), ("Shortcut", "Ctrl+Delete"), ("Shortcut", "Ctrl+F4"), ("Shortcut", "Ctrl+Shift+W"), ("Shortcut", "ctrl+w")] {
+            for (kind, value) in [("WindowCommand", "close|"), ("WindowCommand", "close|chrome"), ("WindowCommand", "close_except|chrome"), ("WindowCommand", "close_except|"), ("CloseApp", "WhatsApp"), ("Shortcut", "Delete"), ("Shortcut", "Del"), ("Shortcut", "Shift+Del"), ("Shortcut", "Ctrl+Delete"), ("Shortcut", "Ctrl+F4"), ("Shortcut", "Ctrl+Shift+W"), ("Shortcut", "ctrl+w")] {
                 assert_eq!(fast_path(&act(kind, value), &trusted(&[]), mode), FastPath::Ask, "{kind} {value} {mode:?}");
             }
         }
         assert_eq!(fast_path(&act("WindowCommand", "maximize|chrome"), &trusted(&[]), ApprovalMode::RiskyOnly), FastPath::Run);
+        assert_eq!(fast_path(&act("WindowCommand", "min_except|chrome"), &trusted(&[]), ApprovalMode::RiskyOnly), FastPath::Run, "minimize can be undone");
         assert_eq!(fast_path(&act("Shortcut", "Ctrl+Win"), &trusted(&[]), ApprovalMode::RiskyOnly), FastPath::Run, "Win is not W");
     }
 

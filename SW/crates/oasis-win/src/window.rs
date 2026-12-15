@@ -10,7 +10,7 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
+    EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
     IsWindowVisible,
 };
 
@@ -55,6 +55,39 @@ pub fn window_process_id(window: WindowId) -> Option<u32> {
     // SAFETY: `pid` is a valid out pointer for the duration of the call.
     let thread = unsafe { GetWindowThreadProcessId(window.hwnd(), &mut pid) };
     (thread != 0 && pid != 0).then_some(pid)
+}
+
+/// The program a top-level window belongs to, as [`process_name`] names it. A Store (UWP) app's
+/// window is drawn by ApplicationFrameHost, so the app is the process of the window inside it; a
+/// minimized UWP app has no window inside (Windows takes it out), so its title, the app's name,
+/// stands in. Without this, an open Store app counted as "not open".
+#[allow(unsafe_code)]
+pub fn window_program(window: WindowId) -> Option<String> {
+    let frame = window_process_id(window)?;
+    let name = process_name(frame)?;
+    if !name.eq_ignore_ascii_case("ApplicationFrameHost") {
+        return Some(name);
+    }
+    unsafe extern "system" fn inner(child: HWND, lparam: LPARAM) -> i32 {
+        // SAFETY: `lparam` is the address of the pair passed to EnumChildWindows below, alive for the call.
+        let found = unsafe { &mut *(lparam as *mut (u32, u32)) };
+        let mut pid = 0u32;
+        // SAFETY: valid out pointer; a stale handle leaves it 0.
+        unsafe { GetWindowThreadProcessId(child, &mut pid) };
+        if pid != 0 && pid != found.0 {
+            found.1 = pid;
+            return 0;
+        }
+        1
+    }
+    let mut found = (frame, 0u32);
+    // SAFETY: the callback only writes to the pair we own.
+    unsafe { EnumChildWindows(window.hwnd(), Some(inner), &mut found as *mut (u32, u32) as LPARAM) };
+    if let Some(app) = (found.1 != 0).then(|| process_name(found.1)).flatten() {
+        return Some(app);
+    }
+    let title = window_title(window);
+    Some(if title.trim().is_empty() { name } else { title })
 }
 
 /// The executable name without folder or `.exe` ("chrome"), as .NET `Process.ProcessName`.
