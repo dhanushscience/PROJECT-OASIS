@@ -479,24 +479,36 @@ pub fn message_task(log: PathBuf, heard: String, name: String) {
 #[cfg(windows)]
 fn run_message(name: &str, steps: &mut Vec<String>) -> Result<String, String> {
     use oasis_win::input::{send_key, send_text, KeyEvent};
-    let front_is_whatsapp = || {
-        oasis_win::window::foreground_window()
-            .and_then(oasis_win::window::window_process_id)
-            .and_then(oasis_win::window::process_name)
-            .is_some_and(|p| p.to_lowercase().contains("whatsapp"))
+    // WhatsApp has two top windows, its own and a web view's; either is it.
+    let whatsapp_in_front = || {
+        oasis_win::window::foreground_window().filter(|&w| {
+            oasis_win::window::window_process_id(w)
+                .and_then(oasis_win::window::process_name)
+                .is_some_and(|p| p.to_lowercase().contains("whatsapp") || oasis_win::window::window_title(w) == "WhatsApp")
+        })
     };
     let waited = Instant::now();
-    while !front_is_whatsapp() {
+    let window = loop {
+        if let Some(w) = whatsapp_in_front() {
+            break w;
+        }
         if waited.elapsed() > Duration::from_secs(8) {
             return Err("WhatsApp did not come to the front.".into());
         }
         std::thread::sleep(Duration::from_millis(150));
-    }
+    };
     steps.push(format!("WhatsApp in front after {} ms", waited.elapsed().as_millis()));
+    // Typing goes to the window in front: put WhatsApp back there first.
+    let to_front = || {
+        if oasis_win::window::foreground_window() != Some(window) {
+            oasis_win::focus::activate(window);
+            std::thread::sleep(Duration::from_millis(150));
+        }
+    };
     // A just-opened WhatsApp builds its page a moment after the window shows.
     let find = |test: &dyn Fn(&Element) -> bool| -> Option<Element> {
         for _ in 0..10 {
-            let found = read_elements().into_iter().filter(|e| roles_for("type").contains(&e.role.as_str()) && test(e)).min_by_key(|e| (e.rect.0, e.rect.1));
+            let found = read_window(window).into_iter().filter(|e| roles_for("type").contains(&e.role.as_str()) && test(e)).min_by_key(|e| (e.rect.0, e.rect.1));
             if found.is_some() {
                 return found;
             }
@@ -504,26 +516,71 @@ fn run_message(name: &str, steps: &mut Vec<String>) -> Result<String, String> {
         }
         None
     };
-    let search = find(&|e| e.name.to_lowercase().contains("search")).ok_or("no search box in WhatsApp.")?;
-    steps.push(format!("search box {} ({})", search.name, focus(&search)));
-    // Ctrl+A, so a name left in the box is replaced.
-    let key = |vk: u16, release: bool| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
-    let _ = key(0x11, false).and_then(|_| key(0x41, false)).and_then(|_| key(0x41, true)).and_then(|_| key(0x11, true));
-    send_text(name).map_err(|e| format!("could not type the name: {e:?}"))?;
-    std::thread::sleep(Duration::from_millis(900));
-    send_text("\n").map_err(|e| format!("could not press Enter: {e:?}"))?;
-    steps.push(format!("searched {name}, pressed Enter"));
-    std::thread::sleep(Duration::from_millis(900));
-    // WhatsApp names its message box "Type a message to <chat>": the check that the right chat opened.
     let wanted: Vec<String> = name.to_lowercase().split_whitespace().map(str::to_string).collect();
     let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
-    let boxed = find(&|e| e.name.to_lowercase().starts_with("type a message")).ok_or("no chat opened.")?;
-    let chat = boxed.name.get("Type a message to ".len()..).unwrap_or(&boxed.name).to_string();
-    let score = name_score(&wanted, &chat);
+    // The chat row that best matches the name by OASIS's own matching (sound, slips, digits):
+    // speech heard "Mayurada" for "MAYUR ANNA CHAIR", which WhatsApp's exact search never finds.
+    let best_chat = || -> Option<(Element, f64)> {
+        read_window(window)
+            .into_iter()
+            .filter(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && !e.name.is_empty())
+            .map(|e| {
+                let s = name_score(&wanted, &e.name);
+                (e, s)
+            })
+            .filter(|(_, s)| *s >= MATCH)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    };
+    let key = |vk: u16, release: bool| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
+    let chat = match best_chat() {
+        Some(found) => {
+            steps.push(format!("in the chat list: {} ({:.2})", found.0.name.chars().take(40).collect::<String>(), found.1));
+            found
+        }
+        None => {
+            let search = find(&|e| e.name.to_lowercase().contains("search")).ok_or("no search box in WhatsApp.")?;
+            let short: String = wanted.first().map(|w| w.chars().take(3).collect()).unwrap_or_default();
+            let mut found = None;
+            for query in [name.to_string(), short] {
+                if query.is_empty() {
+                    continue;
+                }
+                to_front();
+                steps.push(format!("search box ({})", focus(&search)));
+                // Ctrl+A, so what is in the box is replaced.
+                let _ = key(0x11, false).and_then(|_| key(0x41, false)).and_then(|_| key(0x41, true)).and_then(|_| key(0x11, true));
+                send_text(&query).map_err(|e| format!("could not type the name: {e:?}"))?;
+                std::thread::sleep(Duration::from_millis(900));
+                found = best_chat();
+                steps.push(format!("searched “{query}”: {}", found.as_ref().map_or("no match".to_string(), |(e, s)| format!("{} ({s:.2})", e.name.chars().take(40).collect::<String>()))));
+                if found.is_some() {
+                    break;
+                }
+            }
+            found.ok_or_else(|| format!("no chat matches {name}; nothing typed."))?
+        }
+    };
+    to_front();
+    steps.push(format!("opened the chat ({})", press(&chat.0)));
+    std::thread::sleep(Duration::from_millis(700));
+    // WhatsApp names its message box "Type a message to <chat>": the check that the right chat opened.
+    // The chat that was open before can show for a moment: wait up to 2 s for the new one.
+    let mut tries = 0;
+    let (boxed, chat, score) = loop {
+        let boxed = find(&|e| e.name.to_lowercase().starts_with("type a message")).ok_or("no chat opened.")?;
+        let chat = boxed.name.get("Type a message to ".len()..).unwrap_or(&boxed.name).to_string();
+        let score = name_score(&wanted, &chat);
+        tries += 1;
+        if score >= MATCH || tries == 7 {
+            break (boxed, chat, score);
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
     steps.push(format!("chat opened: {chat} ({score:.2})"));
     if score < MATCH {
         return Err(format!("the chat that opened is {chat}, not {name}; nothing typed."));
     }
+    to_front();
     steps.push(format!("message box ({})", focus(&boxed)));
     send_text(FILLER).map_err(|e| format!("could not type the message: {e:?}"))?;
     Ok(format!("typed into {chat}; say “send it” to send"))
@@ -546,7 +603,17 @@ fn reader() -> &'static oasis_win::uia::FieldReader {
 fn read_elements() -> Vec<Element> {
     #[cfg(windows)]
     {
-        let Some(window) = oasis_win::window::foreground_window() else { return Vec::new() };
+        oasis_win::window::foreground_window().map(read_window).unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// The controls of one window, whatever is in front (OASIS's pop-up can take the front for a
+/// moment: owner test 2026-12-16, the message steps read the pop-up and found no search box).
+#[cfg(windows)]
+fn read_window(window: oasis_win::window::WindowId) -> Vec<Element> {
+    {
         let mut seen = std::collections::HashSet::new();
         reader()
             .screen_elements(window, Duration::from_millis(1500))
@@ -555,8 +622,6 @@ fn read_elements() -> Vec<Element> {
             .map(|e| Element { name: e.name, role: e.role, rect: e.rect, focused: e.focused, selected: e.selected })
             .collect()
     }
-    #[cfg(not(windows))]
-    Vec::new()
 }
 
 /// The newest `n` log lines, newest first; unreadable lines are skipped.
