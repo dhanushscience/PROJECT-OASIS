@@ -47,6 +47,8 @@ enum Request {
     Scan(isize, Sender<Vec<crate::uia_panel::RawScanNode>>),
     /// The visible controls of a window with their places (screen control).
     Elements(isize, Sender<Vec<crate::uia_panel::UiElement>>),
+    /// Press (or focus) the control at a screen point without the mouse (screen control).
+    Act(i32, i32, bool, Sender<crate::uia_panel::Pressed>),
 }
 
 /// A handle to the UI Automation worker thread. Cheap to clone; the thread ends when the last
@@ -92,6 +94,12 @@ impl FieldReader {
                                 .map(|ui| crate::uia_panel::screen_elements(ui, WindowId(window)))
                                 .unwrap_or_default();
                             let _ = reply.send(found);
+                        }
+                        Request::Act(x, y, focus, reply) => {
+                            let done = ensure_automation(&mut automation)
+                                .map(|ui| crate::uia_panel::act_at(ui, x, y, focus))
+                                .unwrap_or(crate::uia_panel::Pressed::No);
+                            let _ = reply.send(done);
                         }
                         Request::EditableFocus(reply) => {
                             let _ = reply.send(worker_editable_focus(&mut automation).unwrap_or(None));
@@ -216,6 +224,15 @@ impl FieldReader {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()
+    }
+
+    /// Press (or, with `focus`, focus) the control at `(x, y)` without the mouse (see `uia_panel::act_at`).
+    pub fn act_at(&self, x: i32, y: i32, focus: bool, timeout: Duration) -> crate::uia_panel::Pressed {
+        let (reply, answer) = mpsc::channel();
+        if !self.ask(Request::Act(x, y, focus, reply), timeout) {
+            return crate::uia_panel::Pressed::No;
+        }
+        answer.recv_timeout(timeout).unwrap_or(crate::uia_panel::Pressed::No)
     }
 
     /// A scan of `window`'s controls (see `uia_panel::scan_window`).

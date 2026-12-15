@@ -11,8 +11,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use oasis_core::actions::{ActionStep, ButtonAction};
-use oasis_core::voice::screen::{is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, shortlist, typed_text, is_risky, Element, KINDS};
+use oasis_core::actions::ButtonAction;
+use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, rule_kind, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -201,9 +201,11 @@ fn ask_choice(base: &str, state: &str, instructions: &str, criteria: serde_json:
 
 /// What screen control decided for a phrase.
 pub enum Outcome {
-    /// Run this now.
+    /// Done already (pressed, focused or clicked); the label says what.
+    Done(String),
+    /// Run this now (a key, or text to paste).
     Run { action: ButtonAction, label: String },
-    /// A risky click: ask run / cancel first.
+    /// A risky or unsure click: ask run / cancel first; [`approve`] does it.
     Ask { action: ButtonAction, label: String, summary: String },
     /// Nothing to do; say why.
     Note(String),
@@ -211,34 +213,66 @@ pub enum Outcome {
 
 /// The list item last clicked, per window title, for "next" / "previous".
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
-
-fn click(e: &Element) -> ButtonAction {
-    let (x, y) = e.centre();
-    ButtonAction { kind: "MouseClick".into(), value: format!("{x},{y},left"), steps: vec![] }
-}
-
-fn step(kind: &str, value: String) -> ActionStep {
-    ActionStep { kind: kind.into(), value, ..Default::default() }
-}
+/// The element a run / cancel question is about.
+static WAITING: Mutex<Option<Element>> = Mutex::new(None);
+/// D1 picked with less than this: ask before clicking (owner's log: wrong clicks at 0.10-0.49).
+const SURE: f64 = 0.5;
 
 fn describe(e: &Element) -> String {
     if e.name.trim().is_empty() { format!("{} (no name)", e.role) } else { format!("{}: {}", e.role, e.name) }
 }
 
-/// D1 question 2: which of `picks` the phrase means. One candidate needs no question.
-fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: &str, line: &mut serde_json::Value) -> Result<usize, String> {
+fn label_of(e: &Element) -> String {
+    let name: String = e.name.chars().take(40).collect();
+    format!("Click {}", if name.is_empty() { e.role.as_str() } else { name.as_str() })
+}
+
+/// D1 question 2: which of `picks` the phrase means, with its confidence. One candidate needs no question.
+fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: &str, line: &mut serde_json::Value) -> Result<(usize, f64), String> {
     line["shortlist"] = serde_json::json!(picks.iter().map(|&i| describe(&elements[i])).collect::<Vec<_>>());
     if picks.len() == 1 {
-        return Ok(picks[0]);
+        return Ok((picks[0], 1.0));
     }
     let criteria = picks.iter().enumerate().map(|(n, &i)| (format!("e{n}"), serde_json::json!(describe(&elements[i])))).collect();
     let (key, confidence) = ask_choice(base, &format!("Window: {window}. User said: {heard}"), "Which element on the screen does the user mean?", criteria)?;
     line["pick_confidence"] = serde_json::json!(confidence);
-    key.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()).and_then(|n| picks.get(n).copied()).ok_or_else(|| format!("unknown pick {key}"))
+    let i = key.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()).and_then(|n| picks.get(n).copied()).ok_or_else(|| format!("unknown pick {key}"))?;
+    Ok((i, confidence))
 }
 
-/// Decide and build the action for a screen command (stage 2). `None`: not a screen command, or
-/// the model is not ready; the phrase then goes the normal way. Each call adds one log line.
+/// Press `e` with no pointer move when it allows; else click it and put the pointer back. A frame
+/// shows the user what was pressed. Returns how.
+fn press(e: &Element) -> &'static str {
+    #[cfg(windows)]
+    {
+        oasis_win::highlight::flash(e.rect, Duration::from_millis(900));
+        let (x, y) = e.centre();
+        if reader().act_at(x, y, false, Duration::from_millis(800)) == oasis_win::uia_panel::Pressed::Invoked {
+            return "pressed";
+        }
+        if oasis_win::input::click_and_return(x, y).is_ok() { "clicked" } else { "click failed" }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        "not on this system"
+    }
+}
+
+/// The user said Run to a screen-control question: press the element it was about. `false`: the
+/// question was not one of ours.
+pub fn approve(action: &ButtonAction) -> bool {
+    if action.kind != "ScreenControl" {
+        return false;
+    }
+    if let Some(e) = lock(&WAITING).take() {
+        press(&e);
+    }
+    true
+}
+
+/// Decide and act for a screen command. `None`: not a screen command, or the model is not ready;
+/// the phrase then goes the normal way. Each call adds one log line.
 pub fn handle(log: &Path, heard: &str, window: &str) -> Option<Outcome> {
     let started = Instant::now();
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
@@ -262,8 +296,17 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
         line["error"] = serde_json::json!("model not ready");
         return Ok(None);
     };
-    let criteria = KINDS.iter().map(|(k, d)| (k.to_string(), serde_json::json!(d))).collect();
-    let (kind, confidence) = ask_choice(&base, &format!("Window in front: {window}. User said: {heard}"), "What does the user want to do on the screen?", criteria)?;
+    let (kind, confidence) = match rule_kind(heard) {
+        Some(kind) => {
+            line["kind_by"] = serde_json::json!("rule");
+            (kind.to_string(), 1.0)
+        }
+        None => {
+            line["kind_by"] = serde_json::json!("d1");
+            let criteria = KINDS.iter().map(|(k, d)| (k.to_string(), serde_json::json!(d))).collect();
+            ask_choice(&base, &format!("Window in front: {window}. User said: {heard}"), "What does the user want to do on the screen?", criteria)?
+        }
+    };
     line["kind"] = serde_json::json!(kind);
     line["confidence"] = serde_json::json!(confidence);
     if !is_screen(&kind, confidence) {
@@ -278,66 +321,111 @@ fn decide(heard: &str, window: &str, line: &mut serde_json::Value) -> Result<Opt
     if kind == "send_message" {
         return Err("messages come in stage 3.".into());
     }
+    // OASIS's own window is never the target (owner's log: "click on search" pressed inside OASIS).
+    if window.ends_with("(oasis-desktop)") {
+        return Err("switch to the app you want first; OASIS is in front.".into());
+    }
     let elements = read_elements();
     line["elements"] = serde_json::json!(elements.len());
     if elements.is_empty() {
         return Err("can't read this window.".into());
     }
-    let chosen = match kind.as_str() {
+    let words = target_words(heard).join(" ");
+    let (chosen, sure) = match kind.as_str() {
         "type" => {
             let text = typed_text(heard).ok_or("say type and then the words.")?;
+            let paste = ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] };
             // Already in a text box: type there.
             if elements.iter().any(|e| e.focused && roles_for("type").contains(&e.role.as_str())) {
                 line["did"] = serde_json::json!("typed into the focused field");
-                return Ok(Some(Outcome::Run { action: ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] }, label: "Type".into() }));
+                return Ok(Some(Outcome::Run { action: paste, label: "Type".into() }));
             }
             let picks = shortlist("type", &elements, heard);
-            let i = pick(&base, &elements, &picks, heard, window, line).map_err(|e| if picks.is_empty() { "no text box here.".into() } else { e })?;
-            let (x, y) = elements[i].centre();
-            line["chosen"] = serde_json::json!(describe(&elements[i]));
-            let steps = vec![step("MouseClick", format!("{x},{y},left")), step("Delay", "150".into()), step("PasteText", text)];
-            return Ok(Some(Outcome::Run { action: ButtonAction { kind: "Automation".into(), value: String::new(), steps }, label: format!("Type into {}", elements[i].name) }));
+            if picks.is_empty() {
+                return Err("no text box here.".into());
+            }
+            let (i, _) = pick(&base, &elements, &picks, heard, window, line)?;
+            let e = &elements[i];
+            line["chosen"] = serde_json::json!(describe(e));
+            line["did"] = serde_json::json!(focus(e));
+            return Ok(Some(Outcome::Run { action: paste, label: format!("Type into {}", e.name) }));
         }
         "next_item" | "previous_item" => {
             let anchor = lock(&LAST).as_ref().filter(|(w, _)| w == window).map(|(_, name)| name.clone());
-            neighbour(&elements, anchor.as_deref(), if kind == "next_item" { 1 } else { -1 }).ok_or("no next or previous item in a list here.")?
+            (neighbour(&elements, anchor.as_deref(), if kind == "next_item" { 1 } else { -1 }).ok_or("no next or previous item in a list here.")?, 1.0)
         }
         _ => match position(heard).and_then(|p| nth_item(&elements, p)) {
-            Some(i) => i,
+            Some(i) => (i, 1.0),
             None => {
                 let picks = shortlist("click", &elements, heard);
                 if picks.is_empty() {
-                    return Err("nothing here to click.".into());
+                    return Err(if words.is_empty() { "nothing is selected here.".into() } else { format!("nothing called “{words}” here.") });
                 }
                 pick(&base, &elements, &picks, heard, window, line)?
             }
         },
     };
-    let e = &elements[chosen];
-    line["chosen"] = serde_json::json!(describe(e));
+    let e = elements[chosen].clone();
+    line["chosen"] = serde_json::json!(describe(&e));
     line["rect"] = serde_json::json!([e.rect.0, e.rect.1, e.rect.2, e.rect.3]);
     if list_items(&elements).contains(&chosen) {
         *lock(&LAST) = Some((window.to_string(), e.name.clone()));
     }
-    let label = format!("Click {}", if e.name.is_empty() { e.role.as_str() } else { e.name.as_str() });
-    if is_risky(&e.name) {
+    let label = label_of(&e);
+    if is_risky(&e.name) || sure < SURE {
         line["did"] = serde_json::json!("asked first");
-        return Ok(Some(Outcome::Ask { action: click(e), summary: format!("{label}?"), label }));
+        #[cfg(windows)]
+        oasis_win::highlight::flash(e.rect, Duration::from_secs(4));
+        let summary = if sure < SURE { format!("Not sure. {label}?") } else { format!("{label}?") };
+        *lock(&WAITING) = Some(e);
+        let action = ButtonAction { kind: "ScreenControl".into(), value: String::new(), steps: vec![] };
+        return Ok(Some(Outcome::Ask { action, summary, label }));
     }
-    line["did"] = serde_json::json!("clicked");
-    Ok(Some(Outcome::Run { action: click(e), label }))
+    line["did"] = serde_json::json!(press(&e));
+    Ok(Some(Outcome::Done(label)))
 }
 
-/// The controls of the window in front (empty off Windows or when it cannot be read).
+/// Give a text box the keyboard focus, with no pointer move when it allows. Returns how.
+fn focus(e: &Element) -> &'static str {
+    #[cfg(windows)]
+    {
+        oasis_win::highlight::flash(e.rect, Duration::from_millis(900));
+        let (x, y) = e.centre();
+        if reader().act_at(x, y, true, Duration::from_millis(800)) == oasis_win::uia_panel::Pressed::Focused {
+            std::thread::sleep(Duration::from_millis(80));
+            return "focused";
+        }
+        if oasis_win::input::click_and_return(x, y).is_ok() {
+            std::thread::sleep(Duration::from_millis(150));
+            "clicked"
+        } else {
+            "click failed"
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = e;
+        "not on this system"
+    }
+}
+
+#[cfg(windows)]
+fn reader() -> &'static oasis_win::uia::FieldReader {
+    static READER: std::sync::OnceLock<oasis_win::uia::FieldReader> = std::sync::OnceLock::new();
+    READER.get_or_init(oasis_win::uia::FieldReader::new)
+}
+
+/// The controls of the window in front (empty off Windows or when it cannot be read). The same
+/// control read twice (WhatsApp shows its page twice) is kept once.
 fn read_elements() -> Vec<Element> {
     #[cfg(windows)]
     {
-        static READER: std::sync::OnceLock<oasis_win::uia::FieldReader> = std::sync::OnceLock::new();
         let Some(window) = oasis_win::window::foreground_window() else { return Vec::new() };
-        READER
-            .get_or_init(oasis_win::uia::FieldReader::new)
+        let mut seen = std::collections::HashSet::new();
+        reader()
             .screen_elements(window, Duration::from_millis(1500))
             .into_iter()
+            .filter(|e| seen.insert((e.role.clone(), e.name.clone(), e.rect)))
             .map(|e| Element { name: e.name, role: e.role, rect: e.rect, focused: e.focused, selected: e.selected })
             .collect()
     }

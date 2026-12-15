@@ -70,7 +70,8 @@ pub fn roles_for(kind: &str) -> &'static [&'static str] {
     match kind {
         "type" => &["Edit", "Document", "ComboBox"],
         "next_item" | "previous_item" => LIST_ROLES,
-        _ => &["Button", "ListItem", "DataItem", "TreeItem", "Hyperlink", "TabItem", "MenuItem", "Edit", "Document", "ComboBox", "CheckBox", "RadioButton", "SplitButton", "Text"],
+        // No Document / Pane / Window: clicking a whole page picks nothing (owner test 2026-12-15).
+        _ => &["Button", "ListItem", "DataItem", "TreeItem", "Hyperlink", "TabItem", "MenuItem", "Edit", "ComboBox", "CheckBox", "RadioButton", "SplitButton", "Text"],
     }
 }
 const VERBS: [&str; 10] = ["click", "click on", "tap", "tap on", "press", "hit", "select", "choose", "pick", "open"];
@@ -93,25 +94,63 @@ pub fn target_words(phrase: &str) -> Vec<String> {
     all[start + lead..].iter().filter(|w| !STOP.contains(&w.as_str())).cloned().collect()
 }
 
-/// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`]. An element whose
-/// name shares words with the phrase comes first; ties keep screen order (top to bottom).
+/// Words that say the target is a text box ("the search bar").
+const FIELD_HINTS: [&str; 5] = ["bar", "box", "field", "input", "textbox"];
+
+/// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`]. Only elements
+/// whose name shares a word with the phrase (a slip allowed); with no naming words ("delete that"
+/// has one, "click on this" none), the focused or selected one. Empty: nothing on screen fits, so
+/// nothing is clicked (owner test 2026-12-15: guesses clicked the title bar). The same control read
+/// twice (WhatsApp shows its page twice) counts once.
 pub fn shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<usize> {
     let roles = roles_for(kind);
     let wanted = target_words(phrase);
+    let field_hint = wanted.iter().any(|w| FIELD_HINTS.contains(&w.as_str()));
+    let naming: Vec<&String> = wanted.iter().filter(|w| !FIELD_HINTS.contains(&w.as_str())).collect();
+    let mut seen = std::collections::HashSet::new();
     let mut scored: Vec<(usize, usize)> = elements
         .iter()
         .enumerate()
         .filter(|(_, e)| e.visible() && roles.contains(&e.role.as_str()) && (!e.name.trim().is_empty() || e.is_field()))
-        .map(|(i, e)| {
+        .filter(|(_, e)| seen.insert((e.role.clone(), e.name.clone(), e.rect)))
+        .filter_map(|(i, e)| {
             let name = words(&e.name);
-            let hits = wanted.iter().filter(|w| name.iter().any(|n| near(w, n))).count();
-            // "this" / "that": the focused or selected one is the likely target.
-            let here = usize::from(wanted.is_empty() && (e.focused || e.selected));
-            (i, hits * 2 + here)
+            let hits = naming.iter().filter(|w| name.iter().any(|n| near(w, n))).count();
+            let score = if naming.is_empty() && !field_hint {
+                usize::from(e.focused || e.selected)
+            } else {
+                hits * 2 + if field_hint && e.is_field() { 3 } else { 0 }
+            };
+            // "type …" may land in any text box; a click needs a reason.
+            (score > 0 || kind == "type").then_some((i, score))
         })
         .collect();
     scored.sort_by_key(|&(i, score)| (std::cmp::Reverse(score), elements[i].rect.1, elements[i].rect.0));
     scored.into_iter().take(SHORTLIST).map(|(i, _)| i).collect()
+}
+
+/// The kind told by the first words, when they leave no doubt; `None`: ask D1 ("open …" may be an
+/// app or an item on screen). Owner test 2026-12-15: D1 gave "next one" only 0.44.
+pub fn rule_kind(phrase: &str) -> Option<&'static str> {
+    let all = words(phrase);
+    let start = all.iter().take_while(|w| FILLERS.contains(&w.as_str())).count();
+    let rest = all[start..].join(" ");
+    let starts = |l: &str| rest == l || rest.starts_with(&format!("{l} "));
+    if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) {
+        Some("send_message")
+    } else if starts("type") {
+        Some("type")
+    } else if ["next", "skip", "not this", "go to the next"].iter().any(|l| starts(l)) {
+        Some("next_item")
+    } else if ["previous", "go back", "back to", "go to the previous"].iter().any(|l| starts(l)) {
+        Some("previous_item")
+    } else if (starts("press") || starts("hit") || starts("send")) && key_for(phrase).is_some() && target_words(phrase).len() <= 2 {
+        Some("press_key")
+    } else if ["click", "tap", "press", "hit", "select", "choose", "pick", "delete", "remove", "reply", "forward"].iter().any(|l| starts(l)) {
+        Some("click")
+    } else {
+        None
+    }
 }
 
 /// A spoken word matches a name word: the same, its start, or one slip in five letters (speech
@@ -232,8 +271,40 @@ mod tests {
         assert!(!s.iter().any(|&i| e[i].name.is_empty() || e[i].name == "Hidden"));
         let t = shortlist("type", &e, "type hello");
         assert_eq!(t.iter().map(|&i| e[i].name.as_str()).collect::<Vec<_>>(), ["Search"]);
-        let many: Vec<Element> = (0..30).map(|i| el(&format!("Item {i}"), "Button", i)).collect();
-        assert_eq!(shortlist("click", &many, "click").len(), SHORTLIST);
+        let many: Vec<Element> = (0..30).map(|i| el(&format!("Entry {i}"), "Button", i)).collect();
+        assert_eq!(shortlist("click", &many, "click entry").len(), SHORTLIST);
+    }
+
+    #[test]
+    fn no_match_means_no_target_and_duplicates_count_once() {
+        // Owner's log 2026-12-15: "click on Plus" clicked the title bar.
+        let e = vec![el("WhatsApp", "Text", 0), el("Minimize", "Button", 0), el("WhatsApp", "Document", 0), el("Search", "Button", 50), el("Search", "Button", 50)];
+        assert!(shortlist("click", &e, "click on Plus").is_empty());
+        assert!(shortlist("click", &e, "click on this").is_empty());
+        assert_eq!(shortlist("click", &e, "click on search"), [3]);
+        assert!(shortlist("click", &e, "click on whatsapp").iter().all(|&i| e[i].role != "Document"));
+    }
+
+    #[test]
+    fn bar_or_box_prefers_the_text_box() {
+        let e = vec![el("Search", "Button", 50), el("Search or start a new chat", "Edit", 100)];
+        assert_eq!(e[shortlist("click", &e, "click on the search bar")[0]].role, "Edit");
+        assert_eq!(e[shortlist("click", &e, "click on search")[0]].role, "Button");
+    }
+
+    #[test]
+    fn plain_leads_decide_the_kind_without_the_model() {
+        assert_eq!(rule_kind("Next one."), Some("next_item"));
+        assert_eq!(rule_kind("not this one, the next one"), Some("next_item"));
+        assert_eq!(rule_kind("go back to the previous one"), Some("previous_item"));
+        assert_eq!(rule_kind("Type GitHub"), Some("type"));
+        assert_eq!(rule_kind("press enter"), Some("press_key"));
+        assert_eq!(rule_kind("send it"), Some("press_key"));
+        assert_eq!(rule_kind("press the like button"), Some("click"));
+        assert_eq!(rule_kind("Click on search."), Some("click"));
+        assert_eq!(rule_kind("delete that"), Some("click"));
+        assert_eq!(rule_kind("write a message to Kaver saying hi"), Some("send_message"));
+        assert_eq!(rule_kind("open the email from Sarah"), None);
     }
 
     #[test]

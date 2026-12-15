@@ -724,7 +724,9 @@ fn run_loop<T: PadTransport + 'static>(
                                 s.trust_voice_targets(&ask.steps);
                                 Ok(())
                             });
-                            run_voice_action(shared, jobs, &ask.action, &ask.label, &ask.heard);
+                            if !crate::screen_control::approve(&ask.action) {
+                                run_voice_action(shared, jobs, &ask.action, &ask.label, &ask.heard);
+                            }
                         } else {
                             shared.emit(EngineEvent::VoiceCommand {
                                 heard: ask.heard,

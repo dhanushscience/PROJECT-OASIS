@@ -399,6 +399,54 @@ pub fn screen_elements(ui: &IUIAutomation, window: WindowId) -> Vec<UiElement> {
     }
 }
 
+/// How [`act_at`] pressed a control.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pressed {
+    /// Through UI Automation: the pointer never moved.
+    Invoked,
+    /// The text box has the keyboard focus.
+    Focused,
+    /// It offers no way to be pressed: the caller clicks with the pointer instead.
+    No,
+}
+
+/// Press the control at screen point `(x, y)` without the mouse: its Invoke, Toggle or default
+/// action, trying the control and then up to two parents (a click on a chat's name text should
+/// press the chat). `focus`: give it the keyboard focus instead (a text box to type into).
+#[allow(unsafe_code)]
+pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
+    use windows::Win32::Foundation::POINT;
+    use windows::Win32::UI::Accessibility::*;
+    // SAFETY: calls on live COM objects of this thread; each failure moves on to the next way.
+    unsafe {
+        let Ok(mut element) = ui.ElementFromPoint(POINT { x, y }) else { return Pressed::No };
+        if focus {
+            return if element.SetFocus().is_ok() { Pressed::Focused } else { Pressed::No };
+        }
+        let Ok(walker) = ui.ControlViewWalker() else { return Pressed::No };
+        for _ in 0..3 {
+            if element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_ok_and(|p| p.Invoke().is_ok()) {
+                return Pressed::Invoked;
+            }
+            if element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).is_ok_and(|p| p.Toggle().is_ok()) {
+                return Pressed::Invoked;
+            }
+            if element
+                .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
+                .is_ok_and(|p| p.CurrentDefaultAction().is_ok_and(|a| !a.is_empty()) && p.DoDefaultAction().is_ok())
+            {
+                return Pressed::Invoked;
+            }
+            match walker.GetParentElement(&element) {
+                // Never press a whole page or window for a control that would not press.
+                Ok(parent) if !parent.CurrentControlType().is_ok_and(|t| [UIA_DocumentControlTypeId, UIA_PaneControlTypeId, UIA_WindowControlTypeId].contains(&t)) => element = parent,
+                _ => break,
+            }
+        }
+        Pressed::No
+    }
+}
+
 /// Whether two rectangles (left, top, right, bottom) share any area.
 fn overlaps(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     a.0 < b.2 && b.0 < a.2 && a.1 < b.3 && b.1 < a.3

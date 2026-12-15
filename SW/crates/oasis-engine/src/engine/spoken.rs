@@ -130,6 +130,10 @@ pub(super) fn handle_heard(
     if crate::screen_control::enabled() && oasis_core::voice::screen::worth_asking(&heard.text) {
         let window = front.as_ref().map_or(String::new(), |f| format!("{} ({})", f.window_title, f.process));
         match crate::screen_control::handle(&ctx.shared.paths.screen_control_log(), &heard.text, &window) {
+            Some(crate::screen_control::Outcome::Done(label)) => {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label, outcome: "ran".into(), detail: String::new() });
+                return None;
+            }
             Some(crate::screen_control::Outcome::Run { action, label }) => {
                 run_voice_action(ctx.shared, ctx.jobs, &action, &label, &heard.text);
                 return None;

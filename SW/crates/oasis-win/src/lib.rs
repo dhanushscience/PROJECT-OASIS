@@ -33,6 +33,8 @@ pub mod focus;
 #[cfg(windows)]
 pub mod hardware;
 #[cfg(windows)]
+pub mod highlight;
+#[cfg(windows)]
 pub mod input;
 #[cfg(windows)]
 pub mod job;

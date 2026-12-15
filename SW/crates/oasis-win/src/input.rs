@@ -9,7 +9,7 @@ use std::fmt;
 use std::mem::size_of;
 
 use windows_sys::Win32::Foundation::GetLastError;
-use windows_sys::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
@@ -90,6 +90,21 @@ pub fn click_at(x: i32, y: i32, button: MouseButton) -> Result<(), InputError> {
         },
     };
     send(&[mouse(down), mouse(up)])
+}
+
+/// Click at `(x, y)` and put the pointer back where the user left it.
+#[allow(unsafe_code)]
+pub fn click_and_return(x: i32, y: i32) -> Result<(), InputError> {
+    let mut was = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: writes one POINT we own.
+    let known = unsafe { GetCursorPos(&mut was) } != 0;
+    let result = click_at(x, y, MouseButton::Left);
+    if known {
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        // SAFETY: plain call.
+        unsafe { SetCursorPos(was.x, was.y) };
+    }
+    result
 }
 
 /// What typing `text` takes, in order. Pure, so it can be tested without sending anything.
