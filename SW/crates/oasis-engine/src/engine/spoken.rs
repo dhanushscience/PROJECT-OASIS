@@ -120,6 +120,22 @@ pub(super) fn handle_heard(
     now: Instant,
 ) -> Option<Pending> {
     let in_text_field = heard.in_text_field();
+    // Live mode: "type …" always types the words after it where the cursor is, whatever the focus
+    // check says (it cannot see into every app's text box; owner 2026-12-16).
+    if heard.live {
+        if let Some(words) = oasis_core::voice::screen::typing_request(&heard.text) {
+            let style = dictation_style(foreground);
+            type_dictation(ctx, Heard { text: words, ..heard }, style, !in_text_field);
+            return None;
+        }
+    }
+    // "Achieve …", "goal …": always a goal for the bigger model.
+    if let Some(goal) = oasis_core::voice::planner::said_goal(&heard.text) {
+        if !start_goal(ctx, &heard.text, &goal) {
+            ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: "Goals need a bigger model: Settings › Screen control › Goals.".into() });
+        }
+        return None;
+    }
     let voice = VoiceSettings::from(ctx.settings);
     let router = voice_router_settings(ctx.settings);
     let glossary: Vec<GlossaryEntry> = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
@@ -145,16 +161,66 @@ pub(super) fn handle_heard(
                 // No steps: approving must not trust a screen position for later commands.
                 return Some(Pending { action, steps: Vec::new(), summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
             }
-            Some(crate::screen_control::Outcome::Message { name, launch }) => {
+            Some(crate::screen_control::Outcome::Message { name, text, launch }) => {
+                // The words to send, cleaned as dictation is (fillers, repeats, corrections, the
+                // Dictionary): owner 2026-12-16, "uh" was typed into WhatsApp.
+                let text = said(ctx.settings, &text, oasis_core::speech::style::Style::Message);
                 if launch {
                     let open = ButtonAction { kind: "LaunchApp".into(), value: "whatsapp".into(), steps: vec![] };
                     run_voice_action(ctx.shared, ctx.jobs, &open, "WhatsApp", &heard.text);
                 }
-                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Message {name}"), outcome: "ran".into(), detail: "Typed, not sent. Say “send it” to send.".into() });
-                crate::screen_control::message_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), name);
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Message {name}"), outcome: "ran".into(), detail: String::new() });
+                // Sending asks first (owner 2026-12-16), but only once the text is typed: the task
+                // tells the loop, which then shows "Send to …?"; Run presses Enter.
+                let shared = Arc::clone(ctx.shared);
+                let heard_text = heard.text.clone();
+                // The question names the chat that opened and the text in its box, both checked.
+                crate::screen_control::message_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), name, text, Box::new(move |done: Result<(u64, String, String), String>| match done {
+                    Ok((id, chat, typed)) if !typed.is_empty() => {
+                        let _ = shared.inbox.send(crate::inbox::Input::ScreenMessageTyped { id, name: chat, text: typed });
+                    }
+                    Ok(_) => {}
+                    Err(why) => shared.emit(EngineEvent::VoiceCommand { heard: heard_text, label: String::new(), outcome: "no_match".into(), detail: format!("Message: {why}") }),
+                }));
+                return None;
+            }
+            Some(crate::screen_control::Outcome::Mail { mut parts, window }) => {
+                // As for a message; the subject with no emoji or capitals added, as said.
+                parts.subject = said(ctx.settings, &parts.subject, oasis_core::speech::style::Style::Exact);
+                parts.body = said(ctx.settings, &parts.body, oasis_core::speech::style::Style::Mail);
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Email {}", parts.to), outcome: "ran".into(), detail: String::new() });
+                // As for a message: "Send it?" comes only once the mail is written and checked.
+                let shared = Arc::clone(ctx.shared);
+                let heard_text = heard.text.clone();
+                let inbox = ctx.shared.inbox.clone();
+                let asker: crate::screen_control::Asker = Box::new(move |id, question| {
+                    let _ = inbox.send(crate::inbox::Input::ScreenAsk { id, question });
+                });
+                crate::screen_control::mail_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), window, parts, asker, Box::new(move |done: Result<(u64, String, String), String>| match done {
+                    Ok((id, chat, typed)) if !typed.is_empty() => {
+                        let _ = shared.inbox.send(crate::inbox::Input::ScreenMessageTyped { id, name: chat, text: typed });
+                    }
+                    Ok(_) => {}
+                    Err(why) => shared.emit(EngineEvent::VoiceCommand { heard: heard_text, label: String::new(), outcome: "no_match".into(), detail: format!("Email: {why}") }),
+                }));
+                return None;
+            }
+            Some(crate::screen_control::Outcome::Search { text, window }) => {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Search {text}"), outcome: "ran".into(), detail: String::new() });
+                let shared = Arc::clone(ctx.shared);
+                let heard_text = heard.text.clone();
+                crate::screen_control::search_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), window, text, Box::new(move |done: Result<(u64, String, String), String>| {
+                    if let Err(why) = done {
+                        shared.emit(EngineEvent::VoiceCommand { heard: heard_text, label: String::new(), outcome: "no_match".into(), detail: format!("Search: {why}") });
+                    }
+                }));
                 return None;
             }
             Some(crate::screen_control::Outcome::Note(text)) => {
+                // The rules could not do it: the bigger model tries, when one is set.
+                if oasis_core::voice::planner::goal_like(&heard.text) && start_goal(ctx, &heard.text, &heard.text) {
+                    return None;
+                }
                 ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: text });
                 return None;
             }
@@ -174,6 +240,7 @@ pub(super) fn handle_heard(
         edit_commands: router.edit_commands,
         verified: ctx.verified,
         live: ctx.shared.live.load(Ordering::SeqCst),
+        hands_free: heard.live,
         trusted: &trusted,
         approval: approval_mode(ctx.settings),
         learning: Some(Learning { learned: &learning.learned, context, now_ms }),
@@ -231,7 +298,14 @@ pub(super) fn handle_heard(
         ctx.shared.emit(EngineEvent::Note { text });
     }
     let decision = match decided.decision {
-        Decision::Run { action, label } => Decision::Run { label: launched_name(&action, label, &heard.text), action },
+        // A web page opens in the browser in front, not in the default one.
+        Decision::Run { mut action, label } => {
+            let label = launched_name(&action, label, &heard.text);
+            if let Some((kind, value)) = front.as_ref().and_then(|f| oasis_core::voice::command::apps::in_front_browser(&action.kind, &action.value, &f.process)) {
+                action = ButtonAction { kind, value, steps: Vec::new() };
+            }
+            Decision::Run { label, action }
+        }
         Decision::Ask { action, label, summary, near_miss } => Decision::Ask { label: launched_name(&action, label, &heard.text), action, summary, near_miss },
         other => other,
     };
@@ -263,6 +337,7 @@ pub(super) fn handle_heard(
             let steps = steps_of(&action);
             return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
         }
+        Decision::NoMatch { .. } if oasis_core::voice::planner::goal_like(&heard.text) && start_goal(ctx, &heard.text, &heard.text) => false,
         Decision::NoMatch { detail, log: line, copy_to_clipboard } => {
             say("no_match", "", &detail);
             log.write(&line);
@@ -424,9 +499,55 @@ pub(super) fn close_target(action: &ButtonAction, front: &str) -> Option<String>
     Some(if !named.is_empty() { named } else if !front.is_empty() { front } else { "this window" }.to_string())
 }
 
+/// Hand `goal` to the bigger model (Settings › Screen control › Goals), when one is set and no goal
+/// runs already; `false` otherwise. Its actions go through the engine's own worker; its questions
+/// are asked like a screen task's; its last answer is shown as a note.
+fn start_goal(ctx: &SpokenContext<'_>, heard: &str, goal: &str) -> bool {
+    #[cfg(windows)]
+    {
+        use oasis_platform::ports::SecretStore;
+        let store = oasis_platform::windows::dpapi::DpapiSecretStore::new(ctx.shared.paths.secrets_folder());
+        let key_for = |name: &str| store.get(name).ok().flatten().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        let Some(setup) = crate::screen_control::planner::setup(ctx.settings, &key_for) else { return false };
+        if crate::screen_control::planner::running() {
+            return false;
+        }
+        let lane = ctx.jobs.ordered.clone();
+        let act: crate::screen_control::planner::Act = Box::new(move |action: ButtonAction| {
+            let what = format!("{} {}", action.kind, action.value);
+            let _ = lane.send(Job { action, button: -1, what, allow_run_script: false, prepare: None, outcome: Outcome::Command("Goal".into()) });
+        });
+        let shared = Arc::clone(ctx.shared);
+        let say: crate::screen_control::planner::Say = Box::new(move |text: String| shared.emit(EngineEvent::Note { text }));
+        let inbox = ctx.shared.inbox.clone();
+        let asker: crate::screen_control::Asker = Box::new(move |id, question| {
+            let _ = inbox.send(crate::inbox::Input::ScreenAsk { id, question });
+        });
+        let model = setup.model.clone();
+        if !crate::screen_control::planner::start(ctx.shared.paths.screen_control_log(), goal.to_string(), setup, act, say, asker) {
+            return false;
+        }
+        ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.to_string(), label: format!("Goal · {model}"), outcome: "ran".into(), detail: String::new() });
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (ctx, heard, goal);
+        false
+    }
+}
+
+/// Spoken text for a message or mail, cleaned as dictation in `style` is; empty stays empty.
+fn said(settings: &Settings, raw: &str, style: oasis_core::speech::style::Style) -> String {
+    if raw.trim().is_empty() {
+        return String::new();
+    }
+    super::dictation::clean_dictation(settings, raw, style, &[], &mut Vec::new())
+}
+
 #[cfg(test)]
 mod close_target_tests {
-    use super::{close_target, ButtonAction};
+    use super::{close_target, said, ButtonAction, Settings};
 
     fn act(kind: &str, value: &str) -> ButtonAction {
         ButtonAction { kind: kind.into(), value: value.into(), steps: vec![] }
@@ -440,5 +561,17 @@ mod close_target_tests {
         assert_eq!(close_target(&act("WindowCommand", "close|"), "").as_deref(), Some("this window"));
         assert_eq!(close_target(&act("WindowCommand", "maximize|chrome"), "x"), None);
         assert_eq!(close_target(&act("LaunchApp", "chrome"), "x"), None);
+    }
+
+    #[test]
+    fn said_text_is_cleaned_as_dictation() {
+        use oasis_core::speech::style::Style;
+        let settings = Settings::default();
+        let msg = said(&settings, "uh when should I send you, let me know.", Style::Message);
+        assert!(!msg.to_lowercase().contains("uh "), "{msg}");
+        let msg = said(&settings, "I I will come by um five", Style::Message);
+        assert!(!msg.contains("I I") && !msg.contains("um"), "{msg}");
+        assert_eq!(said(&settings, "uh hello world", Style::Exact), "hello world");
+        assert_eq!(said(&settings, "  ", Style::Mail), "");
     }
 }

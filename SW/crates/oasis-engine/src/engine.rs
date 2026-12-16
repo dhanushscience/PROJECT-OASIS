@@ -71,6 +71,26 @@ use self::{answer::*, bridge::*, dictation::*, dispatch::*, handle::*, layouts::
 /// How often the loop looks at the voice session while it records or transcribes: the loudness
 /// for the pill (every 50 ms), pieces of the recording (every 250 ms) and finished text.
 const VOICE_TICK: Duration = Duration::from_millis(25);
+/// How often the loop looks whether the next request of a split phrase may start, and how long
+/// OASIS must have been idle first (an app the last request opened comes to the front meanwhile).
+const PIECE_TICK: Duration = Duration::from_millis(250);
+const PIECE_GAP: Duration = Duration::from_secs(1);
+/// The gap after a request that opened nothing: only enough for its keys to land (live mode felt
+/// slow with a second after every request, owner 2026-12-16).
+const QUICK_GAP: Duration = Duration::from_millis(250);
+
+/// The gesture rules from the settings, with no double-click lock while live mode is on.
+fn gesture_config(settings: &Settings, voice_ready: bool) -> oasis_core::input::ArbiterConfig {
+    let mut config = arbiter_config(settings, voice_ready);
+    config.voice_lock = !crate::screen_control::live_set(settings);
+    config
+}
+
+/// Whether a request may open or bring forward a window, which the next one may act on.
+fn opens_a_window(text: &str) -> bool {
+    let t = text.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    ["open", "launch", "start", "switch to", "go to", "focus", "show me", "bring up"].iter().any(|v| t.starts_with(v))
+}
 
 /// How often the loop looks for an outside edit of `profiles.json`.
 /// Used only when the folder watcher could not start.
@@ -163,7 +183,7 @@ fn run_loop<T: PadTransport + 'static>(
     }
 
     let mut link = PadLink::new();
-    let mut arbiter = ArbiterHost::new(arbiter_config(&settings, voice_ready), true);
+    let mut arbiter = ArbiterHost::new(gesture_config(&settings, voice_ready), true);
     let mut context = ArbiterContext::desktop();
     context.execution_allowed = verified;
     arbiter.set_context(context);
@@ -185,6 +205,14 @@ fn run_loop<T: PadTransport + 'static>(
     let mut pending: Option<Pending> = None;
     // Presses and peeks asked of the front thread, oldest first; its answers come in this order.
     let mut asked: VecDeque<Need> = VecDeque::new();
+    // The rest of a phrase that held several requests (screen control's rule splitter), run one at a
+    // time; and when OASIS last had something going (a question, a task, a phrase in line).
+    let mut pieces: VecDeque<crate::voice::Heard> = VecDeque::new();
+    let mut busy_at = StdInstant::now();
+    // The live-mode phase last shown.
+    let mut live_phase = "off";
+    // The gap the request now running needs before the next one starts.
+    let mut gap = PIECE_GAP;
     let mut capture: Option<HeldCapture> = None;
     // What is in front, as the front thread last saw it (at most `FRONT_WATCH_EVERY` old): only for
     // the YouTube gestures, which must be judged the moment a button goes down.
@@ -251,6 +279,7 @@ fn run_loop<T: PadTransport + 'static>(
             peek_until.map(at),
             pending.as_ref().map(|ask| at(ask.until)),
             voice_busy.then(|| StdInstant::now() + VOICE_TICK),
+            (!pieces.is_empty()).then(|| StdInstant::now() + PIECE_TICK),
         ]
         .into_iter()
         .flatten()
@@ -340,7 +369,7 @@ fn run_loop<T: PadTransport + 'static>(
             if let Some(voice) = voice.as_mut() {
                 voice.warm(&settings);
             }
-            arbiter.set_config(arbiter_config(&settings, voice_ready));
+            arbiter.set_config(gesture_config(&settings, voice_ready));
             context.execution_allowed = verified;
             arbiter.set_context(context);
             let _ = front.send(FrontAsk::Profiles {
@@ -404,6 +433,46 @@ fn run_loop<T: PadTransport + 'static>(
                     });
                 }
                 Input::MicOffer(_) => {}
+                Input::ScreenMessageTyped { id, name, text } if pending.is_none() => {
+                    context.confirmation_pending = true;
+                    arbiter.set_context(context);
+                    // Short: the text is already in the message box for the user to read (owner 2026-12-16).
+                    let summary = "Send it?".to_string();
+                    shared.emit(EngineEvent::Confirm { summary: summary.clone(), close: None, choices: Vec::new() });
+                    pending = Some(Pending {
+                        action: ButtonAction { kind: "ScreenMessage".into(), value: id.to_string(), steps: vec![] },
+                        steps: Vec::new(),
+                        summary,
+                        heard: text,
+                        label: format!("Send to {name}"),
+                        until: now.plus(spoken::CONFIRM_TIMEOUT),
+                        mic: None,
+                        unsure: None,
+                    });
+                }
+                // Another question is up: the text stays typed, not sent.
+                Input::ScreenMessageTyped { .. } => {}
+                Input::ScreenAsk { id, question } => {
+                    let action = ButtonAction { kind: "ScreenConfirm".into(), value: id.to_string(), steps: vec![] };
+                    if pending.is_some() {
+                        // Another question is up: the task stops rather than guess.
+                        crate::screen_control::decline(&action);
+                    } else {
+                        context.confirmation_pending = true;
+                        arbiter.set_context(context);
+                        shared.emit(EngineEvent::Confirm { summary: question.clone(), close: None, choices: Vec::new() });
+                        pending = Some(Pending {
+                            action,
+                            steps: Vec::new(),
+                            summary: question.clone(),
+                            heard: question,
+                            label: "Confirm".into(),
+                            until: now.plus(spoken::CONFIRM_TIMEOUT),
+                            mic: None,
+                            unsure: None,
+                        });
+                    }
+                }
                 Input::PadChoice(ask) => {
                     if matches!(ask, crate::inbox::PadAsk::Forget) {
                         shared.update(|s| {
@@ -588,6 +657,17 @@ fn run_loop<T: PadTransport + 'static>(
                 capture = Some(HeldCapture { requests: Vec::new(), press_line, since: StdInstant::now() });
             }
         }
+        // Live mode owns the microphone: the talk button starts, ends or cancels nothing meanwhile, so
+        // the pad's buttons stay free for questions (owner 2026-12-16).
+        if voice.as_ref().is_some_and(|v| v.is_live()) {
+            effects.retain(|e| !matches!(e, ArbiterEffect::StartVoiceCapture | ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture));
+        }
+        // Button 2 cancelled the recording: what live mode still had in line goes too.
+        if effects.iter().any(|e| matches!(e, ArbiterEffect::CancelVoiceCapture)) {
+            pieces.retain(|p| !p.live);
+            #[cfg(windows)]
+            crate::screen_control::planner::stop();
+        }
         effects.retain(|effect| match effect {
             ArbiterEffect::StartVoiceCapture => {
                 voice_requests.push(VoiceEvent::BeginRequested {
@@ -654,16 +734,109 @@ fn run_loop<T: PadTransport + 'static>(
             if capture.is_none() && std::mem::take(&mut pending_release) {
                 voice.discard_preroll();
             }
+            // Live mode follows its switch: on while screen control and voice are ready, off otherwise.
+            // A push-to-talk recording under way finishes first.
+            let live_wanted = voice_ready && crate::screen_control::live_on();
+            if live_wanted && voice.is_idle() && capture.is_none() {
+                voice.begin_live(now, &ctx);
+            } else if !live_wanted && voice.is_live() {
+                voice.end_live(now, &ctx);
+            }
             crate::activity::set_voice_active(!voice.is_idle());
-            for heard in voice.tick(now, &ctx) {
+            for mut heard in voice.tick(now, &ctx) {
                 let (timing, dictate, words) = (heard.timing, heard.dictate, heard.text.split_whitespace().count());
                 let text_ms = timing.released.map(|r| r.elapsed().as_millis());
                 log_voice_timing(shared, &settings, timing, dictate, words, text_ms);
+                if heard.live {
+                    // An open question is answered by voice: in live mode the pad's buttons end or
+                    // cancel the recording. "Run" / "send it" / "yes", "type it", "cancel" / "no".
+                    if let (Some(ask), Some(said)) = (pending.as_ref(), oasis_core::voice::answer::answer(&heard.text)) {
+                        use oasis_core::voice::answer::Answer;
+                        let button = match ask.choices() {
+                            Some(choices) => {
+                                let want = match said { Answer::Yes => Choice::Run, Answer::Type => Choice::Type, Answer::No => Choice::Cancel };
+                                choices.iter().position(|c| *c == want)
+                            }
+                            None => match said { Answer::Yes => Some(0), Answer::No => Some(1), Answer::Type => None },
+                        };
+                        if let Some(b) = button {
+                            SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("live answer button={b}"));
+                            effects.push(ArbiterEffect::DispatchCommand { button: oasis_core::ButtonId(b as i32), claim: GestureClaimId::Confirmation });
+                            continue;
+                        }
+                    }
+                    // A goal is being worked on: "stop" / "cancel" ends it; anything else steers it (it
+                    // reaches the model's next turn), as OpenSky does.
+                    #[cfg(windows)]
+                    if crate::screen_control::planner::running() {
+                        if oasis_core::voice::answer::answer(&heard.text) == Some(oasis_core::voice::answer::Answer::No) {
+                            crate::screen_control::planner::stop();
+                        } else {
+                            crate::screen_control::planner::steer(&heard.text);
+                        }
+                        SecurityLog::at(shared.paths.voice_timing_log()).write("live phrase to the running goal");
+                        continue;
+                    }
+                    // Anything else waits in line, cut into its requests, and runs in the order said:
+                    // one at a time, each once the one before is over.
+                    let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&heard.text) } else { Vec::new() };
+                    let parts = if parts.len() > 1 && parts.iter().all(|p| oasis_core::voice::split::command_like(p)) { parts } else { vec![heard.text.clone()] };
+                    SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("live queued {} (in line before: {})", parts.len(), pieces.len()));
+                    for part in parts {
+                        pieces.push_back(crate::voice::Heard { text: part, audio: None, paragraphs: Vec::new(), focus: Focus::Unknown, ..heard.clone() });
+                    }
+                    continue;
+                }
                 // The phrase is matched against what is in front, read fresh (a spoken command uses
                 // the active profile's labels). That read can take a second, so the front thread does
                 // it; the phrase waits in line with the presses, so their order is kept.
+                // A new phrase replaces what was left of the last split one. Several requests in one
+                // phrase ("message Kaver saying hi and email Mahesh …") are run one after the other;
+                // never dictation, and only when every piece starts like a command.
+                pieces.retain(|p| p.live);
+                // With the cursor in a text field (`dictate`), only when every piece is a clear window,
+                // message or email request: a typed sentence is never cut into commands.
+                let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&heard.text) } else { Vec::new() };
+                let clear = |p: &String| if heard.dictate { oasis_core::voice::split::clear_request(p) } else { oasis_core::voice::split::command_like(p) };
+                if parts.len() > 1 && parts.iter().all(clear) {
+                    SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("split into {} requests", parts.len()));
+                    for part in &parts[1..] {
+                        // Said outside a text field: a command, whatever has the focus when it runs (a
+                        // request before it may have left the cursor in a mail body). Said in a text
+                        // field: judged as the whole phrase was, piece by piece.
+                        pieces.push_back(crate::voice::Heard { text: part.clone(), audio: None, paragraphs: Vec::new(), focus: if heard.dictate { heard.focus } else { Focus::NotEditable }, ..heard.clone() });
+                    }
+                    heard.text = parts[0].clone();
+                }
                 let _ = front.send(FrontAsk::Heard { again: heard.focus == Focus::Unknown });
                 asked.push_back(Need::Heard(heard));
+            }
+            // What live mode is doing, for its character on screen; said only when it changes.
+            let phase = if !voice.is_live() {
+                "off"
+            } else if pending.is_some() {
+                "asking"
+            } else if crate::screen_control::busy() || !asked.is_empty() || !pieces.is_empty() {
+                "working"
+            } else {
+                voice.live_phase()
+            };
+            if phase != live_phase {
+                live_phase = phase;
+                shared.emit(EngineEvent::Live { phase: phase.into() });
+            }
+            // The next request of a split phrase, once the last one is over: no question up, no
+            // screen task typing or sending, nothing in line, and a moment for an app it opened.
+            // Live mode keeps recording while its line runs, so its recording does not hold the line.
+            if pending.is_some() || !asked.is_empty() || (!voice.is_idle() && !voice.is_live()) || crate::screen_control::busy() {
+                busy_at = StdInstant::now();
+            } else if busy_at.elapsed() >= gap {
+                if let Some(next) = pieces.pop_front() {
+                    busy_at = StdInstant::now();
+                    gap = if opens_a_window(&next.text) { PIECE_GAP } else { QUICK_GAP };
+                    let _ = front.send(FrontAsk::Heard { again: next.focus == Focus::Unknown });
+                    asked.push_back(Need::Heard(next));
+                }
             }
         }
         // The polish server is stopped after 10 idle minutes (frees ~1.2 GB) and started at the next press.
@@ -688,6 +861,9 @@ fn run_loop<T: PadTransport + 'static>(
                     answer_unsure(&spoken, ask, Choice::Timeout, &front_now);
                 }
                 timed_out => {
+                    if let Some(ask) = &timed_out {
+                        crate::screen_control::decline(&ask.action);
+                    }
                     shared.emit(EngineEvent::ConfirmEnd { approved: false });
                     if timed_out.is_some_and(|ask| ask.mic.is_none()) {
                         shared.emit(EngineEvent::Note { text: "The voice command was not confirmed in time, so it was cancelled.".into() });
@@ -728,6 +904,7 @@ fn run_loop<T: PadTransport + 'static>(
                                 run_voice_action(shared, jobs, &ask.action, &ask.label, &ask.heard);
                             }
                         } else {
+                            crate::screen_control::decline(&ask.action);
                             shared.emit(EngineEvent::VoiceCommand {
                                 heard: ask.heard,
                                 label: ask.label,

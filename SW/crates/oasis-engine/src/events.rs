@@ -57,6 +57,10 @@ pub enum EngineEvent {
     HideLabels,
     /// Push-to-talk: `listening`, `dictating`, `thinking` or `idle`.
     Voice { phase: String },
+    /// Live mode (Settings › Screen control, owner 2026-12-16): `off`, `listening`, `hearing` (the
+    /// user is talking), `thinking` (what was said is being turned into text and matched), `working`
+    /// (a request or goal is running, or waits in line) or `asking` (a question waits for an answer).
+    Live { phase: String },
     /// While recording, about 20 times a second: how loud the microphone is, 0 to 100 (the pill's bars).
     VoiceLevel { level: u8 },
     /// A recording that produced nothing: `too_short`, `no_speech` (only quiet), or `no_microphone`

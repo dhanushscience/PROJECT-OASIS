@@ -39,6 +39,12 @@ pub(crate) enum Input {
     Capture { focus: Focus, focus_ms: u128 },
     /// A microphone was plugged in: ask on the pad whether to use it.
     MicOffer(String),
+    /// Screen control typed a message (task `id`) into `name`'s chat: ask whether to send `text`.
+    /// Asked only now, after the typing: a question shown earlier took the keyboard from WhatsApp
+    /// (owner test 2026-12-16).
+    ScreenMessageTyped { id: u64, name: String, text: String },
+    /// A screen-control task asks mid-way ("To kaverdevaiah@…?") and waits for Run or Cancel.
+    ScreenAsk { id: u64, question: String },
     /// The person answered "pair with this pad?": for the pad thread.
     PadChoice(PadAsk),
 }

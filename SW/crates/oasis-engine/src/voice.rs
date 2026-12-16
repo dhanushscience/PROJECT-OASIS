@@ -108,6 +108,9 @@ pub struct Heard {
     pub paragraphs: Vec<String>,
     /// The whole recording, only while "Keep my dictation history" is on.
     pub audio: Option<AudioClip>,
+    /// Said in live mode (a locked recording that keeps listening): queued behind what was said
+    /// before it, never run ahead of it.
+    pub live: bool,
 }
 
 impl Heard {
@@ -219,7 +222,33 @@ pub struct Voice {
     screen: Arc<Mutex<Option<Vec<oasis_core::voice::command::on_screen::ScreenItem>>>>,
     /// This recording is a command (not dictation): places and on-screen names are listened for too.
     command_names: bool,
+    /// Live mode: a locked command recording hands over each phrase at a long pause and keeps
+    /// listening (owner 2026-12-16).
+    live: bool,
+    /// The sample rate of `unsent`.
+    unsent_rate: u32,
+    /// Live mode: the phrase being said carries text (words to type, a message, plain talk), so it
+    /// waits for the long pause and is joined as dictation.
+    live_long: bool,
+    /// Live mode: the quiet already heard before `unsent` began (the last piece was cut half-way
+    /// into a pause).
+    lead_quiet_ms: usize,
+    /// Live mode: the phrase has ended; hand it over once its pieces are decoded.
+    flush_due: bool,
+    /// The recording about to begin is live mode ([`Voice::begin_live`]).
+    live_session: bool,
 }
+
+/// The pause that ends a command in live mode (owner 2026-12-16, as OpenSky does).
+pub const LIVE_PAUSE_MS: usize = 700;
+/// The pause that ends words to type, a message or plain talk in live mode: a breath in the middle
+/// must not cut it in two (owner 2026-12-16).
+pub const LIVE_LONG_PAUSE_MS: usize = 1800;
+/// In live mode a command is cut at pauses this short, so its last piece is decoded during the end
+/// pause and the text is ready when the phrase ends.
+const LIVE_CUT_MS: usize = 300;
+/// How often live mode takes the microphone's audio (else [`TAKE_EVERY`]).
+const LIVE_TAKE_EVERY: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Voice {
     pub fn new(mut parts: VoiceParts) -> Voice {
@@ -262,6 +291,12 @@ impl Voice {
             recording_rate: 16_000,
             screen: Arc::default(),
             command_names: false,
+            live: false,
+            unsent_rate: 16_000,
+            live_long: false,
+            lead_quiet_ms: 0,
+            flush_due: false,
+            live_session: false,
         }
     }
 
@@ -339,6 +374,44 @@ impl Voice {
         self.host.state() == VoiceState::Idle
     }
 
+    /// Start live mode: one recording that stays open, each phrase handed over at its pause (switched
+    /// on in Settings, owner 2026-12-16; not a double-click any more, which locked the pad's buttons).
+    /// Local speech only: Groq hears a recording as one request.
+    pub fn begin_live(&mut self, now: Instant, ctx: &VoiceContext<'_>) {
+        if !self.is_idle() || VoiceSettings::from(ctx.settings).use_groq {
+            return;
+        }
+        self.live_session = true;
+        self.focus_next = Focus::Unknown;
+        self.request(VoiceEvent::BeginRequested { at: now, enabled: true, model_ready: true, dictate: false }, now, ctx);
+        self.live_session = false;
+    }
+
+    /// Stop live mode: what was said last is still handed over.
+    pub fn end_live(&mut self, now: Instant, ctx: &VoiceContext<'_>) {
+        if self.is_live() {
+            self.request(VoiceEvent::EndRequested { at: now }, now, ctx);
+        }
+    }
+
+    /// What live mode is doing on its own side: `hearing` while the user talks, `thinking` while a
+    /// phrase that ended is turned into text, else `listening`.
+    pub fn live_phase(&self) -> &'static str {
+        use oasis_core::speech::audio::{has_speech, trailing_quiet_ms};
+        if self.flush_due {
+            "thinking"
+        } else if has_speech(&self.unsent, self.unsent_rate) && trailing_quiet_ms(&self.unsent, self.unsent_rate) < 400 {
+            "hearing"
+        } else {
+            "listening"
+        }
+    }
+
+    /// Live mode is on: the recording goes on while what was said runs.
+    pub fn is_live(&self) -> bool {
+        self.live && !self.is_idle()
+    }
+
     /// The first button of the push-to-talk combination went down: start listening already, so the
     /// first words are not lost while the hold is still being recognised.
     pub fn preroll(&mut self, settings: &Settings) {
@@ -363,6 +436,10 @@ impl Voice {
     pub fn request(&mut self, event: VoiceEvent, now: Instant, ctx: &VoiceContext<'_>) {
         match event {
             VoiceEvent::BeginRequested { dictate, enabled, .. } if self.is_idle() => {
+                self.live = self.live_session;
+                self.live_long = false;
+                self.lead_quiet_ms = 0;
+                self.flush_due = false;
                 self.dictate_this = dictate;
                 self.focus_this = self.focus_next;
                 self.command_names = !dictate;
@@ -434,7 +511,7 @@ impl Voice {
     pub fn tick(&mut self, now: Instant, ctx: &VoiceContext<'_>) -> Vec<Heard> {
         self.keep_warm(ctx.settings);
         self.send_finished_pieces(ctx.settings);
-        if !self.is_idle() && self.mic_running && self.last_level.elapsed() >= LEVEL_EVERY {
+        if !self.is_idle() && !self.live && self.mic_running && self.last_level.elapsed() >= LEVEL_EVERY {
             self.last_level = StdInstant::now();
             if let Some(mic) = self.mic.as_ref() {
                 (ctx.emit)(EngineEvent::VoiceLevel { level: (mic.level().clamp(0.0, 1.0) * 100.0).round() as u8 });
@@ -453,6 +530,9 @@ impl Voice {
                             self.openings.push(text.split_whitespace().take(3).collect::<Vec<_>>().join(" "));
                         }
                         self.texts.push(text.to_string());
+                        if self.live && !last {
+                            self.live_long = !oasis_core::voice::split::ends_quickly(&join_command_pieces(&self.texts));
+                        }
                         // Sentences already finished are polished while the user keeps talking (V17).
                         if !last && self.dictate_this {
                             // Joined as the final text will be, so the cached sentences match it after release.
@@ -491,9 +571,29 @@ impl Voice {
                 (ctx.emit)(EngineEvent::Note { text: format!("Voice: {why}") });
             } else if !text.is_empty() {
                 let audio = (!self.recording.is_empty()).then(|| AudioClip { samples: std::mem::take(&mut self.recording), sample_rate: self.recording_rate });
-                typed.push(Heard { text, dictate: self.dictate_this, focus: self.focus_this, timing: self.timing, paragraphs, audio });
+                typed.push(Heard { text, dictate: self.dictate_this, focus: if self.live { Focus::Unknown } else { self.focus_this }, timing: self.timing, paragraphs, audio, live: self.live });
             }
+            self.live = false;
             events.push_back(VoiceEvent::ProcessingFinished);
+        }
+        // Live mode: the phrase ended (`send_finished_pieces`) and every piece of it is decoded: it
+        // is handed over now; the microphone keeps listening for the next one.
+        if self.live && self.flush_due && self.paragraph_before.is_empty() {
+            self.flush_due = false;
+            let long = std::mem::replace(&mut self.live_long, false);
+            let pieces = std::mem::take(&mut self.texts);
+            self.openings.clear();
+            if let Some(why) = self.failed.take() {
+                (ctx.emit)(EngineEvent::Note { text: format!("Voice: {why}") });
+            } else {
+                // Words to type are joined as dictation: no full stop at each breath.
+                let text = if long { join_dictation_pieces(&pieces, &[], &dictionary_names(ctx.settings)) } else { join_command_pieces(&pieces) };
+                if !text.is_empty() {
+                    (ctx.log)(&format!("live phrase words={}", text.split_whitespace().count()));
+                    // The focus is looked at again when it runs: earlier requests may have moved it.
+                    typed.push(Heard { text, dictate: false, focus: Focus::Unknown, timing: self.timing, paragraphs: Vec::new(), audio: None, live: true });
+                }
+            }
         }
         self.run(events, now, ctx, true);
         typed
@@ -502,19 +602,33 @@ impl Voice {
     /// While the button is held, send each piece of the recording that ended at a pause to be
     /// decoded now. Local model only: Groq is one request per recording.
     fn send_finished_pieces(&mut self, settings: &Settings) {
-        if self.is_idle() || !self.mic_running || self.last_take.elapsed() < TAKE_EVERY || VoiceSettings::from(settings).use_groq {
+        let every = if self.live { LIVE_TAKE_EVERY } else { TAKE_EVERY };
+        if self.is_idle() || !self.mic_running || self.last_take.elapsed() < every || VoiceSettings::from(settings).use_groq {
             return;
         }
         self.last_take = StdInstant::now();
         let (Some(mic), Some(jobs)) = (self.mic.as_mut(), &self.jobs) else { return };
         let taken = mic.take();
         self.unsent.extend_from_slice(&taken.samples);
+        self.unsent_rate = taken.sample_rate;
         if self.keep_audio {
             self.recording.extend_from_slice(&taken.samples);
             self.recording_rate = taken.sample_rate;
         }
-        let cut_for = if self.dictate_this { oasis_core::speech::audio::segment_cut } else { oasis_core::speech::audio::command_cut };
+        use oasis_core::speech::audio::{cut_at_pause, has_speech, trailing_quiet_ms, COMMAND_PAUSE_MS, SEGMENT_PAUSE_MS};
+        let live_command = self.live && !self.live_long;
+        let pause_ms = if live_command { LIVE_CUT_MS } else if self.dictate_this || self.live_long { SEGMENT_PAUSE_MS } else { COMMAND_PAUSE_MS };
+        let cut_for = |samples: &[f32], rate: u32| {
+            if live_command {
+                cut_at_pause(samples, rate, LIVE_CUT_MS, 0)
+            } else if self.dictate_this || self.live_long {
+                oasis_core::speech::audio::segment_cut(samples, rate)
+            } else {
+                oasis_core::speech::audio::command_cut(samples, rate)
+            }
+        };
         while let Some(cut) = cut_for(&self.unsent, taken.sample_rate) {
+            self.lead_quiet_ms = pause_ms / 2;
             let rest = self.unsent.split_off(cut.min(self.unsent.len()));
             let piece = AudioClip { samples: std::mem::replace(&mut self.unsent, rest), sample_rate: taken.sample_rate };
             self.sent_samples += piece.samples.len();
@@ -527,6 +641,27 @@ impl Voice {
             self.sent_pieces += 1;
             let _ = jobs.send(SttJob { clip: Some(piece), hotwords: self.hotwords(settings), settings: settings.clone(), last: false, wake: false });
             self.last_stt = StdInstant::now();
+        }
+        // Live mode: has the phrase ended? A command after LIVE_PAUSE_MS of quiet, words to type after
+        // LIVE_LONG_PAUSE_MS. Speech still unsent is sent now as the phrase's last piece.
+        if self.live && !self.flush_due {
+            let rate = taken.sample_rate.max(1);
+            let speech = has_speech(&self.unsent, rate);
+            let quiet = trailing_quiet_ms(&self.unsent, rate) + if speech { 0 } else { self.lead_quiet_ms };
+            let end = if self.live_long { LIVE_LONG_PAUSE_MS } else { LIVE_PAUSE_MS };
+            let said = speech || !self.texts.is_empty() || !self.paragraph_before.is_empty();
+            if said && quiet >= end {
+                if speech {
+                    let piece = AudioClip { samples: std::mem::take(&mut self.unsent), sample_rate: rate };
+                    self.sent_samples += piece.samples.len();
+                    self.paragraph_before.push_back(false);
+                    self.sent_pieces += 1;
+                    let _ = jobs.send(SttJob { clip: Some(piece), hotwords: self.hotwords(settings), settings: settings.clone(), last: false, wake: false });
+                    self.last_stt = StdInstant::now();
+                }
+                self.lead_quiet_ms = quiet;
+                self.flush_due = true;
+            }
         }
     }
 
@@ -558,6 +693,8 @@ impl Voice {
                     self.stop_mic();
                 }
             }
+            // Live mode stays on for long: music and videos keep playing.
+            VoiceEffect::DuckMedia | VoiceEffect::RestoreMedia if self.live => {}
             VoiceEffect::DuckMedia => {
                 // Only what is really playing is paused, so it is not resumed when you had paused
                 // it yourself (the bug the C# ducker was rewritten for). Windows' own media
@@ -582,6 +719,8 @@ impl Voice {
                     }
                 }
             }
+            // Live mode has its own character at the top; the listening pill stays away.
+            VoiceEffect::ShowListening | VoiceEffect::ShowDictating if self.live => {}
             VoiceEffect::ShowListening => {
                 (ctx.emit)(EngineEvent::Voice { phase: "listening".into() });
             }

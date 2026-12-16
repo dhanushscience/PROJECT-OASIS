@@ -12,7 +12,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
-use oasis_core::voice::screen::{is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, name_score, rule_kind, scored_shortlist, search_text, MATCH, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::mail::{mail_parts, MailParts};
+use oasis_core::voice::screen::{box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -28,6 +29,13 @@ static SERVER: Mutex<Option<Running>> = Mutex::new(None);
 /// Whether the switch is on and the model files exist (set by [`sync`]).
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static MISSING: AtomicBool = AtomicBool::new(false);
+/// Settings › Screen control (set by [`sync`]): the pointer character, several requests in one
+/// phrase, the search in other windows, and reading the words on screen.
+static POINTER: AtomicBool = AtomicBool::new(true);
+static SPLIT: AtomicBool = AtomicBool::new(true);
+static OTHER_WINDOWS: AtomicBool = AtomicBool::new(true);
+static OCR: AtomicBool = AtomicBool::new(true);
+static LIVE: AtomicBool = AtomicBool::new(false);
 /// Appends from several dry-run threads must not interleave.
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -47,12 +55,13 @@ fn files(models_dir: &Path) -> (PathBuf, PathBuf) {
 
 /// Start or stop the server to match `Voice.ScreenControl`.
 pub fn sync(models_dir: &Path, settings: &Settings) {
-    let wanted = settings
-        .extra
-        .get("Voice")
-        .and_then(|v| v.get("ScreenControl"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let flag = |key: &str, default: bool| settings.extra.get("Voice").and_then(|v| v.get(key)).and_then(|v| v.as_bool()).unwrap_or(default);
+    let wanted = flag("ScreenControl", false);
+    POINTER.store(flag("ScreenControlPointer", true), Ordering::SeqCst);
+    SPLIT.store(flag("ScreenControlSplit", true), Ordering::SeqCst);
+    OTHER_WINDOWS.store(flag("ScreenControlOtherWindows", true), Ordering::SeqCst);
+    OCR.store(flag("ScreenControlOcr", true), Ordering::SeqCst);
+    LIVE.store(flag("ScreenControlLive", false), Ordering::SeqCst);
     let (runtime, gguf) = files(models_dir);
     let present = runtime.join("llama-server.exe").is_file() && gguf.is_file();
     MISSING.store(wanted && !present, Ordering::SeqCst);
@@ -148,6 +157,31 @@ pub fn enabled() -> bool {
     ENABLED.load(Ordering::SeqCst)
 }
 
+/// Whether the settings ask for live mode: screen control and its "Live mode" switch both on. Read
+/// from the settings themselves, for the gesture rules built from them.
+pub fn live_set(settings: &Settings) -> bool {
+    let flag = |key: &str| settings.extra.get("Voice").and_then(|v| v.get(key)).and_then(|v| v.as_bool()).unwrap_or(false);
+    flag("ScreenControl") && flag("ScreenControlLive")
+}
+
+/// Whether live mode is wanted (Settings › Screen control).
+pub fn live_on() -> bool {
+    enabled() && LIVE.load(Ordering::SeqCst)
+}
+
+/// Whether a phrase may be cut into several requests (Settings › Screen control).
+pub fn split_on() -> bool {
+    enabled() && SPLIT.load(Ordering::SeqCst)
+}
+
+/// The pointer character at `rect`, unless it is switched off.
+#[cfg(windows)]
+fn point(rect: (i32, i32, i32, i32), time: Duration) {
+    if POINTER.load(Ordering::SeqCst) {
+        oasis_win::highlight::flash(rect, time);
+    }
+}
+
 /// "off", "missing" (model or runtime not on disk), "loading" or "ready".
 pub fn status() -> &'static str {
     if !enabled() {
@@ -211,11 +245,56 @@ pub enum Outcome {
     Note(String),
     /// Stage 3: message `name` in WhatsApp. Open WhatsApp first when `launch`, then run
     /// [`message_task`].
-    Message { name: String, launch: bool },
+    Message { name: String, text: String, launch: bool },
+    /// Write an email in the mail app in front (any: Proton, Gmail, …); then [`mail_task`].
+    Mail { parts: MailParts, window: isize },
+    /// Search `text` in the window in front: its own search box, else the browser's address bar;
+    /// then [`search_task`].
+    Search { text: String, window: isize },
 }
 
-/// Typed instead of a written message until a writing model comes (owner, 2026-12-15).
-pub const FILLER: &str = "Test from OASIS: one two three";
+/// The message task's state, for the Run / Cancel question about sending it: `id` names the task,
+/// `ready` is set once the text is typed in the right chat and checked there.
+struct Typed {
+    id: u64,
+    log: PathBuf,
+    ready: Option<Ready>,
+    done: bool,
+}
+
+/// Told when the message task ends: its id, the chat that opened and the text typed there (empty:
+/// only opened), or why it stopped.
+pub type MessageDone = Box<dyn FnOnce(Result<(u64, String, String), String>) + Send>;
+
+/// A message typed and checked, waiting for Run: the window, the chat and the text. For an email
+/// (`mail` = its recipients), `chat` is the subject and `text` the body.
+#[derive(Clone)]
+struct Ready {
+    window: isize,
+    chat: String,
+    text: String,
+    mail: Option<Vec<String>>,
+}
+static TYPED: Mutex<Option<Typed>> = Mutex::new(None);
+/// A Run answer is pressing Send right now.
+static SENDING: AtomicBool = AtomicBool::new(false);
+
+/// Whether screen control is still doing something: a message or email task typing, a question it
+/// waits on, or a Run sending. The next request of a split phrase waits for this.
+pub fn busy() -> bool {
+    lock(&TYPED).as_ref().is_some_and(|t| !t.done) || SENDING.load(Ordering::SeqCst) || lock(&ASKED).as_ref().is_some_and(|(_, answer)| answer.is_none()) || goal_running()
+}
+
+/// A goal is being worked on by the bigger model ([`planner`]).
+pub fn goal_running() -> bool {
+    #[cfg(windows)]
+    return planner::running();
+    #[cfg(not(windows))]
+    false
+}
+
+#[cfg(windows)]
+pub mod planner;
 
 /// The list item last clicked, per window title, for "next" / "previous".
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -242,39 +321,81 @@ fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: 
         return Ok((picks[0], 1.0));
     }
     let criteria = picks.iter().enumerate().map(|(n, &i)| (format!("e{n}"), serde_json::json!(describe(&elements[i])))).collect();
-    let (key, confidence) = ask_choice(base, &format!("Window: {window}. User said: {heard}"), "Which element on the screen does the user mean?", criteria)?;
+    let asked = Instant::now();
+    let answer = ask_choice(base, &format!("Window: {window}. User said: {heard}"), "Which element on the screen does the user mean?", criteria);
+    line["pick_ms"] = serde_json::json!(asked.elapsed().as_millis() as u64);
+    let (key, confidence) = answer?;
     line["pick_confidence"] = serde_json::json!(confidence);
     let i = key.strip_prefix('e').and_then(|n| n.parse::<usize>().ok()).and_then(|n| picks.get(n).copied()).ok_or_else(|| format!("unknown pick {key}"))?;
     Ok((i, confidence))
 }
 
-/// Press `e` with no pointer move when it allows; else click it and put the pointer back. A frame
-/// shows the user what was pressed. Returns how.
-fn press(e: &Element) -> &'static str {
+/// Press `e` with no pointer move when it allows; else click it and put the pointer back. An arrow
+/// points at what was pressed. Returns what was done (`pressed`, `clicked`, `click failed`,
+/// `gone`) and how (`invoke`, `select`, … or `click`), for the log.
+fn press(e: &Element) -> (&'static str, String) {
     #[cfg(windows)]
     {
-        oasis_win::highlight::flash(e.rect, Duration::from_millis(900));
-        let (x, y) = e.centre();
-        if reader().act_at(x, y, false, Duration::from_millis(800)) == oasis_win::uia_panel::Pressed::Invoked {
-            return "pressed";
+        point(e.rect, Duration::from_millis(900));
+        match act(e, false) {
+            Acted::By(via) => ("pressed", via),
+            Acted::Gone => ("gone", "gone".into()),
+            Acted::No => {
+                let (x, y) = e.centre();
+                (if oasis_win::input::click_and_return(x, y).is_ok() { "clicked" } else { "click failed" }, "click".into())
+            }
         }
-        if oasis_win::input::click_and_return(x, y).is_ok() { "clicked" } else { "click failed" }
     }
     #[cfg(not(windows))]
     {
         let _ = e;
-        "not on this system"
+        ("not on this system", String::new())
+    }
+}
+
+#[cfg(windows)]
+enum Acted {
+    By(String),
+    Gone,
+    No,
+}
+
+/// Press or focus `e` through UI Automation: the very control read (owner plan E1), else the
+/// control at its centre when it was not held.
+#[cfg(windows)]
+fn act(e: &Element, focus: bool) -> Acted {
+    use oasis_win::uia_panel::Pressed;
+    let done = match e.held {
+        // May read the window again when the control moved: allow that read's time.
+        Some((read, index)) => reader().act_held(read, index, e.centre(), focus, Duration::from_millis(3000)),
+        None => {
+            let (x, y) = e.centre();
+            reader().act_at(x, y, focus, Duration::from_millis(1200))
+        }
+    };
+    match done {
+        Pressed::By { via, moved } => Acted::By(if moved { format!("{via} (moved)") } else { via.to_string() }),
+        Pressed::Gone => Acted::Gone,
+        Pressed::No => Acted::No,
     }
 }
 
 /// The user said Run to a screen-control question: press the element it was about. `false`: the
 /// question was not one of ours.
 pub fn approve(action: &ButtonAction) -> bool {
+    if answer(action, true) {
+        return true;
+    }
+    if action.kind == "ScreenMessage" {
+        let id = action.value.parse::<u64>().unwrap_or(0);
+        std::thread::spawn(move || send_typed(id));
+        return true;
+    }
     if action.kind != "ScreenControl" {
         return false;
     }
     if let Some(e) = lock(&WAITING).take() {
-        press(&e);
+        let _ = press(&e);
     }
     true
 }
@@ -283,6 +404,10 @@ pub fn approve(action: &ButtonAction) -> bool {
 /// the phrase then goes the normal way. Each call adds one log line.
 pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool) -> Option<Outcome> {
     let started = Instant::now();
+    #[cfg(windows)]
+    let under = past_own_popup(window);
+    #[cfg(windows)]
+    let window = under.as_deref().unwrap_or(window);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null, "route": "today" });
     let outcome = decide(heard, window, is_app, &mut line);
@@ -312,18 +437,71 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         None => {
             line["kind_by"] = serde_json::json!("d1");
             let criteria = KINDS.iter().map(|(k, d)| (k.to_string(), serde_json::json!(d))).collect();
-            ask_choice(&base, &format!("Window in front: {window}. User said: {heard}"), "What does the user want to do on the screen?", criteria)?
+            let asked = Instant::now();
+            let answer = ask_choice(&base, &format!("Window in front: {window}. User said: {heard}"), "What does the user want to do on the screen?", criteria);
+            line["kind_ms"] = serde_json::json!(asked.elapsed().as_millis() as u64);
+            answer?
         }
     };
     line["kind"] = serde_json::json!(kind);
     line["confidence"] = serde_json::json!(confidence);
+    if kind == "compose_mail" {
+        let parts = match mail_parts(heard) {
+            Some(parts) => parts,
+            // No email start was heard, only a subject part: an email only while a mail composer is
+            // open in front; else a message request stays one, and anything else goes the normal way.
+            None => {
+                let open = read_elements();
+                if oasis_core::voice::mail::composer(&open).is_none() && oasis_core::voice::mail::subject_field(&open).is_none() {
+                    if let Some((name, text)) = message_parts(heard) {
+                        line["did"] = serde_json::json!(format!("message {name}"));
+                        return Ok(Some(Outcome::Message { name, text, launch: !window.to_lowercase().contains("(whatsapp") }));
+                    }
+                    return Ok(None);
+                }
+                line["kind_by"] = serde_json::json!("rule, start misheard, composer open");
+                oasis_core::voice::mail::mail_parts_loose(heard).ok_or("say: write an email to … about … saying …")?
+            }
+        };
+        if window.ends_with("(oasis-desktop)") {
+            return Err("open your mail first; OASIS is in front.".into());
+        }
+        line["route"] = serde_json::json!("screen");
+        line["did"] = serde_json::json!(format!("email to {}", parts.to));
+        #[cfg(windows)]
+        let front = oasis_win::window::foreground_window().map_or(0, |w| w.0);
+        #[cfg(not(windows))]
+        let front = 0;
+        return Ok(Some(Outcome::Mail { parts, window: front }));
+    }
+    // "… in Chrome": that app's window is searched, with the words before it.
+    let in_app = target_app(heard);
+    let heard_owned = in_app.as_ref().map(|(words, _)| words.clone());
+    let heard: &str = heard_owned.as_deref().unwrap_or(heard);
+    if let Some((_, app)) = &in_app {
+        line["in_app"] = serde_json::json!(app);
+    }
     // "open X": an item on screen when one matches (a chat, an email); an app, a place or nothing
     // on screen goes the normal way (owner, 2026-12-16: "open someone's chat" in WhatsApp).
     let opening = kind == "open";
     let words = target_words(heard).join(" ");
     // The Desktop and File Explorer already open their items by name ("open anything", O11).
-    if opening && (words.is_empty() || is_app(&words) || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) {
+    if opening && (words.is_empty() || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) {
         return Ok(None);
+    }
+    // An app or a website of that name opens as it is, unless the window in front has an item named
+    // exactly that (Task Manager's "Performance" tab before the Performance Monitor app).
+    let mut exact: Option<(Vec<Element>, usize)> = None;
+    if opening && (is_app(&words) || oasis_core::voice::command::apps::known_site(&words)) {
+        let elements = if admin_block().is_none() { read_elements() } else { Vec::new() };
+        let found = match exact_item(&elements, heard) {
+            Some(_) => Some(elements),
+            None => other_window_with(&|e| exact_item(e, heard).is_some()),
+        };
+        match found.and_then(|e| exact_item(&e, heard).map(|i| (e, i))) {
+            Some(found) => exact = Some(found),
+            None => return Ok(None),
+        }
     }
     let searching = kind == "search";
     if searching && window.ends_with("(oasis-desktop)") {
@@ -339,36 +517,94 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         return Ok(Some(Outcome::Run { action: ButtonAction { kind: "Shortcut".into(), value: key.into(), steps: vec![] }, label: format!("Press {key}") }));
     }
     if kind == "send_message" {
-        let (name, _text) = message_parts(heard).ok_or("say who the message is for: write a message to … saying …")?;
+        let (name, text) = message_parts(heard).ok_or("say who the message is for: write a message to … saying …")?;
         line["did"] = serde_json::json!(format!("message {name}"));
-        return Ok(Some(Outcome::Message { name, launch: !window.to_lowercase().contains("(whatsapp") }));
+        return Ok(Some(Outcome::Message { name, text, launch: !window.to_lowercase().contains("(whatsapp") }));
     }
-    // OASIS's own window is never the target (owner's log: "click on search" pressed inside OASIS).
-    if window.ends_with("(oasis-desktop)") {
+    // OASIS's pop-ups are never the target (owner's log: "click on search" pressed inside OASIS);
+    // its main window is, like any app's ("click on Voice" in Settings, owner's log 2026-12-16).
+    if window.ends_with("(oasis-desktop)") && !window.starts_with("OASIS (") {
         return Err("switch to the app you want first; OASIS is in front.".into());
     }
-    let elements = read_elements();
-    line["elements"] = serde_json::json!(elements.len());
-    if elements.is_empty() {
-        return Err("can't read this window.".into());
+    // An administrator window cannot be read or clicked by OASIS without the same rights.
+    if let Some(why) = admin_block() {
+        return Err(why);
     }
+    let read = Instant::now();
+    let (elements, exact) = match exact {
+        Some((elements, i)) => (elements, Some(i)),
+        None => match in_app.as_ref().and_then(|(_, app)| app_window(app)) {
+            Some(window) => {
+                #[cfg(windows)]
+                if oasis_win::window::foreground_window() != Some(window) {
+                    oasis_win::focus::activate(window);
+                }
+                (read_window(window), None)
+            }
+            None => (read_elements(), None),
+        },
+    };
+    line["read_ms"] = serde_json::json!(read.elapsed().as_millis() as u64);
+    line["elements"] = serde_json::json!(elements.len());
+    // A window that shows no controls at all (a game, a custom-drawn app): its words, by OCR.
+    let elements = if elements.is_empty() {
+        let read = ocr_elements(in_app.as_ref().map(|(_, app)| *app));
+        line["ocr"] = serde_json::json!(read.len());
+        if read.is_empty() {
+            return Err("can't read this window.".into());
+        }
+        read
+    } else {
+        elements
+    };
     if searching {
         // "search X": type X into this app's own search box, the left-most when there are two
-        // (WhatsApp: the chat list's box, not the one inside a chat). None: the normal web search.
+        // (WhatsApp: the chat list's box, not the one inside a chat), and press Enter. In a browser
+        // the page's box comes first and the address bar only when the page has none; a page that is
+        // still loading gets up to 4 s to show its box (owner test 2026-12-16: "open YouTube and
+        // search …" pasted into Chrome's address bar while YouTube loaded). None: the normal web search.
         let Some(text) = search_text(heard) else { return Ok(None) };
-        let Some(e) = elements
-            .iter()
-            .filter(|e| roles_for("type").contains(&e.role.as_str()) && e.name.to_lowercase().contains("search"))
-            .min_by_key(|e| (e.rect.0, e.rect.1))
-        else {
+        let boxes = |e: &[Element], address: bool| -> Option<Element> {
+            e.iter()
+                .filter(|e| roles_for("type").contains(&e.role.as_str()) && e.name.to_lowercase().contains("search") && is_address_bar_name(&e.name) == address)
+                .min_by_key(|e| (e.rect.0, e.rect.1))
+                .cloned()
+        };
+        if boxes(&elements, false).is_none() && boxes(&elements, true).is_none() {
             line["route"] = serde_json::json!("today");
             return Ok(None);
-        };
-        line["chosen"] = serde_json::json!(describe(e));
-        line["did"] = serde_json::json!(focus(e));
-        let label = format!("Search {text}");
-        return Ok(Some(Outcome::Run { action: ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] }, label }));
+        }
+        // Typed and checked on its own thread (`search_task`): a page that is loading rebuilds its
+        // box, and a blind Enter then ran one of YouTube's own suggestions (owner test 2026-12-16).
+        line["did"] = serde_json::json!(format!("search {text}"));
+        #[cfg(windows)]
+        let front = oasis_win::window::foreground_window().map_or(0, |w| w.0);
+        #[cfg(not(windows))]
+        let front = 0;
+        return Ok(Some(Outcome::Search { text, window: front }));
     }
+    // Nothing by that name in the window in front: the other windows on screen, front to back (owner
+    // 2026-12-16: Udemy was on Chrome's page beside Brave, which was in front).
+    let elements = if in_app.is_none() && exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
+        match other_window_with(&|e| !scored_shortlist(&kind, e, heard).is_empty()) {
+            Some(found) => {
+                line["other_window"] = serde_json::json!(true);
+                found
+            }
+            None => elements,
+        }
+    } else {
+        elements
+    };
+    // Still nothing by that name in any control: the words on screen, by OCR of the window (the last
+    // fallback; one screenshot, read on this computer).
+    let elements = if exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
+        let read = ocr_elements(in_app.as_ref().map(|(_, app)| *app));
+        line["ocr"] = serde_json::json!(read.len());
+        if scored_shortlist(&kind, &read, heard).is_empty() { elements } else { read }
+    } else {
+        elements
+    };
     let (chosen, sure) = match kind.as_str() {
         "type" => {
             let text = typed_text(heard).ok_or("say type and then the words.")?;
@@ -385,14 +621,14 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
             let (i, _) = pick(&base, &elements, &picks, heard, window, line)?;
             let e = &elements[i];
             line["chosen"] = serde_json::json!(describe(e));
-            line["did"] = serde_json::json!(focus(e));
+            did_focus(line, e)?;
             return Ok(Some(Outcome::Run { action: paste, label: format!("Type into {}", e.name) }));
         }
         "next_item" | "previous_item" => {
             let anchor = lock(&LAST).as_ref().filter(|(w, _)| w == window).map(|(_, name)| name.clone());
             (neighbour(&elements, anchor.as_deref(), if kind == "next_item" { 1 } else { -1 }).ok_or("no next or previous item in a list here.")?, 1.0)
         }
-        _ => match position(heard).and_then(|p| nth_item(&elements, p)) {
+        _ => match exact.or_else(|| mail_target(heard, &elements)).or_else(|| position(heard).and_then(|p| nth_item(&elements, p))) {
             Some(i) => (i, 1.0),
             None => {
                 let scored = scored_shortlist(&kind, &elements, heard);
@@ -420,53 +656,323 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     if is_risky(&e.name) || sure < SURE {
         line["did"] = serde_json::json!("asked first");
         #[cfg(windows)]
-        oasis_win::highlight::flash(e.rect, Duration::from_secs(4));
+        point(e.rect, Duration::from_secs(4));
         let summary = if sure < SURE { format!("Not sure. {label}?") } else { format!("{label}?") };
         *lock(&WAITING) = Some(e);
         let action = ButtonAction { kind: "ScreenControl".into(), value: String::new(), steps: vec![] };
         return Ok(Some(Outcome::Ask { action, summary, label }));
     }
-    line["did"] = serde_json::json!(press(&e));
+    // A text box (or a mail's To row or body) gets the typing cursor, not a press (owner test
+    // 2026-12-16: "go to the subject" pressed Proton's Subject box).
+    if matches!(e.role.as_str(), "Edit" | "ComboBox" | "Document") || mail_target(heard, &elements) == Some(chosen) {
+        did_focus(line, &e)?;
+        return Ok(Some(Outcome::Done(format!("Go to {}", if e.name.is_empty() { target_words(heard).join(" ") } else { e.name.clone() }))));
+    }
+    let acted = Instant::now();
+    let (did, via) = press(&e);
+    line["act_ms"] = serde_json::json!(acted.elapsed().as_millis() as u64);
+    line["did"] = serde_json::json!(did);
+    line["via"] = serde_json::json!(via);
+    if did == "gone" {
+        return Err("the screen changed; nothing was pressed.".into());
+    }
     Ok(Some(Outcome::Done(label)))
 }
 
-/// Give a text box the keyboard focus, with no pointer move when it allows. Returns how.
-fn focus(e: &Element) -> &'static str {
+/// A mail field named by the user ("go to the subject", "click on the body", "the to field"), in any
+/// mail app: found by label and place, as the email task does.
+fn mail_target(heard: &str, elements: &[Element]) -> Option<usize> {
+    use oasis_core::voice::mail::{body_field, subject_field, to_field};
+    let words = target_words(heard);
+    let has = |w: &str| words.iter().any(|x| x == w);
+    let lower = heard.to_lowercase();
+    let lower = lower.trim_end_matches(['.', '?', '!']);
+    if has("subject") {
+        subject_field(elements)
+    } else if has("body") {
+        body_field(elements)
+    } else if has("recipient") || has("recipients") || [" to field", " to box", " to bar", " to line"].iter().any(|t| lower.ends_with(t)) {
+        to_field(elements)
+    } else {
+        None
+    }
+}
+
+/// The words on screen in the window in front (its open dialog first), or in `app`'s window, read
+/// by OCR as texts to click (by place: an OCR word has no control behind it).
+fn ocr_elements(app: Option<&str>) -> Vec<Element> {
+    if !OCR.load(Ordering::SeqCst) {
+        return Vec::new();
+    }
     #[cfg(windows)]
     {
-        oasis_win::highlight::flash(e.rect, Duration::from_millis(900));
-        let (x, y) = e.centre();
-        if reader().act_at(x, y, true, Duration::from_millis(1200)) == oasis_win::uia_panel::Pressed::Focused {
-            std::thread::sleep(Duration::from_millis(120));
-            return "focused";
+        let window = match app {
+            Some(app) => app_window(app),
+            None => oasis_win::window::foreground_window().map(|w| oasis_win::window::open_dialog(w).unwrap_or(w)),
+        };
+        let Some(rect) = window.and_then(|w| oasis_win::desktop::read(w.0 as i64)).map(|s| s.visible) else { return Vec::new() };
+        reader()
+            .ocr((rect.left, rect.top, rect.right, rect.bottom), Duration::from_secs(4))
+            .into_iter()
+            .map(|t| Element { name: t.text, role: "Text".into(), rect: t.rect, ..Default::default() })
+            .collect()
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Vec::new()
+    }
+}
+
+/// The window of an app by its name (`chrome`, `brave`): the top one, not minimized.
+#[cfg(windows)]
+fn app_window(app: &str) -> Option<oasis_win::window::WindowId> {
+    oasis_win::desktop::app_windows()
+        .into_iter()
+        .filter(|w| w.process.eq_ignore_ascii_case(app) || w.process.to_lowercase().starts_with(&app.to_lowercase()))
+        .find(|w| oasis_win::desktop::read(w.handle).is_some_and(|s| !s.minimized))
+        .map(|w| oasis_win::window::WindowId(w.handle as isize))
+}
+
+#[cfg(not(windows))]
+fn app_window(_app: &str) -> Option<()> {
+    None
+}
+
+/// The first other window on screen (front to back, at most four, never minimized, never OASIS's
+/// own) whose controls pass `test`: brought to the front and read again there, so a click lands on
+/// it and not on a window covering it.
+fn other_window_with(test: &dyn Fn(&[Element]) -> bool) -> Option<Vec<Element>> {
+    if !OTHER_WINDOWS.load(Ordering::SeqCst) {
+        return None;
+    }
+    #[cfg(windows)]
+    {
+        let front = oasis_win::window::foreground_window();
+        let others: Vec<oasis_win::window::WindowId> = oasis_win::desktop::app_windows()
+            .into_iter()
+            .filter(|w| !w.process.eq_ignore_ascii_case("oasis-desktop"))
+            .filter(|w| oasis_win::desktop::read(w.handle).is_some_and(|s| !s.minimized))
+            .map(|w| oasis_win::window::WindowId(w.handle as isize))
+            .filter(|w| Some(*w) != front)
+            .take(4)
+            .collect();
+        for window in others {
+            if test(&read_window(window)) {
+                oasis_win::focus::activate(window);
+                std::thread::sleep(Duration::from_millis(250));
+                return Some(read_window(window));
+            }
         }
-        // The focus never arrived: a real click gives it, then the pointer goes back.
-        if oasis_win::input::click_and_return(x, y).is_ok() {
-            std::thread::sleep(Duration::from_millis(250));
-            "clicked"
-        } else {
-            "click failed"
+        None
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = test;
+        None
+    }
+}
+
+/// OASIS's own pop-up (the HUD, the guide) in front: the window under it is what the user looks at,
+/// so it is brought forward and named instead (owner's log 2026-12-16: "Click on Voice" failed with
+/// "OASIS HUD" in front). OASIS's main window ("OASIS") counts as a window like any other.
+#[cfg(windows)]
+fn past_own_popup(window: &str) -> Option<String> {
+    if !window.ends_with("(oasis-desktop)") || window.starts_with("OASIS (") {
+        return None;
+    }
+    let next = oasis_win::desktop::app_windows()
+        .into_iter()
+        .filter(|w| !w.process.eq_ignore_ascii_case("oasis-desktop") || w.title == "OASIS")
+        .find(|w| oasis_win::desktop::read(w.handle).is_some_and(|s| !s.minimized))?;
+    oasis_win::focus::activate(oasis_win::window::WindowId(next.handle as isize));
+    std::thread::sleep(Duration::from_millis(200));
+    Some(format!("{} ({})", next.title, next.process.to_lowercase()))
+}
+
+/// Why OASIS cannot act in the window in front: its program runs as administrator and OASIS does
+/// not, so Windows shows OASIS only its frame (owner's Task Manager 2026-12-16).
+fn admin_block() -> Option<String> {
+    #[cfg(windows)]
+    {
+        if oasis_win::system::is_elevated() {
+            return None;
+        }
+        let front = oasis_win::window::foreground_window()?;
+        let front = oasis_win::window::open_dialog(front).unwrap_or(front);
+        let pid = oasis_win::window::window_process_id(front)?;
+        oasis_win::system::process_elevated(pid).then(|| {
+            let title = oasis_win::window::window_title(front);
+            let name = if title.trim().is_empty() { "This window".to_string() } else { title };
+            format!("{name} runs as administrator. To click it, turn on Settings › General › Run as administrator.")
+        })
+    }
+    #[cfg(not(windows))]
+    None
+}
+
+/// Whether a box is a browser's own address bar ("Address and search bar" in Chrome and Edge,
+/// "Search with Google or enter address" in Firefox), not a page's search box ("Search" on
+/// YouTube). Stricter than `matching::address_bar`, which counts any box with "search" in its name.
+fn is_address_bar_name(name: &str) -> bool {
+    let n = name.to_lowercase();
+    ["address", "url", "omnibox", "location"].iter().any(|w| n.contains(w))
+}
+
+/// Focus a text box for typing and log how; an error when it left the window.
+fn did_focus(line: &mut serde_json::Value, e: &Element) -> Result<(), String> {
+    let acted = Instant::now();
+    let via = focus(e);
+    line["act_ms"] = serde_json::json!(acted.elapsed().as_millis() as u64);
+    line["did"] = serde_json::json!(if via.starts_with("click") { "clicked" } else { "focused" });
+    line["via"] = serde_json::json!(via);
+    if via == "gone" {
+        return Err("the screen changed; nothing was typed.".into());
+    }
+    Ok(())
+}
+
+/// Give a text box the keyboard focus, with no pointer move when it allows. Returns how.
+fn focus(e: &Element) -> String {
+    #[cfg(windows)]
+    {
+        point(e.rect, Duration::from_millis(900));
+        match act(e, true) {
+            Acted::By(via) => {
+                std::thread::sleep(Duration::from_millis(120));
+                via
+            }
+            Acted::Gone => "gone".into(),
+            // The focus never arrived: a real click gives it, then the pointer goes back.
+            Acted::No => click_in(e),
         }
     }
     #[cfg(not(windows))]
     {
         let _ = e;
-        "not on this system"
+        "not on this system".into()
     }
 }
 
+/// A real click into a box, then the pointer goes back. For web mail: Gmail's page keeps its
+/// keyboard focus where it was on a UI Automation focus, though the box then reads as focused, so
+/// the typed name went elsewhere (owner's Gmail 2026-12-16).
+#[cfg(windows)]
+fn click_in(e: &Element) -> String {
+    let (x, y) = e.centre();
+    if oasis_win::input::click_and_return(x, y).is_ok() {
+        std::thread::sleep(Duration::from_millis(250));
+        "click".into()
+    } else {
+        "click failed".into()
+    }
+}
+
+#[cfg(windows)]
+fn click_into(e: &Element) -> String {
+    point(e.rect, Duration::from_millis(900));
+    click_in(e)
+}
+
 /// Stage 3 on its own thread: wait for WhatsApp, search `name`, open the top chat, check it is that
-/// person's, and type [`FILLER`] into the message box. Never sends. One log line with each step.
-pub fn message_task(log: PathBuf, heard: String, name: String) {
+/// person's, and type `text` (the user's own words, owner 2026-12-16) into the message box. Never
+/// sends: the Run answer to "Send to …?" does ([`approve`]). `done` gets the task's id (for that
+/// question) once the text is typed, or why it failed. One log line with each step.
+pub fn message_task(log: PathBuf, heard: String, name: String, text: String, done: MessageDone) -> u64 {
+    let chosen = format!("message {name}");
+    task(log, heard, "WhatsApp", "send_message", chosen, Box::new(move |steps| run_message(&name, &text, steps)), done)
+}
+
+/// Write the email `parts` in the mail app's `window` (the window in front when it was asked), on
+/// its own thread: each field typed and checked; never sends (Run does, [`approve`]).
+pub fn mail_task(log: PathBuf, heard: String, window: isize, parts: MailParts, asker: Asker, done: MessageDone) -> u64 {
+    let chosen = format!("email to {}", parts.to);
+    task(log, heard, "mail", "compose_mail", chosen, Box::new(move |steps| run_mail(window, &parts, steps, &asker)), done)
+}
+
+/// Search `text` in `window` on its own thread, each step checked (see `run_search`).
+pub fn search_task(log: PathBuf, heard: String, window: isize, text: String, done: MessageDone) -> u64 {
+    let chosen = format!("search {text}");
+    task(log, heard, "search", "search", chosen, Box::new(move |steps| run_search(window, &text, steps)), done)
+}
+
+/// Shows a task's question ("To kaverdevaiah@…?") with its id; the answer comes through
+/// [`approve`] (Run) or [`decline`] (Cancel, timeout, or another question already up).
+pub type Asker = Box<dyn Fn(u64, String) + Send>;
+
+/// The question a task waits on, and its answer once given.
+static ASKED: Mutex<Option<(u64, Option<bool>)>> = Mutex::new(None);
+static ANSWERED: std::sync::Condvar = std::sync::Condvar::new();
+
+/// Ask the user mid-task and wait (up to 35 s) for Run or Cancel; `false` unless Run.
+fn ask_user(asker: &Asker, question: String) -> bool {
+    let id = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+    *lock(&ASKED) = Some((id, None));
+    asker(id, question);
+    let until = Instant::now() + Duration::from_secs(35);
+    let mut asked = lock(&ASKED);
+    loop {
+        match *asked {
+            Some((i, Some(yes))) if i == id => return yes,
+            Some((i, None)) if i == id => {}
+            _ => return false,
+        }
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        asked = ANSWERED.wait_timeout(asked, left).map_or_else(|e| e.into_inner().0, |(g, _)| g);
+    }
+}
+
+/// Answer a task's question; `false` when `action` is not one.
+fn answer(action: &ButtonAction, yes: bool) -> bool {
+    if action.kind != "ScreenConfirm" {
+        return false;
+    }
+    let id = action.value.parse::<u64>().unwrap_or(0);
+    if let Some(asked) = lock(&ASKED).as_mut().filter(|(i, _)| *i == id) {
+        asked.1 = Some(yes);
+    }
+    ANSWERED.notify_all();
+    true
+}
+
+/// The user said Cancel to a screen-control question (or it timed out): a task waiting on it stops.
+pub fn decline(action: &ButtonAction) -> bool {
+    answer(action, false)
+}
+
+/// What a task does: its steps go in `steps`.
+type TaskRun = Box<dyn FnOnce(&mut Vec<String>) -> Result<TaskDone, String> + Send>;
+
+/// Run a typing task on its own thread: one log line with each step, then `done` (its id, and the
+/// chat and text to ask about), and Run can send what it typed.
+fn task(log: PathBuf, heard: String, window: &'static str, kind: &'static str, chosen: String, run: TaskRun, done: MessageDone) -> u64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let id = now.as_millis() as u64;
+    *lock(&TYPED) = Some(Typed { id, log: log.clone(), ready: None, done: false });
     std::thread::spawn(move || {
         let started = Instant::now();
-        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let mut steps: Vec<String> = Vec::new();
-        let result = run_message(&name, &mut steps);
+        let result = run(&mut steps);
+        let did = match &result {
+            Ok((did, _)) => did.clone(),
+            Err(e) => e.clone(),
+        };
+        if let Some(t) = lock(&TYPED).as_mut().filter(|t| t.id == id) {
+            t.ready = result.as_ref().ok().and_then(|(_, ready)| ready.clone());
+            t.done = true;
+        }
+        done(match &result {
+            Ok((_, Some(r))) => Ok((id, r.chat.clone(), if r.text.is_empty() { "mail".into() } else { r.text.clone() })),
+            Ok((did, None)) => Ok((id, did.clone(), String::new())),
+            Err(e) => Err(e.clone()),
+        });
         let line = serde_json::json!({
-            "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": "WhatsApp", "verdict": null,
-            "route": "screen", "kind": "send_message", "kind_by": "rule", "confidence": 1.0,
-            "chosen": format!("message {name}"), "did": result.as_ref().map_or_else(|e| e.clone(), |d| d.clone()),
+            "id": id.to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null,
+            "route": "screen", "kind": kind, "kind_by": "rule", "confidence": 1.0,
+            "chosen": chosen, "did": did,
             "error": result.err(), "steps": steps, "ms": started.elapsed().as_millis() as u64,
         });
         let _guard = lock(&LOG_LOCK);
@@ -474,120 +980,620 @@ pub fn message_task(log: PathBuf, heard: String, name: String) {
             let _ = writeln!(f, "{line}");
         }
     });
+    id
 }
 
+/// The user said Run to "Send to …?": wait (up to 10 s) for task `id` to finish typing, put the focus
+/// back in that chat's message box and press Enter. A failed or replaced task sends nothing.
+fn send_typed(id: u64) {
+    SENDING.store(true, Ordering::SeqCst);
+    send_typed_inner(id);
+    SENDING.store(false, Ordering::SeqCst);
+}
+
+fn send_typed_inner(id: u64) {
+    let started = Instant::now();
+    let (log, ready) = loop {
+        match lock(&TYPED).as_ref() {
+            Some(t) if t.id == id && t.done => break (t.log.clone(), t.ready.clone()),
+            Some(t) if t.id == id && started.elapsed() < Duration::from_secs(10) => {}
+            _ => return,
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let did = match ready {
+        None => "not sent: nothing was typed".to_string(),
+        #[cfg(windows)]
+        Some(r) if r.mail.is_some() => send_mail_checked(&r),
+        #[cfg(windows)]
+        Some(r) => send_checked(&r),
+        #[cfg(not(windows))]
+        Some(_) => "not on this system".to_string(),
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let line = serde_json::json!({ "id": format!("{id}-run"), "at": now.as_secs(), "heard": "Run", "window": "WhatsApp", "verdict": null,
+        "route": "screen", "kind": "send_message", "did": did, "ms": started.elapsed().as_millis() as u64 });
+    let _guard = lock(&LOG_LOCK);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&log) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
+/// What the task did, and the typed message when there is one to send.
+type TaskDone = (String, Option<Ready>);
+
+/// WhatsApp's main window (the Store app's process is WhatsApp.Root), when it is running.
 #[cfg(windows)]
-fn run_message(name: &str, steps: &mut Vec<String>) -> Result<String, String> {
-    use oasis_win::input::{send_key, send_text, KeyEvent};
-    // WhatsApp has two top windows, its own and a web view's; either is it.
-    let whatsapp_in_front = || {
-        oasis_win::window::foreground_window().filter(|&w| {
-            oasis_win::window::window_process_id(w)
-                .and_then(oasis_win::window::process_name)
-                .is_some_and(|p| p.to_lowercase().contains("whatsapp") || oasis_win::window::window_title(w) == "WhatsApp")
-        })
+fn whatsapp_main() -> Option<oasis_win::window::WindowId> {
+    oasis_win::focus::main_windows_of("WhatsApp.Root").into_iter().chain(oasis_win::focus::main_windows_of("WhatsApp")).next()
+}
+
+/// Run: the same chat must still be open with the same text in its box; then Enter, and the box
+/// must empty. Returns what happened, for the log.
+#[cfg(windows)]
+fn send_checked(r: &Ready) -> String {
+    use oasis_core::voice::screen::{draft, message_box};
+    use oasis_win::input::{send_key, KeyEvent};
+    let window = oasis_win::window::WindowId(r.window);
+    if oasis_win::window::foreground_window() != Some(window) {
+        oasis_win::focus::activate(window);
+    }
+    let now = read_window(window);
+    let Some(i) = message_box(&now, &r.chat) else { return format!("not sent: the chat {} is no longer open", r.chat) };
+    if let Some(there) = draft(&now[i]) {
+        if there != box_text(&r.text) {
+            return format!("not sent: the box now holds “{there}”");
+        }
+    }
+    let how = focus(&now[i]);
+    if how == "gone" || how.starts_with("click failed") {
+        return "not sent: could not reach the message box".into();
+    }
+    let enter = |release| send_key(KeyEvent { vk: 0x0D, release, scancode_only: false, extended: false });
+    if enter(false).and_then(|_| enter(true)).is_err() {
+        return "not sent: Windows refused the Enter key".into();
+    }
+    let started = Instant::now();
+    loop {
+        let now = read_window(window);
+        match message_box(&now, &r.chat).map(|i| draft(&now[i])) {
+            Some(Some(left)) if left.is_empty() => return format!("sent to {} (box by {how})", r.chat),
+            Some(None) => return format!("Enter pressed in {}'s box (box text unreadable: not checked)", r.chat),
+            _ if started.elapsed() > Duration::from_secs(2) => return "Enter pressed, but the text is still in the box: maybe not sent".into(),
+            _ => std::thread::sleep(Duration::from_millis(200)),
+        }
+    }
+}
+
+/// A fresh read of `window` until `test` holds on it, looking every 0.25 s up to `limit`.
+#[cfg(windows)]
+fn read_until(window: oasis_win::window::WindowId, limit: Duration, test: &dyn Fn(&[Element]) -> bool) -> Option<Vec<Element>> {
+    let started = Instant::now();
+    loop {
+        let now = read_window(window);
+        if test(&now) {
+            return Some(now);
+        }
+        if started.elapsed() >= limit {
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+/// Press and release `vk`, with Ctrl held when `ctrl`.
+#[cfg(windows)]
+fn tap(vk: u16, ctrl: bool) -> Result<(), String> {
+    use oasis_win::input::{send_key, KeyEvent};
+    let k = |vk, release| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
+    let ctrl_key = |release| if ctrl { k(0x11, release) } else { Ok(()) };
+    ctrl_key(false).and_then(|_| k(vk, false)).and_then(|_| k(vk, true)).and_then(|_| ctrl_key(true)).map_err(|e| format!("Windows refused the keys: {e:?}"))
+}
+
+/// The search steps, each checked: the page's own search box (the address bar only when the page
+/// has none), once it stays the same across two reads (a loading page rebuilds it); the words typed
+/// over what was there and read back; Enter; and the window's title must then name the search.
+#[cfg(windows)]
+fn run_search(window: isize, text: &str, steps: &mut Vec<String>) -> Result<TaskDone, String> {
+    use oasis_win::input::send_text;
+    let window = oasis_win::window::WindowId(window);
+    let front = || {
+        if oasis_win::window::foreground_window() != Some(window) {
+            oasis_win::focus::activate(window);
+        }
+    };
+    let find = |e: &[Element], address: bool| -> Option<Element> {
+        e.iter()
+            .filter(|x| roles_for("type").contains(&x.role.as_str()) && x.name.to_lowercase().contains("search") && is_address_bar_name(&x.name) == address)
+            .min_by_key(|x| (x.rect.0, x.rect.1))
+            .cloned()
+    };
+    // 1. The box, steady: the page's own, else (after 5 s) the address bar.
+    let started = Instant::now();
+    let mut last: Option<Element> = None;
+    let target = loop {
+        let now = read_window(window);
+        let page = find(&now, false);
+        if let (Some(p), Some(l)) = (&page, &last) {
+            if p.rect == l.rect && p.name == l.name {
+                break p.clone();
+            }
+        }
+        if page.is_none() && started.elapsed() > Duration::from_secs(5) {
+            break find(&now, true).ok_or("no search box here.")?;
+        }
+        last = page;
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    steps.push(format!("1 box {} after {} ms", describe(&target), started.elapsed().as_millis()));
+    // 2. Typed over what was there, and the box must read the words; again on a fresh box when not.
+    let want = box_text(text).to_lowercase();
+    let holds = |e: &[Element]| find(e, false).or_else(|| find(e, true)).and_then(|b| b.value).map(|v| box_text(&v).to_lowercase());
+    let mut typed = false;
+    for attempt in 1..=2 {
+        let now = read_window(window);
+        let Some(b) = find(&now, is_address_bar_name(&target.name)) else { break };
+        front();
+        let how = focus(&b);
+        tap(0x41, true)?;
+        send_text(text).map_err(|e| format!("could not type the search: {e:?}"))?;
+        let got = read_until(window, Duration::from_millis(1500), &|e| holds(e).is_some_and(|v| v == want));
+        let shown = holds(&read_window(window)).unwrap_or_default();
+        steps.push(format!("2 typed ({how}), try {attempt}: box shows “{shown}”"));
+        if got.is_some() {
+            typed = true;
+            break;
+        }
+    }
+    if !typed {
+        return Err(format!("the search box did not take “{text}”; nothing searched."));
+    }
+    // In an app (WhatsApp, File Explorer) the list filters as the words go in, and Enter would open
+    // the first item: done here. In a web browser the search runs on Enter.
+    const BROWSERS: [&str; 7] = ["chrome", "msedge", "brave", "firefox", "opera", "vivaldi", "arc"];
+    let browser = oasis_win::window::window_process_id(window)
+        .and_then(oasis_win::window::process_name)
+        .is_some_and(|p| BROWSERS.iter().any(|b| p.to_lowercase().starts_with(b)));
+    if !browser {
+        return Ok((format!("typed the search {text}"), None));
+    }
+    // 3. Enter, and the window's title must name the search.
+    front();
+    tap(0x0D, false)?;
+    let words: Vec<String> = want.split_whitespace().filter(|w| w.chars().count() >= 3).map(str::to_string).collect();
+    let named = |t: &str| {
+        let t = t.to_lowercase();
+        !words.is_empty() && words.iter().any(|w| t.contains(w.as_str()))
     };
     let waited = Instant::now();
+    while waited.elapsed() < Duration::from_secs(5) {
+        let title = oasis_win::window::window_title(window);
+        if named(&title) {
+            steps.push(format!("3 searched: “{title}”"));
+            return Ok((format!("searched {text}"), None));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    let title = oasis_win::window::window_title(window);
+    Err(format!("pressed Enter, but the page is “{title}”, not the search for “{text}”."))
+}
+
+#[cfg(not(windows))]
+fn run_search(_window: isize, _text: &str, _steps: &mut Vec<String>) -> Result<TaskDone, String> {
+    Err("not on this system".into())
+}
+
+/// The email steps, each checked on a fresh read before the next (owner 2026-12-16: "deterministic,
+/// like WhatsApp", for Proton Mail and any other mail app). A step that cannot be confirmed stops
+/// the task with its reason; a mail that already has a subject or a recipient is left alone.
+#[cfg(windows)]
+fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker) -> Result<TaskDone, String> {
+    use oasis_core::voice::mail::{address_of, body_field, body_text, chosen, compose_button, subject_field, suggestion, to_field, Pick};
+    use oasis_core::voice::screen::search_queries;
+    use oasis_win::input::send_text;
+    let window = oasis_win::window::WindowId(window);
+    let front = || {
+        if oasis_win::window::foreground_window() != Some(window) {
+            oasis_win::focus::activate(window);
+        }
+    };
+    let to_box = |e: &[Element]| to_field(e).filter(|&i| matches!(e[i].role.as_str(), "Edit" | "ComboBox"));
+    // 1. A new mail open: its Subject box is there; else the new-message button opens one.
+    front();
+    let now = read_window(window);
+    if subject_field(&now).is_none() {
+        let b = compose_button(&now).ok_or("no new-mail button here: open your mail first.")?;
+        steps.push(format!("1 new mail ({})", press(&now[b]).1));
+        read_until(window, Duration::from_secs(4), &|e| subject_field(e).is_some()).ok_or("the new mail did not open.")?;
+    } else {
+        steps.push("1 a new mail is open".into());
+    }
+    let now = read_until(window, Duration::from_secs(2), &|e| subject_field(e).is_some() && body_field(e).is_some()).ok_or("can't find this mail's subject and body.")?;
+    let s = subject_field(&now).ok_or("no subject box")?;
+    if let Some(v) = now[s].value.as_deref().map(box_text).filter(|v| !v.is_empty()) {
+        return Err(format!("this mail already has the subject “{v}”; nothing typed."));
+    }
+    if let Some(c) = oasis_core::voice::mail::recipients(&now).first() {
+        return Err(format!("this mail already goes to {c}; nothing typed."));
+    }
+    // 2. The recipient: the To box takes the name or address; the contact it suggests is clicked
+    // (never Enter: that takes whichever one the app marked; owner's Proton 2026-12-16 took another
+    // "Dhanush"); a doubtful one is asked about first; the To row must then show it as chosen.
+    let mut to = Vec::new();
+    if !p.to.is_empty() {
+        let focus_to_box = |steps: &mut Vec<String>| -> Result<(), String> {
+            let now = read_window(window);
+            let t = to_field(&now).ok_or("no To box in this mail.")?;
+            front();
+            let how = click_into(&now[t]);
+            read_until(window, Duration::from_millis(1500), &|e| to_box(e).is_some_and(|i| e[i].focused)).ok_or("could not reach the To box; nothing typed.")?;
+            steps.push(format!("2 To box ({how})"));
+            Ok(())
+        };
+        let clear_box = || {
+            let _ = tap(0x41, true).and_then(|_| tap(0x08, false));
+        };
+        focus_to_box(steps)?;
+        // The suggestions under the To box, for what was said. Mail apps match the typed text
+        // inside names and addresses ("dhanush science" finds nothing in "dhanushscience@…"), so
+        // the whole name is tried, then each word's first letters, as for WhatsApp's search.
+        let pick_for = |e: &[Element], who: &str| to_box(e).map_or(Pick::None, |t| suggestion(e, who, t));
+        let address = p.to.contains('@');
+        let queries = if address { vec![p.to.clone()] } else { search_queries(&p.to) };
+        let mut found: Option<(Element, bool)> = None;
+        for query in &queries {
+            front();
+            clear_box();
+            send_text(query).map_err(|e| format!("could not type the recipient: {e:?}"))?;
+            // A sure match may come at once; a doubtful one is judged on the list once it is in.
+            let now = read_until(window, Duration::from_secs(3), &|e| matches!(pick_for(e, &p.to), Pick::Sure(_))).unwrap_or_else(|| read_window(window));
+            found = match pick_for(&now, &p.to) {
+                Pick::Sure(i) => Some((now[i].clone(), true)),
+                Pick::Unsure(i) => Some((now[i].clone(), false)),
+                Pick::None => None,
+            };
+            steps.push(format!("2 typed “{query}”: {}", found.as_ref().map_or("no match".to_string(), |(e, sure)| format!("{} ({})", e.name, if *sure { "sure" } else { "not sure" }))));
+            if found.is_some() {
+                break;
+            }
+        }
+        let item = match found {
+            Some((item, true)) => item,
+            Some((item, false)) => {
+                // Asked first (owner 2026-12-16: "Kaver" listed "kaverdevaiah@…" but was skipped).
+                // The box is emptied before the question: the question takes the focus, and a mail
+                // app turns typed text left in a box it leaves into a recipient of its own.
+                let full = address_of(&item.name);
+                clear_box();
+                if !ask_user(asker, format!("To {full}?")) {
+                    return Err(format!("{full} was not confirmed; nothing typed."));
+                }
+                steps.push(format!("2 confirmed {full}"));
+                focus_to_box(steps)?;
+                clear_box();
+                send_text(&full).map_err(|e| format!("could not type the recipient: {e:?}"))?;
+                let now = read_until(window, Duration::from_secs(3), &|e| matches!(pick_for(e, &full), Pick::Sure(_))).ok_or_else(|| format!("{full} is no longer suggested; nothing typed."))?;
+                let Pick::Sure(i) = pick_for(&now, &full) else { return Err(format!("{full} is no longer suggested; nothing typed.")) };
+                now[i].clone()
+            }
+            None if address => {
+                tap(0x0D, false)?;
+                steps.push("2 address typed, no contact listed (Enter)".into());
+                Element { name: p.to.clone(), ..Default::default() }
+            }
+            None => {
+                clear_box();
+                return Err(format!("no contact matches {}; nothing typed.", p.to));
+            }
+        };
+        if !item.role.is_empty() {
+            front();
+            let how = press(&item).1;
+            steps.push(format!("2 contact {} ({how})", item.name));
+        }
+        let want = address_of(&item.name).to_lowercase();
+        let took = |c: &String| c.to_lowercase() == want || item.name.to_lowercase().contains(&c.to_lowercase());
+        let now = read_until(window, Duration::from_millis(2500), &|e| to_box(e).is_some_and(|i| chosen(e, i).iter().any(took))).ok_or_else(|| format!("{} was not taken as the recipient; nothing else typed.", p.to))?;
+        to = to_box(&now).map(|i| chosen(&now, i)).unwrap_or_default();
+        steps.push(format!("2 To = {} (checked)", to.join(", ")));
+    }
+    // 3. The subject: typed, and the box must read it.
+    if !p.subject.is_empty() {
+        let now = read_window(window);
+        let s = subject_field(&now).ok_or("no subject box")?;
+        front();
+        let how = click_into(&now[s]);
+        send_text(&p.subject).map_err(|e| format!("could not type the subject: {e:?}"))?;
+        read_until(window, Duration::from_millis(1500), &|e| subject_field(e).is_some_and(|i| e[i].value.as_deref().map(box_text) == Some(box_text(&p.subject))))
+            .ok_or("the subject did not take; not sent.")?;
+        steps.push(format!("3 Subject ({how}) = “{}” (checked)", p.subject));
+    }
+    // 4. The body: at its start (above a signature), typed, and the body must hold it.
+    if !p.body.is_empty() {
+        let now = read_window(window);
+        let b = body_field(&now).ok_or("no message body in this mail.")?;
+        front();
+        let how = click_into(&now[b]);
+        tap(0x24, true)?; // Ctrl+Home: before any signature
+        send_text(&p.body).map_err(|e| format!("could not type the message: {e:?}"))?;
+        let want = box_text(&p.body);
+        let holds = |e: &[Element]| body_field(e).and_then(|b| body_text(e, b)).is_some_and(|t| box_text(&t).contains(&want));
+        if read_until(window, Duration::from_millis(1500), &holds).is_some() {
+            steps.push(format!("4 body ({how}) typed (checked)"));
+        } else {
+            let e = read_window(window);
+            if body_field(&e).and_then(|b| body_text(&e, b)).is_some() {
+                return Err("the message did not show in the body; not sent.".into());
+            }
+            steps.push(format!("4 body ({how}) typed (body text unreadable: not checked)"));
+        }
+    }
+    if p.to.is_empty() {
+        return Ok(("mail written; no recipient said, so nothing to send".into(), None));
+    }
+    Ok((format!("mail to {} ready; waiting for Run to send", to.join(", ")), Some(Ready { window: window.0, chat: p.subject.clone(), text: p.body.clone(), mail: Some(to) })))
+}
+
+#[cfg(not(windows))]
+fn run_mail(_window: isize, _p: &MailParts, _steps: &mut Vec<String>, _asker: &Asker) -> Result<TaskDone, String> {
+    Err("not on this system".into())
+}
+
+/// Run for an email: the same mail must still be open with the same recipients and subject; then
+/// its Send button, and the mail must close.
+#[cfg(windows)]
+fn send_mail_checked(r: &Ready) -> String {
+    use oasis_core::voice::mail::{body_field, send_button, subject_field};
+    let window = oasis_win::window::WindowId(r.window);
+    if oasis_win::window::foreground_window() != Some(window) {
+        oasis_win::focus::activate(window);
+    }
+    let now = read_window(window);
+    let Some(s) = subject_field(&now) else { return "not sent: the mail is no longer open".into() };
+    if now[s].value.as_deref().map(box_text) != Some(box_text(&r.chat)) {
+        return "not sent: the subject changed".into();
+    }
+    let to = oasis_core::voice::mail::recipients(&now);
+    if r.mail.as_ref().is_some_and(|want| want.iter().any(|w| !to.contains(w))) {
+        return "not sent: the recipients changed".into();
+    }
+    let Some(b) = send_button(&now, body_field(&now)) else { return "not sent: no Send button".into() };
+    let how = press(&now[b]).1;
+    match read_until(window, Duration::from_secs(6), &|e| subject_field(e).is_none()) {
+        Some(_) => format!("sent ({how}): the mail closed"),
+        None => "Send pressed, but the mail is still open: the mail app may be asking something".into(),
+    }
+}
+
+#[cfg(not(windows))]
+fn send_mail_checked(_r: &Ready) -> String {
+    "not on this system".into()
+}
+
+/// The message steps, each checked on a fresh read of WhatsApp before the next one (owner 2026-12-16:
+/// "make it deterministic"). Any step that cannot be confirmed stops the task with its reason;
+/// nothing is typed into a chat that is not confirmed open, and a draft already there is left alone.
+#[cfg(windows)]
+fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDone, String> {
+    use oasis_core::voice::screen::{draft, message_box, pick_chat, search_box, search_queries};
+    use oasis_win::input::{send_key, send_text, KeyEvent};
+    // 1. WhatsApp's main window in front: that window only. Its page window (msedgewebview2) can be
+    // in front too, but keys sent then reach nothing (measured 2026-12-16: Ctrl+A, Backspace "Ok",
+    // the search box unchanged). Starting WhatsApp may take a moment, so wait up to 8 s.
+    let waited = Instant::now();
+    let mut last_try: Option<Instant> = None;
     let window = loop {
-        if let Some(w) = whatsapp_in_front() {
-            break w;
+        if let Some(main) = whatsapp_main() {
+            if oasis_win::window::foreground_window() == Some(main) {
+                break main;
+            }
+            // Starting it again does not always bring it forward (owner test 2026-12-16, Orca stayed
+            // in front): bring it forward, once a second.
+            if last_try.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                last_try = Some(Instant::now());
+                oasis_win::focus::activate(main);
+            }
         }
         if waited.elapsed() > Duration::from_secs(8) {
             return Err("WhatsApp did not come to the front.".into());
         }
         std::thread::sleep(Duration::from_millis(150));
     };
-    steps.push(format!("WhatsApp in front after {} ms", waited.elapsed().as_millis()));
-    // Typing goes to the window in front: put WhatsApp back there first.
+    steps.push(format!("1 WhatsApp in front after {} ms", waited.elapsed().as_millis()));
+    // Keys go to the window in front: put WhatsApp's main window back there before each step.
     let to_front = || {
         if oasis_win::window::foreground_window() != Some(window) {
             oasis_win::focus::activate(window);
-            std::thread::sleep(Duration::from_millis(150));
         }
     };
-    // A just-opened WhatsApp builds its page a moment after the window shows.
-    let find = |test: &dyn Fn(&Element) -> bool| -> Option<Element> {
-        for _ in 0..10 {
-            let found = read_window(window).into_iter().filter(|e| roles_for("type").contains(&e.role.as_str()) && test(e)).min_by_key(|e| (e.rect.0, e.rect.1));
-            if found.is_some() {
-                return found;
+    let key = |vk: u16| send_key(KeyEvent { vk, release: false, scancode_only: false, extended: false }).and_then(|_| send_key(KeyEvent { vk, release: true, scancode_only: false, extended: false }));
+    let select_all = || {
+        let ctrl = |release| send_key(KeyEvent { vk: 0x11, release, scancode_only: false, extended: false });
+        let _ = ctrl(false).and_then(|_| key(0x41)).and_then(|_| ctrl(true));
+    };
+    // A fresh read until `test` holds on it, looking every 0.25 s up to `limit`.
+    let until = |limit: Duration, test: &dyn Fn(&[Element]) -> bool| -> Option<Vec<Element>> {
+        let started = Instant::now();
+        loop {
+            let now = read_window(window);
+            if test(&now) {
+                return Some(now);
             }
-            std::thread::sleep(Duration::from_millis(300));
+            if started.elapsed() >= limit {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(250));
         }
-        None
     };
-    let wanted: Vec<String> = name.to_lowercase().split_whitespace().map(str::to_string).collect();
-    let wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
-    // The chat row that best matches the name by OASIS's own matching (sound, slips, digits):
-    // speech heard "Mayurada" for "MAYUR ANNA CHAIR", which WhatsApp's exact search never finds.
-    let best_chat = || -> Option<(Element, f64)> {
-        read_window(window)
-            .into_iter()
-            .filter(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && !e.name.is_empty())
-            .map(|e| {
-                let s = name_score(&wanted, &e.name);
-                (e, s)
-            })
-            .filter(|(_, s)| *s >= MATCH)
-            .max_by(|a, b| a.1.total_cmp(&b.1))
-    };
-    let key = |vk: u16, release: bool| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
-    let chat = match best_chat() {
-        Some(found) => {
-            steps.push(format!("in the chat list: {} ({:.2})", found.0.name.chars().take(40).collect::<String>(), found.1));
-            found
+    // A read once the chat list stopped changing: two reads 0.25 s apart list the same rows (up to
+    // 2 s). WhatsApp redraws its list for a moment after the search changes (measured 2026-12-16: a
+    // row picked on one read was another row on the next).
+    let stable = || -> Vec<Element> {
+        let rows = |e: &[Element]| e.iter().filter(|e| matches!(e.role.as_str(), "DataItem" | "ListItem")).map(|e| (e.name.clone(), e.rect)).collect::<Vec<_>>();
+        let started = Instant::now();
+        let mut last = read_window(window);
+        loop {
+            std::thread::sleep(Duration::from_millis(250));
+            let now = read_window(window);
+            if rows(&now) == rows(&last) || started.elapsed() > Duration::from_secs(2) {
+                return now;
+            }
+            last = now;
         }
-        None => {
-            let search = find(&|e| e.name.to_lowercase().contains("search")).ok_or("no search box in WhatsApp.")?;
-            let short: String = wanted.first().map(|w| w.chars().take(3).collect()).unwrap_or_default();
-            let mut found = None;
-            for query in [name.to_string(), short] {
-                if query.is_empty() {
-                    continue;
+    };
+    let search_value = |e: &[Element]| search_box(e).and_then(|i| e[i].value.as_deref().map(box_text));
+    // Put `query` in the search box (empty: clear it) and check the box reads it back; two tries.
+    let set_search = |query: &str, steps: &mut Vec<String>| -> Result<(), String> {
+        for _ in 0..2 {
+            let now = until(Duration::from_secs(3), &|e| search_box(e).is_some()).ok_or("WhatsApp's search box is not on screen.")?;
+            let i = search_box(&now).ok_or("WhatsApp's search box is not on screen.")?;
+            to_front();
+            let how = focus(&now[i]);
+            select_all();
+            // Backspace, not Delete: Delete needs the extended-key flag, else it is the number pad's.
+            let typed = if query.is_empty() { key(0x08) } else { send_text(query) };
+            typed.map_err(|e| format!("Windows refused the keys: {e:?}"))?;
+            match until(Duration::from_millis(1500), &|e| search_value(e).is_none_or(|v| v == box_text(query))) {
+                Some(after) => {
+                    let checked = if search_value(&after).is_some() { "checked" } else { "not checked: unreadable" };
+                    steps.push(format!("search box ({how}) = “{query}” ({checked})"));
+                    return Ok(());
                 }
-                to_front();
-                steps.push(format!("search box ({})", focus(&search)));
-                // Ctrl+A, so what is in the box is replaced.
-                let _ = key(0x11, false).and_then(|_| key(0x41, false)).and_then(|_| key(0x41, true)).and_then(|_| key(0x11, true));
-                send_text(&query).map_err(|e| format!("could not type the name: {e:?}"))?;
-                std::thread::sleep(Duration::from_millis(900));
-                found = best_chat();
-                steps.push(format!("searched “{query}”: {}", found.as_ref().map_or("no match".to_string(), |(e, s)| format!("{} ({s:.2})", e.name.chars().take(40).collect::<String>()))));
-                if found.is_some() {
-                    break;
+                None => {
+                    let shown = read_window(window);
+                    let boxes: Vec<String> = shown.iter().filter(|e| e.role == "Edit").map(|e| format!("{:?}@{},{} {:?}", e.name, e.rect.0, e.rect.1, e.value)).collect();
+                    steps.push(format!("search box ({how}) did not take “{query}”; text boxes now: {}", boxes.join(" | ")));
                 }
             }
-            found.ok_or_else(|| format!("no chat matches {name}; nothing typed."))?
         }
+        Err(format!("the search box did not take “{query}”; nothing typed."))
     };
-    to_front();
-    steps.push(format!("opened the chat ({})", press(&chat.0)));
-    std::thread::sleep(Duration::from_millis(700));
-    // WhatsApp names its message box "Type a message to <chat>": the check that the right chat opened.
-    // The chat that was open before can show for a moment: wait up to 2 s for the new one.
-    let mut tries = 0;
-    let (boxed, chat, score) = loop {
-        let boxed = find(&|e| e.name.to_lowercase().starts_with("type a message")).ok_or("no chat opened.")?;
-        let chat = boxed.name.get("Type a message to ".len()..).unwrap_or(&boxed.name).to_string();
-        let score = name_score(&wanted, &chat);
-        tries += 1;
-        if score >= MATCH || tries == 7 {
-            break (boxed, chat, score);
+    // 2-3. The search box is there, and empty: text left from before filters the chat list.
+    let first = until(Duration::from_secs(3), &|e| search_box(e).is_some()).ok_or("WhatsApp's search box is not on screen.")?;
+    if let Some(old) = search_value(&first).filter(|v| !v.is_empty()) {
+        steps.push(format!("2 old search “{old}” in the box: clear it"));
+        set_search("", steps)?;
+    }
+    // "… to the VVCE group": a group is wanted, and "group" is not part of its name to match.
+    let wants_group = name.split_whitespace().any(|w| w.eq_ignore_ascii_case("group"));
+    let match_name = if wants_group && name.split_whitespace().count() > 1 {
+        name.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("group")).collect::<Vec<_>>().join(" ")
+    } else {
+        name.to_string()
+    };
+    // 4-5. The chat: in the list as it is when it is a sure match; else by search too (whole name,
+    // each word's start, sound-alikes), keeping the best (owner's log 2026-12-16: "Kaver" took the
+    // visible "KAVYA ATTE" at 0.68 and never searched).
+    use oasis_core::voice::screen::SURE;
+    let mut searched: Option<String> = None;
+    let list = stable();
+    let mut chosen = pick_chat(&list, &match_name, wants_group).map(|p| (list, p, None::<String>));
+    if let Some((now, (i, s, _), _)) = &chosen {
+        steps.push(format!("4 in the chat list: {} ({s:.2})", chat_title(&now[*i].name)));
+    }
+    if !chosen.as_ref().is_some_and(|(_, (_, s, _), _)| *s >= SURE) {
+        for query in search_queries(&match_name) {
+            set_search(&query, steps)?;
+            searched = Some(query.clone());
+            // Results come a moment later: look for a match up to 3 s, then choose on a stable read.
+            let found = until(Duration::from_secs(3), &|e| pick_chat(e, &match_name, wants_group).is_some())
+                .map(|_| stable())
+                .and_then(|now| pick_chat(&now, &match_name, wants_group).map(|p| (now, p)));
+            match found {
+                Some((now, p)) => {
+                    steps.push(format!("5 searched “{query}”: {} ({:.2})", chat_title(&now[p.0].name), p.1));
+                    let sure = p.1 >= SURE;
+                    if chosen.as_ref().is_none_or(|(_, (_, best, _), _)| p.1 > *best) {
+                        chosen = Some((now, p, Some(query.clone())));
+                    }
+                    if sure {
+                        break;
+                    }
+                }
+                None => steps.push(format!("5 searched “{query}”: no chat matches")),
+            }
         }
-        std::thread::sleep(Duration::from_millis(300));
+        // The best came from another search, or from the plain list: show that list again.
+        if let Some((_, _, from)) = &chosen {
+            if searched.is_some() && *from != searched {
+                set_search(from.as_deref().unwrap_or(""), steps)?;
+            }
+        }
+    }
+    let searched = searched.is_some();
+    let Some((rows, (row, _, rest), _)) = chosen else {
+        if searched {
+            let _ = set_search("", steps);
+        }
+        return Err(format!("no chat matches {name}; nothing typed."));
     };
-    steps.push(format!("chat opened: {chat} ({score:.2})"));
-    if score < MATCH {
-        return Err(format!("the chat that opened is {chat}, not {name}; nothing typed."));
+    let chat = chat_title(&rows[row].name).to_string();
+    // 6. Open it: click the row (found again by its title on a fresh read), then the message box
+    // must be the one of this chat. One more click when not.
+    let mut opened = None;
+    for attempt in 1..=2 {
+        let now = read_window(window);
+        let target = now
+            .iter()
+            .find(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && same_chat(chat_title(&e.name), &chat))
+            .cloned()
+            .unwrap_or_else(|| rows[row].clone());
+        to_front();
+        let how = press(&target).1;
+        opened = until(Duration::from_millis(2500), &|e| message_box(e, &chat).is_some());
+        steps.push(format!("6 click {chat} ({how}), try {attempt}: {}", if opened.is_some() { "open" } else { "not open" }));
+        if opened.is_some() {
+            break;
+        }
+    }
+    if opened.is_none() {
+        return Err(format!("clicked {chat} but its chat did not open; nothing typed."));
+    }
+    // 7. Leave the search empty, so the next message starts from the plain chat list.
+    if searched {
+        set_search("", steps)?;
+    }
+    // 8. The message box: reached, and holding no draft of the user's.
+    let now = until(Duration::from_secs(2), &|e| message_box(e, &chat).is_some()).ok_or_else(|| format!("{chat}'s message box went away; nothing typed."))?;
+    let boxed = now[message_box(&now, &chat).ok_or("no message box")?].clone();
+    if let Some(there) = draft(&boxed).filter(|t| !t.is_empty()) {
+        return Err(format!("{chat}'s message box already holds “{there}”; nothing typed."));
     }
     to_front();
-    steps.push(format!("message box ({})", focus(&boxed)));
-    send_text(FILLER).map_err(|e| format!("could not type the message: {e:?}"))?;
-    Ok(format!("typed into {chat}; say “send it” to send"))
+    let how = focus(&boxed);
+    steps.push(format!("8 message box ({how}), empty: {}", if boxed.value.is_some() { "checked" } else { "not checked: unreadable" }));
+    if how == "gone" || how.starts_with("click failed") {
+        return Err(format!("could not reach {chat}'s message box; nothing typed."));
+    }
+    // A misheard name with no "saying" part: the words after the name are the message.
+    let text = if text.is_empty() && !rest.is_empty() {
+        steps.push(format!("the words after the name are the message: “{rest}”"));
+        rest
+    } else {
+        text.to_string()
+    };
+    if text.is_empty() {
+        return Ok((format!("opened {chat}"), None));
+    }
+    // 9. Type, and the box must read the words.
+    to_front();
+    send_text(&text).map_err(|e| format!("could not type the message: {e:?}"))?;
+    let want = box_text(&text);
+    let after = until(Duration::from_millis(1500), &|e| message_box(e, &chat).is_some_and(|i| draft(&e[i]).is_none_or(|t| t == want)));
+    match after.as_ref().and_then(|e| message_box(e, &chat).and_then(|i| draft(&e[i]))) {
+        Some(_) => steps.push("9 typed, box text checked".into()),
+        None if after.is_some() => steps.push("9 typed (box text unreadable: not checked)".into()),
+        None => {
+            let shown = read_window(window);
+            let there = message_box(&shown, &chat).and_then(|i| draft(&shown[i])).unwrap_or_default();
+            return Err(format!("typed into {chat}, but the box shows “{there}”; not sent."));
+        }
+    }
+    Ok((format!("typed into {chat}; waiting for Run to send"), Some(Ready { window: window.0, chat, text, mail: None })))
 }
 
 #[cfg(not(windows))]
-fn run_message(_name: &str, _steps: &mut Vec<String>) -> Result<String, String> {
+fn run_message(_name: &str, _text: &str, _steps: &mut Vec<String>) -> Result<TaskDone, String> {
     Err("not on this system".into())
 }
 
@@ -603,7 +1609,15 @@ fn reader() -> &'static oasis_win::uia::FieldReader {
 fn read_elements() -> Vec<Element> {
     #[cfg(windows)]
     {
-        oasis_win::window::foreground_window().map(read_window).unwrap_or_default()
+        // A dialog the window in front has open is what the user looks at (and the window behind
+        // it is disabled while it is up).
+        // The taskbar or an empty shell window in front (after "minimize all"): the desktop's icons
+        // are what is on screen ("click on this pc", owner's log 2026-12-16: "nothing called pc").
+        oasis_win::window::foreground_window()
+            .map(|w| oasis_win::window::open_dialog(w).unwrap_or(w))
+            .map(|w| if oasis_win::window::is_shell_window(w) { oasis_win::window::desktop_window().unwrap_or(w) } else { w })
+            .map(read_window)
+            .unwrap_or_default()
     }
     #[cfg(not(windows))]
     Vec::new()
@@ -615,11 +1629,11 @@ fn read_elements() -> Vec<Element> {
 fn read_window(window: oasis_win::window::WindowId) -> Vec<Element> {
     {
         let mut seen = std::collections::HashSet::new();
-        reader()
-            .screen_elements(window, Duration::from_millis(1500))
+        let (read, found) = reader().screen_elements(window, Duration::from_millis(1500));
+        found
             .into_iter()
             .filter(|e| seen.insert((e.role.clone(), e.name.clone(), e.rect)))
-            .map(|e| Element { name: e.name, role: e.role, rect: e.rect, focused: e.focused, selected: e.selected })
+            .map(|e| Element { name: e.name, role: e.role, rect: e.rect, focused: e.focused, selected: e.selected, value: e.value, held: Some((read, e.index)) })
             .collect()
     }
 }
@@ -670,6 +1684,14 @@ mod tests {
         let p = dir.join("log.jsonl");
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn a_page_search_box_is_not_the_address_bar() {
+        assert!(is_address_bar_name("Address and search bar"));
+        assert!(is_address_bar_name("Search with Google or enter address"));
+        assert!(!is_address_bar_name("Search"));
+        assert!(!is_address_bar_name("Search or start a new chat"));
     }
 
     #[test]
