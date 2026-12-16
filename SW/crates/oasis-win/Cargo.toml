@@ -42,7 +42,11 @@ version = "0.62"
 features = [
     "Foundation",
     "Foundation_Collections",
+    "Graphics_Imaging",
     "Media_Control",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
     "Networking_Connectivity",
     "Win32_Foundation",
     "Win32_Media_Audio",

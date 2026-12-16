@@ -45,10 +45,16 @@ enum Request {
     FocusChain(isize, Sender<Vec<crate::uia_panel::RawNode>>),
     /// A scan of a whole window for telltale controls (panel detection fallback).
     Scan(isize, Sender<Vec<crate::uia_panel::RawScanNode>>),
-    /// The visible controls of a window with their places (screen control).
-    Elements(isize, Sender<Vec<crate::uia_panel::UiElement>>),
+    /// The visible controls of a window with their places (screen control), and the number of
+    /// this read: the worker keeps its controls until the next read.
+    Elements(isize, Sender<(u64, Vec<crate::uia_panel::UiElement>)>),
     /// Press (or focus) the control at a screen point without the mouse (screen control).
     Act(i32, i32, bool, Sender<crate::uia_panel::Pressed>),
+    /// One screenshot of a screen area read with Windows' OCR (screen control's last fallback).
+    Ocr((i32, i32, i32, i32), Sender<Vec<crate::ocr::OcrText>>),
+    /// Press (or focus) control `index` of read `read`, kept by the worker (screen control);
+    /// `at` (its centre) when a newer read replaced it.
+    ActHeld { read: u64, index: usize, at: (i32, i32), focus: bool, reply: Sender<crate::uia_panel::Pressed> },
 }
 
 /// A handle to the UI Automation worker thread. Cheap to clone; the thread ends when the last
@@ -66,6 +72,10 @@ impl FieldReader {
             .name("oasis-uia".into())
             .spawn(move || {
                 let mut automation: Option<IUIAutomation> = None;
+                // The controls of the last screen-control read: its number, window and controls.
+                let mut read: u64 = 0;
+                let mut read_window: isize = 0;
+                let mut held: Vec<crate::uia_panel::Held> = Vec::new();
                 for (deadline, request) in inbox {
                     // Its caller gave up while a slow read ran: skip it, so the next ones are not
                     // held behind work nobody waits for (audit #18).
@@ -90,16 +100,38 @@ impl FieldReader {
                             let _ = reply.send(nodes);
                         }
                         Request::Elements(window, reply) => {
+                            read += 1;
+                            read_window = window;
+                            held.clear();
                             let found = ensure_automation(&mut automation)
-                                .map(|ui| crate::uia_panel::screen_elements(ui, WindowId(window)))
+                                .map(|ui| crate::uia_panel::screen_elements(ui, WindowId(window), &mut held))
                                 .unwrap_or_default();
-                            let _ = reply.send(found);
+                            let _ = reply.send((read, found));
+                        }
+                        Request::ActHeld { read: wanted, index, at, focus, reply } => {
+                            let done = match ensure_automation(&mut automation).ok() {
+                                // A newer read replaced the controls: act by point, as before.
+                                Some(ui) if wanted != read => crate::uia_panel::act_at(ui, at.0, at.1, focus),
+                                Some(ui) => {
+                                    let window = WindowId(read_window);
+                                    crate::uia_panel::act_held(ui, &mut held, index, focus, &mut |held| {
+                                        held.clear();
+                                        crate::uia_panel::screen_elements(ui, window, held);
+                                    })
+                                }
+                                None => crate::uia_panel::Pressed::No,
+                            };
+                            let _ = reply.send(done);
                         }
                         Request::Act(x, y, focus, reply) => {
                             let done = ensure_automation(&mut automation)
                                 .map(|ui| crate::uia_panel::act_at(ui, x, y, focus))
                                 .unwrap_or(crate::uia_panel::Pressed::No);
                             let _ = reply.send(done);
+                        }
+                        Request::Ocr(rect, reply) => {
+                            let _ = ensure_automation(&mut automation); // COM is set up for WinRT too
+                            let _ = reply.send(crate::ocr::read(rect));
                         }
                         Request::EditableFocus(reply) => {
                             let _ = reply.send(worker_editable_focus(&mut automation).unwrap_or(None));
@@ -217,13 +249,35 @@ impl FieldReader {
         answer.recv_timeout(timeout).unwrap_or_default()
     }
 
-    /// The visible controls of `window` with their places (see `uia_panel::screen_elements`).
-    pub fn screen_elements(&self, window: WindowId, timeout: Duration) -> Vec<crate::uia_panel::UiElement> {
+    /// The visible controls of `window` with their places (see `uia_panel::screen_elements`), and
+    /// the number of this read for [`FieldReader::act_held`].
+    pub fn screen_elements(&self, window: WindowId, timeout: Duration) -> (u64, Vec<crate::uia_panel::UiElement>) {
         let (reply, answer) = mpsc::channel();
         if !self.ask(Request::Elements(window.0, reply), timeout) {
+            return (0, Vec::new());
+        }
+        answer.recv_timeout(timeout).unwrap_or_default()
+    }
+
+    /// The words on screen in `rect` (left, top, right, bottom), read with Windows' OCR from one
+    /// screenshot (see `ocr::read`). Empty when nothing could be read in time.
+    pub fn ocr(&self, rect: (i32, i32, i32, i32), timeout: Duration) -> Vec<crate::ocr::OcrText> {
+        let (reply, answer) = mpsc::channel();
+        if !self.ask(Request::Ocr(rect, reply), timeout) {
             return Vec::new();
         }
         answer.recv_timeout(timeout).unwrap_or_default()
+    }
+
+    /// Press (or, with `focus`, focus) control `index` of read `read` without the mouse, after
+    /// checking it has not moved (see `uia_panel::act_held`). When a newer read replaced it, the
+    /// control at `at` (its centre) is pressed instead.
+    pub fn act_held(&self, read: u64, index: usize, at: (i32, i32), focus: bool, timeout: Duration) -> crate::uia_panel::Pressed {
+        let (reply, answer) = mpsc::channel();
+        if !self.ask(Request::ActHeld { read, index, at, focus, reply }, timeout) {
+            return crate::uia_panel::Pressed::No;
+        }
+        answer.recv_timeout(timeout).unwrap_or(crate::uia_panel::Pressed::No)
     }
 
     /// Press (or, with `focus`, focus) the control at `(x, y)` without the mouse (see `uia_panel::act_at`).

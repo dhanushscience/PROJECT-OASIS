@@ -320,6 +320,20 @@ pub struct UiElement {
     pub rect: (i32, i32, i32, i32),
     pub focused: bool,
     pub selected: bool,
+    /// The text in a text box (Edit, ComboBox: at most 500 characters) or a document (its text, at
+    /// most 2,000); never a password field's (those are not listed at all).
+    pub value: Option<String>,
+    /// Its place in the [`Held`] list of the same read.
+    pub index: usize,
+}
+
+/// A control kept from a read, so screen control presses this very control later.
+pub struct Held {
+    pub element: IUIAutomationElement,
+    /// Its rectangle as read (not clipped), for the check that it has not moved.
+    pub rect: (i32, i32, i32, i32),
+    pub name: String,
+    pub role: String,
 }
 
 /// Most controls read from one window.
@@ -331,8 +345,9 @@ const MAX_ELEMENT_DEPTH: usize = 60;
 /// The visible, enabled controls of `window`. The tree is walked one level per call, and a branch
 /// that lies outside the window is never opened: WhatsApp keeps its whole chat history in the tree
 /// (31,000 controls, 15 s to read in one go; owner's PC 2026-12-15). Password fields are left out.
+/// Each control found is also put in `held`, at its `index`.
 #[allow(unsafe_code)]
-pub fn screen_elements(ui: &IUIAutomation, window: WindowId) -> Vec<UiElement> {
+pub fn screen_elements(ui: &IUIAutomation, window: WindowId, held: &mut Vec<Held>) -> Vec<UiElement> {
     use windows::Win32::UI::Accessibility::*;
     // SAFETY: calls on live COM objects of this thread; any failure gives an empty or shorter list.
     unsafe {
@@ -384,12 +399,33 @@ pub fn screen_elements(ui: &IUIAutomation, window: WindowId) -> Vec<UiElement> {
                     .ok()
                     .and_then(|v| bool::try_from(&v).ok())
                     .unwrap_or(false);
+                let name = e.CachedName().map(|s| s.to_string()).unwrap_or_default();
+                let role = e.CachedControlType().map(|t| control_type_name(t.0).to_string()).unwrap_or_default();
+                // Read after the cached walk, for text boxes only: screen control checks what it typed.
+                // A document's value is its address: its text is read instead (a mail body in Proton).
+                let value = match role.as_str() {
+                    "Edit" | "ComboBox" => e
+                        .GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId)
+                        .ok()
+                        .and_then(|p| p.CurrentValue().ok())
+                        .map(|v| v.to_string().chars().take(500).collect::<String>()),
+                    "Document" => e
+                        .GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId)
+                        .ok()
+                        .and_then(|p| p.DocumentRange().ok())
+                        .and_then(|r| r.GetText(2000).ok())
+                        .map(|v| v.to_string()),
+                    _ => None,
+                };
+                held.push(Held { element: e.clone(), rect, name: name.clone(), role: role.clone() });
                 out.push(UiElement {
-                    name: e.CachedName().map(|s| s.to_string()).unwrap_or_default(),
-                    role: e.CachedControlType().map(|t| control_type_name(t.0).to_string()).unwrap_or_default(),
+                    name,
+                    role,
                     rect: clip(rect, frame),
                     focused: yes(e.CachedHasKeyboardFocus()),
                     selected,
+                    value,
+                    index: held.len() - 1,
                 });
             }
             // Pushed in reverse, so the walk goes on in screen order.
@@ -399,31 +435,95 @@ pub fn screen_elements(ui: &IUIAutomation, window: WindowId) -> Vec<UiElement> {
     }
 }
 
-/// How [`act_at`] pressed a control.
+/// How screen control's press went.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Pressed {
-    /// Through UI Automation: the pointer never moved.
-    Invoked,
-    /// The text box has the keyboard focus.
-    Focused,
+    /// Through UI Automation, the pointer never moved: `invoke`, `toggle`, `expand`, `collapse`,
+    /// `default`, `select` or `focus`. `moved`: the control had moved since the read and was found
+    /// again by its role and name.
+    By { via: &'static str, moved: bool },
+    /// The control is no longer in the window: nothing was done.
+    Gone,
     /// It offers no way to be pressed: the caller clicks with the pointer instead.
     No,
 }
 
-/// Press the control at screen point `(x, y)` without the mouse: its Invoke, Toggle or default
-/// action, trying the control and then up to two parents (a click on a chat's name text should
-/// press the chat). `focus`: give it the keyboard focus instead (a text box to type into).
+/// Press (or focus) the control at screen point `(x, y)` without the mouse. Used when the control
+/// is not held from a read; [`act_held`] is better (the point can hold another control).
 #[allow(unsafe_code)]
 pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
     use windows::Win32::Foundation::POINT;
+    // SAFETY: a plain call on a live COM object of this thread.
+    let Ok(element) = (unsafe { ui.ElementFromPoint(POINT { x, y }) }) else { return Pressed::No };
+    by(act_on(ui, &element, focus), false)
+}
+
+fn by(via: Option<&'static str>, moved: bool) -> Pressed {
+    via.map_or(Pressed::No, |via| Pressed::By { via, moved })
+}
+
+/// Press (or focus) `held[index]`, first checking it is still where and what it was read as (owner
+/// plan E7). When it moved or changed, the window is read again (`reread`, which refills `held`)
+/// and the control with the same role and name nearest its old place is used; none: [`Pressed::Gone`].
+#[allow(unsafe_code)]
+pub fn act_held(ui: &IUIAutomation, held: &mut Vec<Held>, index: usize, focus: bool, reread: &mut dyn FnMut(&mut Vec<Held>)) -> Pressed {
+    let Some(h) = held.get(index) else { return Pressed::Gone };
+    // SAFETY: plain reads on a live element; a failure counts as changed.
+    let same = unsafe {
+        let rect = h.element.CurrentBoundingRectangle().ok().map(|r| (r.left, r.top, r.right, r.bottom));
+        let name = h.element.CurrentName().ok().map(|n| n.to_string());
+        rect.is_some_and(|r| near(r, h.rect)) && name.as_deref() == Some(h.name.as_str())
+    };
+    if same {
+        let element = h.element.clone();
+        return by(act_on(ui, &element, focus), false);
+    }
+    let (role, name, old) = (h.role.clone(), h.name.clone(), h.rect);
+    reread(held);
+    let found = rematch(held.iter().map(|h| (h.role.as_str(), h.name.as_str(), h.rect)), &role, &name, old);
+    match found {
+        Some(i) => {
+            let element = held[i].element.clone();
+            by(act_on(ui, &element, focus), true)
+        }
+        None => Pressed::Gone,
+    }
+}
+
+/// Within a pixel: the control has not moved.
+fn near(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+    (a.0 - b.0).abs() <= 1 && (a.1 - b.1).abs() <= 1 && (a.2 - b.2).abs() <= 1 && (a.3 - b.3).abs() <= 1
+}
+
+/// The control with this role and name nearest `old` (a list that scrolled moves its rows).
+fn rematch<'a>(items: impl Iterator<Item = (&'a str, &'a str, (i32, i32, i32, i32))>, role: &str, name: &str, old: (i32, i32, i32, i32)) -> Option<usize> {
+    let centre = |r: (i32, i32, i32, i32)| (i64::from(r.0 + r.2) / 2, i64::from(r.1 + r.3) / 2);
+    let (ox, oy) = centre(old);
+    items
+        .enumerate()
+        .filter(|(_, (r, n, _))| *r == role && *n == name)
+        .min_by_key(|(_, (_, _, rect))| {
+            let (x, y) = centre(*rect);
+            (x - ox).pow(2) + (y - oy).pow(2)
+        })
+        .map(|(i, _)| i)
+}
+
+/// Press `element` through UI Automation, or give it the keyboard focus. Pattern order: Invoke,
+/// Toggle, Expand/Collapse, the default action, then Select (last: on a list row it may only mark
+/// the row, not open it). A control with none of them passes the press to up to two parents (a
+/// click on a chat's name text should press the chat). Returns how, or `None`.
+#[allow(unsafe_code)]
+fn act_on(ui: &IUIAutomation, element: &IUIAutomationElement, focus: bool) -> Option<&'static str> {
     use windows::Win32::UI::Accessibility::*;
     // SAFETY: calls on live COM objects of this thread; each failure moves on to the next way.
     unsafe {
-        let Ok(mut element) = ui.ElementFromPoint(POINT { x, y }) else { return Pressed::No };
         if focus {
-            if element.SetFocus().is_err() {
-                return Pressed::No;
-            }
+            // Focusing a control inside WhatsApp's page through its own element can bring the page's
+            // window (msedgewebview2) in front, and keys sent then reach nothing (measured
+            // 2026-12-16). The window that was in front is put back once the focus is in.
+            let before = crate::window::foreground_window();
+            element.SetFocus().ok()?;
             // Web apps move their caret a moment later (WhatsApp: the first paste after a focus was
             // lost, owner test 2026-12-16). Done only once the focus reads back on this box.
             let rect = element.CurrentBoundingRectangle().ok();
@@ -431,24 +531,43 @@ pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
                 std::thread::sleep(Duration::from_millis(50));
                 let here = ui.GetFocusedElement().ok().and_then(|f| f.CurrentBoundingRectangle().ok());
                 if rect.is_some() && here == rect {
-                    return Pressed::Focused;
+                    if let Some(before) = before.filter(|&b| crate::window::foreground_window() != Some(b)) {
+                        crate::focus::activate(before);
+                    }
+                    return Some("focus");
                 }
             }
-            return Pressed::No;
+            return None;
         }
-        let Ok(walker) = ui.ControlViewWalker() else { return Pressed::No };
+        let walker = ui.ControlViewWalker().ok()?;
+        let mut element = element.clone();
         for _ in 0..3 {
             if element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(UIA_InvokePatternId).is_ok_and(|p| p.Invoke().is_ok()) {
-                return Pressed::Invoked;
+                return Some("invoke");
             }
             if element.GetCurrentPatternAs::<IUIAutomationTogglePattern>(UIA_TogglePatternId).is_ok_and(|p| p.Toggle().is_ok()) {
-                return Pressed::Invoked;
+                return Some("toggle");
+            }
+            if let Ok(p) = element.GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId) {
+                let open = p.CurrentExpandCollapseState().is_ok_and(|s| s == ExpandCollapseState_Expanded || s == ExpandCollapseState_PartiallyExpanded);
+                if open && p.Collapse().is_ok() {
+                    return Some("collapse");
+                }
+                if !open && p.Expand().is_ok() {
+                    return Some("expand");
+                }
             }
             if element
                 .GetCurrentPatternAs::<IUIAutomationLegacyIAccessiblePattern>(UIA_LegacyIAccessiblePatternId)
-                .is_ok_and(|p| p.CurrentDefaultAction().is_ok_and(|a| !a.is_empty()) && p.DoDefaultAction().is_ok())
+                .is_ok_and(|p| p.CurrentDefaultAction().is_ok_and(|a| is_press_action(&a.to_string())) && p.DoDefaultAction().is_ok())
             {
-                return Pressed::Invoked;
+                return Some("default");
+            }
+            // A list row's Select only marks it: WhatsApp's chat rows accept it and open nothing
+            // (owner test 2026-12-16). Rows get the pointer click; tabs and the like are selected.
+            let row = element.CurrentControlType().is_ok_and(|t| t == UIA_DataItemControlTypeId || t == UIA_ListItemControlTypeId);
+            if !row && element.GetCurrentPatternAs::<IUIAutomationSelectionItemPattern>(UIA_SelectionItemPatternId).is_ok_and(|p| p.Select().is_ok()) {
+                return Some("select");
             }
             match walker.GetParentElement(&element) {
                 // Never press a whole page or window for a control that would not press.
@@ -456,8 +575,15 @@ pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
                 _ => break,
             }
         }
-        Pressed::No
+        None
     }
+}
+
+/// Whether a default action presses. WhatsApp's chat rows offer only "Double Click", which it
+/// accepts and ignores (owner test 2026-12-16: "opened the chat (default)", no chat opened): those
+/// get a pointer click instead.
+fn is_press_action(name: &str) -> bool {
+    !name.trim().is_empty() && !name.to_lowercase().contains("double")
 }
 
 /// Whether two rectangles (left, top, right, bottom) share any area.
@@ -481,6 +607,29 @@ mod tests {
         assert!(!overlaps((0, 900, 100, 950), window)); // scrolled below
         assert!(!overlaps((-32000, -32000, -31000, -31000), window)); // minimised
         assert_eq!(clip((900, 700, 1200, 900), window), (900, 700, 1000, 800));
+    }
+
+    #[test]
+    fn a_moved_control_is_found_again_by_role_and_name_nearest_its_old_place() {
+        let items = [
+            ("DataItem", "Anna", (0, 0, 100, 20)),
+            ("Button", "Anna", (0, 95, 100, 115)),
+            ("DataItem", "Anna", (0, 100, 100, 120)),
+            ("DataItem", "Ben", (0, 40, 100, 60)),
+        ];
+        let old = (0, 90, 100, 110);
+        assert_eq!(rematch(items.iter().copied(), "DataItem", "Anna", old), Some(2));
+        assert_eq!(rematch(items.iter().copied(), "DataItem", "Cara", old), None);
+        assert!(near((10, 10, 50, 50), (11, 9, 50, 51)));
+        assert!(!near((10, 10, 50, 50), (10, 12, 50, 52)));
+    }
+
+    #[test]
+    fn a_double_click_default_action_is_not_a_press() {
+        assert!(is_press_action("Press"));
+        assert!(is_press_action("Jump"));
+        assert!(!is_press_action("Double Click"));
+        assert!(!is_press_action(" "));
     }
 
     #[test]

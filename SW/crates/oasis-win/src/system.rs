@@ -58,10 +58,30 @@ impl Drop for Owned {
 /// Whether this process has administrator rights right now.
 #[allow(unsafe_code)]
 pub fn is_elevated() -> bool {
+    // SAFETY: the pseudo-handle of the current process needs no closing.
+    token_elevated(unsafe { GetCurrentProcess() })
+}
+
+/// Whether another program (by process id) runs with administrator rights. Windows does not let a
+/// program without them read or click its windows (owner's Task Manager 2026-12-16: only its frame
+/// could be seen). `false` when it cannot be told.
+#[allow(unsafe_code)]
+pub fn process_elevated(pid: u32) -> bool {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    // SAFETY: plain call; a null handle means no access, and an opened one is closed by `Owned`.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if process.is_null() {
+        return false;
+    }
+    let process = Owned(process);
+    token_elevated(process.0)
+}
+
+#[allow(unsafe_code)]
+fn token_elevated(process: HANDLE) -> bool {
     let mut token: HANDLE = ptr::null_mut();
-    // SAFETY: `token` is a valid out-pointer; the pseudo-handle of the current process needs no
-    // closing.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+    // SAFETY: `token` is a valid out-pointer and `process` a process handle the caller keeps open.
+    if unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) } == 0 {
         return false;
     }
     let token = Owned(token);

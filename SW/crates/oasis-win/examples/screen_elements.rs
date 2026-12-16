@@ -6,7 +6,7 @@ fn main() {
     let reader = oasis_win::uia::FieldReader::new();
     for round in 0..2 {
         let t = std::time::Instant::now();
-        let found = reader.screen_elements(oasis_win::window::WindowId(hwnd), std::time::Duration::from_secs(40));
+        let (_, found) = reader.screen_elements(oasis_win::window::WindowId(hwnd), std::time::Duration::from_secs(40));
         println!("round {round}: {} controls in {} ms", found.len(), t.elapsed().as_millis());
         if round == 1 {
             for e in found.iter().take(60) {

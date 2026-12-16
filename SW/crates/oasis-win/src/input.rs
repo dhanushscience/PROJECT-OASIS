@@ -9,11 +9,14 @@ use std::fmt;
 use std::mem::size_of;
 
 use windows_sys::Win32::Foundation::GetLastError;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetCursorPos, GetSystemMetrics, SetCursorPos, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VK_RETURN,
 };
 
@@ -92,19 +95,55 @@ pub fn click_at(x: i32, y: i32, button: MouseButton) -> Result<(), InputError> {
     send(&[mouse(down), mouse(up)])
 }
 
-/// Click at `(x, y)` and put the pointer back where the user left it.
+/// Click at `(x, y)` and put the pointer back where the user left it. Move, press, release and move
+/// back go to Windows as one batch, which Windows never mixes with the user's own mouse input: a
+/// user moving the mouse at that moment cannot move the click (owner test 2026-12-16).
 #[allow(unsafe_code)]
 pub fn click_and_return(x: i32, y: i32) -> Result<(), InputError> {
     let mut was = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
-    // SAFETY: writes one POINT we own.
-    let known = unsafe { GetCursorPos(&mut was) } != 0;
-    let result = click_at(x, y, MouseButton::Left);
+    // SAFETY: writes one POINT we own; plain metric reads.
+    let (known, desk) = unsafe {
+        (
+            GetCursorPos(&mut was) != 0,
+            [
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            ],
+        )
+    };
+    let at = |x: i32, y: i32, flags| {
+        let (dx, dy) = absolute(x, y, desk);
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: 0,
+                    dwFlags: flags | MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    };
+    let mut batch = vec![at(x, y, 0), at(x, y, MOUSEEVENTF_LEFTDOWN), at(x, y, MOUSEEVENTF_LEFTUP)];
     if known {
-        std::thread::sleep(std::time::Duration::from_millis(30));
-        // SAFETY: plain call.
-        unsafe { SetCursorPos(was.x, was.y) };
+        batch.push(at(was.x, was.y, 0));
     }
-    result
+    send(&batch)
+}
+
+/// Screen pixel `(x, y)` in SendInput's absolute units: 0..=65535 across the whole virtual desktop
+/// `[left, top, width, height]` (a screen left of the main one has negative x).
+fn absolute(x: i32, y: i32, desk: [i32; 4]) -> (i32, i32) {
+    let scale = |v: i32, origin: i32, size: i32| {
+        let span = i64::from(size.max(2) - 1);
+        ((i64::from(v - origin) * 65535 + span / 2) / span).clamp(0, 65535) as i32
+    };
+    (scale(x, desk[0], desk[2]), scale(y, desk[1], desk[3]))
 }
 
 /// What typing `text` takes, in order. Pure, so it can be tested without sending anything.
@@ -196,6 +235,17 @@ fn send(inputs: &[INPUT]) -> Result<(), InputError> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn absolute_units_cover_the_whole_virtual_desktop() {
+        // A 1366-wide screen left of a 1920-wide main screen.
+        let desk = [-1366, 0, 1366 + 1920, 1080];
+        assert_eq!(super::absolute(-1366, 0, desk), (0, 0));
+        assert_eq!(super::absolute(1919, 1079, desk), (65535, 65535));
+        let (x, _) = super::absolute(0, 0, desk);
+        // Pixel 0 of the main screen maps back to itself.
+        assert_eq!((i64::from(x) * (3286 - 1) + 32767) / 65535 - 1366, 0);
+    }
+
     use super::*;
 
     const VK_F24: u16 = 0x87;

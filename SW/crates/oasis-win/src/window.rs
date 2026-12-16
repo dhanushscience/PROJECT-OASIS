@@ -10,9 +10,10 @@ use windows_sys::Win32::System::Threading::{
     OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    EnumChildWindows, EnumWindows, GetForegroundWindow, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible,
+    EnumChildWindows, EnumWindows, GetForegroundWindow, GetLastActivePopup, GetWindowTextLengthW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 
 /// A window handle. Only meaningful while the window exists; every function below tolerates a
 /// handle that has gone.
@@ -32,6 +33,18 @@ pub fn foreground_window() -> Option<WindowId> {
     // SAFETY: no arguments, no preconditions.
     let hwnd = unsafe { GetForegroundWindow() };
     (!hwnd.is_null()).then_some(WindowId(hwnd as isize))
+}
+
+/// The dialog `window` has open (a Save question, a settings box), when there is one: while it is
+/// up, the window behind it is disabled and Windows may still name that one as in front (owner's
+/// Bambu Studio 2026-12-16: "can't read this window" over its Save dialog).
+#[allow(unsafe_code)]
+pub fn open_dialog(window: WindowId) -> Option<WindowId> {
+    // SAFETY: plain calls on a handle; a stale one gives null or the handle back.
+    unsafe {
+        let popup = GetLastActivePopup(window.hwnd());
+        (!popup.is_null() && popup != window.hwnd() && IsWindowVisible(popup) != 0 && IsWindowEnabled(popup) != 0).then_some(WindowId(popup as isize))
+    }
 }
 
 /// The window's title; empty if it has none or is gone.
@@ -190,6 +203,16 @@ pub fn is_shell_window(window: WindowId) -> bool {
     let len = unsafe { GetClassNameW(window.hwnd(), class.as_mut_ptr(), class.len() as i32) };
     let class = String::from_utf16_lossy(&class[..len.max(0) as usize]);
     matches!(class.as_str(), "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd")
+}
+
+/// The desktop's window ("Program Manager"), which holds its icons.
+#[allow(unsafe_code)]
+pub fn desktop_window() -> Option<WindowId> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW;
+    let class: Vec<u16> = "Progman\0".encode_utf16().collect();
+    // SAFETY: `class` is a NUL-terminated UTF-16 string alive for the call; no title is given.
+    let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
+    (!hwnd.is_null()).then_some(WindowId(hwnd as isize))
 }
 
 /// Ask every titled, visible top-level window of the program named `process` to close, as its own
