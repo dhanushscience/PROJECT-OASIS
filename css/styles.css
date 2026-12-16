@@ -190,6 +190,28 @@ body {
 
 .nav-cta-short { display: none; }
 
+/* GitHub mark beside Download: where visitors star the repo */
+.nav-gh {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-right: 10px;
+  border-radius: 999px;
+  color: var(--version);
+  border: 1px solid rgba(74, 144, 196, 0.22);
+  background: rgba(255, 255, 255, 0.7);
+  transition: border-color 0.2s ease, background 0.2s ease, transform 0.2s ease;
+}
+
+.nav-gh:hover { border-color: rgba(74, 144, 196, 0.4); background: rgba(255, 255, 255, 0.92); transform: translateY(-1px); }
+
+@media (max-width: 780px) {
+  .nav-gh { width: 32px; height: 32px; margin-right: 6px; }
+  .nav-gh svg { width: 16px; height: 16px; }
+}
+
 /* Workbench */
 .workbench { position: relative; }
 
