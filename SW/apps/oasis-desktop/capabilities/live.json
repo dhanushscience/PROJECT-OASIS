@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "live",
+  "description": "Live mode's character at the top of the screen: listen to engine events.",
+  "windows": ["live"],
+  "permissions": ["core:default"]
+}

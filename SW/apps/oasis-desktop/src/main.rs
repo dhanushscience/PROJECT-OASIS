@@ -13,6 +13,7 @@
 mod fixes;
 mod fixes_core;
 mod hud;
+mod live;
 mod overlay;
 mod settings_view;
 mod system;
@@ -249,6 +250,7 @@ fn start_engine(app: &AppHandle, hold_keys: bool) -> Result<EngineHandle, String
         analytics::on_engine_event(&event);
         onboarding::on_engine_event(&events, &event);
         hud::on_engine_event(&events, &event);
+        live::on_engine_event(&events, &event);
         // 20 times a second while recording, for the HUD pill's bars only: sent to that window alone,
         // so the others are not woken.
         if matches!(event, oasis_engine::EngineEvent::VoiceLevel { .. }) {
@@ -386,6 +388,9 @@ fn main() {
             voice::screen_control_recent,
             voice::screen_control_verdict,
             voice::screen_control_status,
+            voice::planner_key_status,
+            voice::set_planner_key,
+            voice::planner_models,
             voice::history_audio,
             voice::history_delete,
             voice::history_delete_all,
@@ -526,6 +531,7 @@ fn main() {
                 .unwrap_or_else(|| "right".to_string());
             overlay::create(app.handle(), saved, &dock)?;
             hud::create(app.handle())?;
+            live::create(app.handle())?;
             voice::watch_microphones(app.handle());
             #[cfg(windows)]
             follow_the_screen_in_use(app.handle().clone());

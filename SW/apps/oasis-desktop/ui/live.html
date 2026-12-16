@@ -1,0 +1,121 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OASIS Live</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  /* Live mode's character, at the top middle of the screen (live.rs places the window). Same face,
+     colours and edge as the HUD at the bottom, so it reads as the same OASIS. */
+  :root {
+    --accent: #F15025;
+    --ink: #161D1F; --muted: #5d676b;
+    --ease: cubic-bezier(.2, .8, .3, 1);
+    --face: #fff;
+    --edge: 1.5px solid color-mix(in srgb, var(--accent) 65%, #fff);
+    --lift: 0 3px 10px rgba(15, 20, 40, .22), 0 1px 2px rgba(15, 20, 40, .14);
+  }
+  :root[data-theme='dark'] {
+    --accent: #FF5A1F; --ink: #EDEDED; --muted: #a3a3a3;
+    --face: linear-gradient(180deg, #262626, #1A1A1A);
+    --edge: 1px solid #333;
+    --lift: inset 0 1px 0 rgba(255, 255, 255, .07), 0 6px 18px rgba(0, 0, 0, .55), 0 1px 2px rgba(0, 0, 0, .5);
+  }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
+    font-family: "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  body { display: flex; align-items: flex-start; justify-content: center; padding-top: 4px; box-sizing: border-box; }
+
+  #bar { box-sizing: border-box; height: 52px; padding: 0 16px 0 6px; border-radius: 999px;
+    display: flex; align-items: center; gap: 10px; background: var(--face); border: var(--edge); box-shadow: var(--lift);
+    animation: drop .25s var(--ease); transition: border-color .2s var(--ease); }
+  @keyframes drop { from { opacity: 0; transform: translateY(-8px) scale(.96); } }
+  #word { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
+  #word small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+  .dots i { display: inline-block; width: 3px; height: 3px; margin-left: 2px; border-radius: 50%; background: currentColor; vertical-align: middle; opacity: .25; }
+
+  /* the face: a light disc with two eyes, and a ring that only some phases use */
+  #me { position: relative; width: 40px; height: 40px; flex: none; }
+  #me svg { display: block; width: 40px; height: 40px; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35)); }
+  #ring { position: absolute; inset: -3px; border-radius: 50%; border: 2.5px solid transparent; }
+  .eyes, .blink { transform-box: fill-box; transform-origin: center; }
+  .blink { animation: blink 4.5s ease-in-out 1.2s infinite; }
+  @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.12); } }
+
+  /* listening: breathing slowly, blinking now and then */
+  .listening #me svg { animation: breathe 3s ease-in-out infinite; }
+  @keyframes breathe { 50% { transform: scale(1.04); } }
+
+  /* hearing: the ring pulses with the voice and the eyes look straight at you */
+  .hearing #ring { border-color: var(--accent); animation: pulse .9s ease-out infinite; }
+  .hearing .eyes { transform: translateY(1px) scaleY(1.08); }
+  @keyframes pulse { 0% { transform: scale(.92); opacity: 1; } 100% { transform: scale(1.18); opacity: 0; } }
+
+  /* thinking: the eyes look up and about, the dots fill in turn */
+  .thinking .eyes { animation: ponder 1.6s ease-in-out infinite; }
+  @keyframes ponder { 0%, 100% { transform: translate(-5px, -4px); } 50% { transform: translate(6px, -5px); } }
+  .thinking .dots i { animation: dot 1.2s ease-in-out infinite; }
+  .thinking .dots i:nth-child(2) { animation-delay: .2s; }
+  .thinking .dots i:nth-child(3) { animation-delay: .4s; }
+  @keyframes dot { 30% { opacity: 1; } 60%, 100% { opacity: .25; } }
+
+  /* working: a ring turns round the face, the eyes look down at the work */
+  .working #ring { border-color: var(--accent) transparent transparent transparent; animation: turn .9s linear infinite; }
+  .working .eyes { transform: translateY(5px); }
+  @keyframes turn { to { transform: rotate(360deg); } }
+
+  /* asking: eyes wide, a small nod, the edge in the accent colour */
+  .asking #bar { border-color: var(--accent); }
+  .asking .eyes { transform: scaleY(1.25); }
+  .asking #me svg { animation: nod 1.4s ease-in-out infinite; }
+  @keyframes nod { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-7deg); } 75% { transform: rotate(7deg); } }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+</style>
+</head>
+<body class="listening">
+  <div id="bar" role="status" aria-live="polite">
+    <div id="me" aria-hidden="true">
+      <svg viewBox="0 0 104 104"><circle cx="52" cy="52" r="50" fill="#F4FAFD"/>
+        <g class="eyes"><g class="blink"><ellipse cx="38" cy="44" rx="5.1" ry="12.5" fill="#1E1E1E"/><ellipse cx="66" cy="44" rx="5.1" ry="12.5" fill="#1E1E1E"/></g></g>
+      </svg>
+      <span id="ring"></span>
+    </div>
+    <div id="word">Listening<small>Live mode is on</small></div>
+  </div>
+<script>
+  const { listen } = window.__TAURI__.event;
+  // What each phase says. Short: it is read at a glance, at the edge of the screen.
+  const WORDS = {
+    listening: ['Listening', 'Live mode is on'],
+    hearing: ['Hearing you', 'Keep talking'],
+    thinking: ['Thinking', ''],
+    working: ['Working', 'One thing at a time'],
+    asking: ['Your answer?', 'Say run or cancel'],
+  };
+  const word = document.getElementById('word');
+  function show(phase) {
+    const [big, small] = WORDS[phase] || WORDS.listening;
+    document.body.className = phase in WORDS ? phase : 'listening';
+    word.innerHTML = '';
+    word.append(big);
+    if (phase === 'thinking') {
+      const dots = document.createElement('span');
+      dots.className = 'dots';
+      dots.innerHTML = '<i></i><i></i><i></i>';
+      word.append(dots);
+    }
+    if (small) { const s = document.createElement('small'); s.textContent = small; word.append(s); }
+  }
+  function theme() {
+    let t = null;
+    try { t = localStorage.getItem('oasis-theme'); } catch (_) { /* blocked storage: follow Windows */ }
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  }
+  theme();
+  window.addEventListener('storage', (e) => { if (e.key === 'oasis-theme' || e.key === null) theme(); });
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+  listen('engine-event', ({ payload: e }) => { if (e.type === 'live' && e.phase !== 'off') show(e.phase); });
+</script>
+</body>
+</html>

@@ -256,13 +256,19 @@ fn set_admin_blocking(app: &AppHandle, on: bool) -> Result<SystemStatus, String>
     })?;
     let done = if on {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        if !win::admin_mode_allowed(&exe) {
+            return Err(format!(
+                "Administrator mode is only for OASIS installed under Program Files. This copy runs from {}, a folder other programs can write to, so it would let them borrow administrator rights.",
+                exe.parent().map_or(String::new(), |d| d.display().to_string())
+            ));
+        }
         win::install_admin_task(&paths, &exe, start_at_sign_in)
     } else {
         win::remove_admin_task(&paths)
     };
     if !done {
         return Err(if on {
-            "Administrator mode was not turned on: the approval was declined, Windows refused, or OASIS is not installed under Program Files (a folder you can write to would let other programs borrow administrator rights)."
+            "Administrator mode was not turned on: the approval was declined or Windows refused."
         } else {
             "Administrator mode was not turned off: the approval was declined or Windows refused."
         }

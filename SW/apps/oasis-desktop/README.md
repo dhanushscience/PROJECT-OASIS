@@ -2,7 +2,7 @@
 
 ## Overview
 
-**What:** the program users run. A tray icon, the main window (Profiles, Quick Launch, Voice and
+**What:** the program users run. A tray icon, the main window (Profiles, Quick Launch, Voice, Screen control and
 Insights sections, with Settings as a pop-up), the always-on-top **overlay** (pad bars and button
 labels), the **HUD** (listening pill, close question, "save this word?"), the first-run **welcome**
 window with its caption panel (Getting Started), and the engine behind them. It replaces

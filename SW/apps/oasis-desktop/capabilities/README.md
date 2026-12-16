@@ -9,6 +9,7 @@ Tauri 2 capability files: what each web window is allowed to do. Contains JSON o
 - `welcome.json` (identifier `welcome`, window `welcome`): `core:default`, `allow-start-dragging`, `allow-close`; the first-run window, with no minimise or maximise.
 - `guide.json` (identifier `guide`, window `guide`): `core:default` only; the caption panel over other programs only listens.
 - `hud.json` (identifier `hud`, window `hud`): `core:default` only; the listening pill and close question only listen.
+- `live.json` (identifier `live`, window `live`): `core:default` only; live mode's character at the top of the screen only listens.
 
 ## Invariants
 - Window labels must match `main` (tauri.conf.json), `overlay` (`overlay::LABEL`), `hud` (`hud::LABEL`), `welcome` and `guide` (`onboarding::WELCOME`, `onboarding::PANEL`); all but `main` are created in code.

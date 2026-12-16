@@ -68,9 +68,10 @@ impl Mode {
             Mode::Pill => (130.0, 64.0),
             Mode::Locked => (200.0, 64.0),
             Mode::Ready => (260.0, 64.0),
-            Mode::Close | Mode::Hidden => (480.0, 90.0),
+            // Room for OASIS's face beside the question bar (owner 2026-12-16).
+            Mode::Close | Mode::Hidden => (560.0, 90.0),
             Mode::Learn => (340.0, 130.0),
-            Mode::Mic | Mode::Note => (480.0, 90.0),
+            Mode::Mic | Mode::Note => (560.0, 90.0),
             Mode::Out => (480.0, 130.0), // room for the "not sure" pill and the choices pill under it
         }
     }

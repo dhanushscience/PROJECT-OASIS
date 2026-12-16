@@ -62,13 +62,14 @@
   .round.ok:hover { background: color-mix(in srgb, var(--ok) 30%, transparent); }
   .round.no:hover { background: color-mix(in srgb, var(--no) 28%, transparent); }
 
-  /* ---- "Close this app?": the same white bar, in the same place, a little taller. Mr. Science stands
-     on its bottom edge and rises out of the top. */
-  #close { position: relative; box-sizing: border-box; height: 44px; padding: 0 6px 0 62px; border-radius: 999px;
+  /* ---- "Close this app?": the same white bar, in the same place, a little taller. OASIS's face (the
+     pointer character; Mr. Science stays in onboarding only) stands outside the bar, at its left, with
+     no ring: just the face and the box (owner 2026-12-16). */
+  #close { position: relative; box-sizing: border-box; height: 44px; margin-left: 58px; padding: 0 6px 0 18px; border-radius: 999px;
     display: flex; align-items: center; gap: 10px; color: var(--ink); white-space: nowrap;
     background: var(--face); border: var(--edge); box-shadow: var(--lift);
     animation: rise .2s var(--ease); }
-  #close .sci { position: absolute; left: 12px; bottom: 3px; line-height: 0; }
+  #close .sci { position: absolute; left: -58px; top: 50%; transform: translateY(-50%); line-height: 0; }
   #close .q { margin: 0; font-size: 13px; font-weight: 500; }
   #close .q { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
   #close .q b { font-weight: 800; }
@@ -84,10 +85,18 @@
 
   /* ---- A command that did not run ("Nothing is selected", "no app called …"): the same bar, words
      only, gone after a few seconds. Clicks pass through it. */
-  #note { position: relative; box-sizing: border-box; min-height: 44px; max-width: 460px; padding: 6px 18px 6px 62px; border-radius: 22px;
+  #note { position: relative; box-sizing: border-box; min-height: 44px; max-width: 460px; margin-left: 58px; padding: 6px 18px; border-radius: 22px;
     display: flex; align-items: center; color: var(--ink); background: var(--face); border: var(--edge); box-shadow: var(--lift);
     animation: rise .2s var(--ease); }
-  #note .sci { position: absolute; left: 12px; bottom: 3px; line-height: 0; }
+  #note .sci { position: absolute; left: -58px; top: 50%; transform: translateY(-50%); line-height: 0; }
+  /* No ring; a soft shadow keeps the light face visible on a white page. */
+  .face { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35)); }
+  /* The face: it glances at the words and buttons when it appears, then blinks now and then. */
+  .face .look { animation: look .9s var(--ease) .15s both; }
+  .face .blink { transform-box: fill-box; transform-origin: center; animation: blink 4.5s ease-in-out 1.2s infinite; }
+  @keyframes look { 0% { transform: translateX(-7px); } 60% { transform: translateX(9px); } 100% { transform: translateX(6px); } }
+  @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.12); } }
+  @media (prefers-reduced-motion: reduce) { .face .look, .face .blink { animation: none; } }
   #note .q { margin: 0; font-size: 13px; font-weight: 500; line-height: 1.3;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
@@ -273,11 +282,14 @@
   }));
   // The app's theme (saved by the main window, shared by every OASIS window): light, dark, or follow
   // Windows. A change there reaches this window as a storage event; a Windows switch as a media change.
-  // Mr. Science keeps his dark outline in both themes: the light one read as a white sticker edge on the dark bar.
-  import('./mrscience.js').then((m) => {
-    close.querySelector('.sci').innerHTML = m.svg('light', 3);
-    note.querySelector('.sci').innerHTML = m.svg('light', 3);
-  }).catch(() => {});
+  // OASIS's face, the same character as the screen-control pointer (owner's Cursor.svg): a light face
+  // with two dark eyes, outside the bar and with no ring. Mr. Science stays in onboarding only.
+  const FACE = '<svg class="face" viewBox="0 0 104 104" width="48" height="48" role="img" aria-label="OASIS">'
+    + '<circle cx="52" cy="52" r="50" fill="#F4FAFD"/>'
+    + '<g class="look"><g class="blink"><ellipse cx="31" cy="42" rx="5.1" ry="12.5" fill="#1E1E1E"/>'
+    + '<ellipse cx="64" cy="42" rx="5.1" ry="12.5" fill="#1E1E1E"/></g></g></svg>';
+  // Drawn again each time a bar shows, so the glance plays for each question.
+  const face = (bar) => { bar.querySelector('.sci').innerHTML = FACE; };
   function theme() {
     let t = null;
     try { t = localStorage.getItem('oasis-theme'); } catch (_) { /* blocked storage: follow Windows */ }
@@ -373,6 +385,7 @@
     out.hidden = true;
     note.querySelector('.q').textContent = text;
     pill.hidden = true;
+    face(note);
     note.hidden = false;
     clearTimeout(noteTimer);
     noteTimer = setTimeout(() => { note.hidden = true; }, 4000);
@@ -399,6 +412,7 @@
       const [a, b] = close.querySelectorAll('.k u');
       a.textContent = e.close != null ? 'Close' : 'Run';
       b.textContent = e.close != null ? 'Keep' : 'Cancel';
+      face(close);
       close.hidden = false;
       pill.hidden = true;
       note.hidden = true;

@@ -20,6 +20,7 @@
   import QuickLaunchScreen from './components/QuickLaunchScreen.svelte';
   import VoiceScreen from './components/VoiceScreen.svelte';
   import InsightsScreen from './components/InsightsScreen.svelte';
+  import ScreenControlScreen from './components/ScreenControlScreen.svelte';
   import { startStatus } from './status.svelte.js';
   import { startPad } from './pad.svelte.js';
   import { startActivity } from './activity.svelte.js';
@@ -30,6 +31,7 @@
     { id: 'profiles', name: 'Profiles' },
     { id: 'quick-launch', name: 'Quick Launch' },
     { id: 'voice', name: 'Voice' },
+    { id: 'screen', name: 'Screen control' },
     { id: 'insights', name: 'Insights' },
     { id: '' },
     { id: 'settings', name: 'Settings' },
@@ -102,6 +104,16 @@
           <div class="voicetalk"><VoiceScreen part="talk" /></div>
         </div>
         <VoiceScreen />
+      </section>
+
+      <section class="panel tight {pos('screen')}" aria-label="Screen control" inert={current !== 'screen'}>
+        <div class="lab">Section</div>
+        <div class="titlerow">
+          <h1>Screen control</h1>
+          <p>Say what to do in the window in front: click, open, type, search, arrange windows, send a message or write an email. OASIS reads the buttons Windows shows it, never a recording of your screen.</p>
+          <div class="voicetalk"><ScreenControlScreen part="status" active={current === 'screen'} /></div>
+        </div>
+        <ScreenControlScreen part="home" active={current === 'screen'} />
       </section>
 
       <section class="panel tight {pos('insights')}" aria-label="Insights" inert={current !== 'insights'}>

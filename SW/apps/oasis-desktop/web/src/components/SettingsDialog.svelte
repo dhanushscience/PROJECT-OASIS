@@ -16,6 +16,7 @@
   import FieldCards from './FieldCards.svelte';
   import AccountsCards from './AccountsCards.svelte';
   import SystemCard from './SystemCard.svelte';
+  import ScreenControlScreen from './ScreenControlScreen.svelte';
   import { fields, loadFields } from '../fields.svelte.js';
   import { activity, describe } from '../activity.svelte.js';
   import { status } from '../status.svelte.js';
@@ -48,6 +49,7 @@
     { id: 'input', name: 'Pad & keys', about: 'How you press the three buttons: the OASIS interface, keyboard keys, or other ways. At least one stays on.', icon: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8h.01M12 12h.01M12 16h.01' },
     { id: 'voice', name: 'Voice', about: 'How a recording is turned into text and tidied, and what voice commands may do.', icon: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4' },
     { id: 'models', name: 'Voice models', about: 'The speech and polish models on this PC, and which set it uses.', icon: 'M4 7h16v10H4zM8 7V4M16 7V4M8 20v-3M16 20v-3M9 11h6v2H9z' },
+    { id: 'screen', name: 'Screen control', about: 'What OASIS may do in the window in front when you speak, and how it shows where it acts.', icon: 'M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5' },
     { id: 'overlay', name: 'Overlay & look', about: 'The three bars on your screen and how OASIS itself looks.', icon: 'M3 5h18v11H3zM8 20h8M12 16v4' },
     { id: 'gestures', name: 'Gestures', about: 'Pad gestures that work in every program.', icon: 'M9 11V5a2 2 0 0 1 4 0v6M13 10V8a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7 5 5 0 0 1-4.5-2.8L4 14a2 2 0 0 1 3.4-2L9 14' },
     { id: 'extension', name: 'Browser extension', about: 'Install the extension in your browser, see if it is connected, and the YouTube gestures it serves.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18' },
@@ -253,6 +255,7 @@
           <div class="pane" bind:this={panes.input} hidden={current.id !== 'input'}><InputScreen /></div>
           <div class="pane" bind:this={panes.voice} hidden={current.id !== 'voice'}><VoiceScreen part="settings" /><LearnedCard active={settingsUi.open && current.id === 'voice'} /><SmartTypingCard active={settingsUi.open && current.id === 'voice'} /></div>
           <div class="pane" bind:this={panes.models} hidden={current.id !== 'models'}><ModelsCard /></div>
+          <div class="pane" bind:this={panes.screen} hidden={current.id !== 'screen'}><ScreenControlScreen part="settings" /></div>
           <div class="pane" bind:this={panes.overlay} hidden={current.id !== 'overlay'}><OverlayScreen /><AppearanceCard /></div>
           <div class="pane legacy" bind:this={panes.gestures} hidden={current.id !== 'gestures'}><FieldCards host="gestures" /></div>
 

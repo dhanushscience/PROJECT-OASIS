@@ -280,3 +280,60 @@ pub fn screen_control_verdict(slot: State<'_, EngineSlot>, id: String, ok: bool)
 pub fn screen_control_status() -> &'static str {
     oasis_engine::screen_control::status()
 }
+
+/// Whether a key for the goal provider `provider` is stored. The key itself never reaches the window.
+#[tauri::command]
+pub fn planner_key_status(provider: String) -> bool {
+    #[cfg(windows)]
+    {
+        use oasis_platform::ports::SecretStore;
+        groq_store().ok().and_then(|s| s.get(&oasis_core::voice::planner::key_name(&provider)).ok().flatten()).is_some_and(|k| !k.trim().is_empty())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = provider;
+        false
+    }
+}
+
+/// Store the goal provider's key in the protected store (a blank one removes it).
+#[tauri::command]
+pub fn set_planner_key(provider: String, key: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use oasis_platform::ports::SecretStore;
+        let store = groq_store()?;
+        let name = oasis_core::voice::planner::key_name(&provider);
+        let key = key.trim();
+        if key.is_empty() { store.clear(&name) } else { store.set(&name, key) }.map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (provider, key);
+        Err("Only available on Windows.".into())
+    }
+}
+
+/// The models the chosen goal provider offers this key: also the test that the key and address work.
+#[tauri::command]
+pub async fn planner_models(slot: State<'_, EngineSlot>) -> Result<Vec<String>, String> {
+    #[cfg(windows)]
+    {
+        use oasis_platform::ports::SecretStore;
+        let settings = with_engine(&slot, |engine| Ok(engine.settings()))?;
+        let voice = settings.extra.get("Voice").cloned().unwrap_or_default();
+        let text = |k: &str| voice.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let provider = Some(text("ScreenProvider")).filter(|p| !p.is_empty()).unwrap_or_else(|| "openai".into());
+        let (base, _) = oasis_core::voice::planner::endpoint(&provider, &text("ScreenProviderUrl"), "x").ok_or("Set the address first.")?;
+        let key = groq_store()?.get(&oasis_core::voice::planner::key_name(&provider)).ok().flatten().filter(|k| !k.trim().is_empty());
+        if oasis_core::voice::planner::needs_key(&provider) && key.is_none() {
+            return Err("Save a key for this provider first.".into());
+        }
+        tauri::async_runtime::spawn_blocking(move || oasis_engine::screen_control::planner::list_models(&base, key.as_deref())).await.map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = slot;
+        Err("Only available on Windows.".into())
+    }
+}

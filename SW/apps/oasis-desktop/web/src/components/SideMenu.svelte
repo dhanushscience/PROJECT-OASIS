@@ -9,6 +9,7 @@
     profiles: "M5 4h14v16H5zM9 8h6M9 12h6M9 16h3",
     "quick-launch": "M13 3 5 14h6l-1 7 8-11h-6z",
     voice: "M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4",
+    screen: "M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5",
     insights: "M5 20V11M12 20V4M19 20v-6M3 20h18",
     input: "M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8",
     overlay: "M3 5h18v11H3zM8 20h8M12 16v4",
