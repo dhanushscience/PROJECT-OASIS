@@ -109,6 +109,24 @@ pub fn snap_to(work: PixelRect, side: Side) -> PixelRect {
     }
 }
 
+/// A half or a quarter of a work area, by its spoken place: `left`, `right`, `top`, `bottom`,
+/// `topleft`, `topright`, `bottomleft`, `bottomright` (owner 2026-12-16: quarters too).
+pub fn part_of(work: PixelRect, place: &str) -> Option<PixelRect> {
+    let (w, h) = (work.width() / 2, work.height() / 2);
+    let (cx, cy) = (work.left + w, work.top + h);
+    Some(match place {
+        "left" => snap_to(work, Side::Left),
+        "right" => snap_to(work, Side::Right),
+        "top" => snap_to(work, Side::Top),
+        "bottom" => snap_to(work, Side::Bottom),
+        "topleft" => PixelRect::new(work.left, work.top, cx, cy),
+        "topright" => PixelRect::new(cx, work.top, work.right, cy),
+        "bottomleft" => PixelRect::new(work.left, cy, cx, work.bottom),
+        "bottomright" => PixelRect::new(cx, cy, work.right, work.bottom),
+        _ => return None,
+    })
+}
+
 /// Where `count` windows go when they share a screen (W8): two are side by side; three or more are
 /// one big window on the left and the others stacked in equal rows on the right.
 pub fn split(work: PixelRect, count: usize) -> Vec<PixelRect> {
@@ -598,4 +616,17 @@ mod tests {
         assert_eq!(compact("Visual-Studio Code"), "visualstudiocode");
         assert_eq!(inset(WORK), PixelRect::new(60, 60, 960, 660));
     }
+
+    #[test]
+    fn halves_and_quarters_of_a_screen() {
+        let work = PixelRect::new(0, 0, 1920, 1040);
+        assert_eq!(part_of(work, "left"), Some(PixelRect::new(0, 0, 960, 1040)));
+        assert_eq!(part_of(work, "topright"), Some(PixelRect::new(960, 0, 1920, 520)));
+        assert_eq!(part_of(work, "bottomleft"), Some(PixelRect::new(0, 520, 960, 1040)));
+        // A screen left of the main one has negative coordinates.
+        let left_screen = PixelRect::new(-1366, 0, 0, 728);
+        assert_eq!(part_of(left_screen, "bottomright"), Some(PixelRect::new(-683, 364, 0, 728)));
+        assert_eq!(part_of(work, "middle"), None);
+    }
+
 }

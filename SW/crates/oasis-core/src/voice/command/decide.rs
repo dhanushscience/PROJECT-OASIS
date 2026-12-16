@@ -36,6 +36,10 @@ pub struct Facts<'a> {
     pub verified: bool,
     /// Actions are on (not a dry run).
     pub live: bool,
+    /// Said in live mode (a locked recording that keeps listening, owner 2026-12-16): no "not sure"
+    /// question (it would hold up everything said after it), and talk with no text field in front
+    /// is never typed (it is the room, not the user writing).
+    pub hands_free: bool,
     pub trusted: &'a HashSet<String>,
     pub approval: ApprovalMode,
     /// What the user's answers taught (`docs/VOICE_INTENT.md` §5). `None`: the hand-set rules only.
@@ -181,7 +185,11 @@ pub fn decide(
         let tier = found.as_ref().or(near.as_ref().map(|(a, _)| a)).map_or(SafetyTier::Safe, intent::tier);
         l.learned.remembered(p, l.context, tier)
     });
-    if remembered == Some(Label::Text) && (in_text_field || f.allow_type_text) {
+    // A remembered "type it" never beats a command that matched while no text field is in front:
+    // the words would land nowhere, and the command silently stopped working (owner's PC
+    // 2026-12-16: "<APP>" learned as text on the desktop typed "Open WhatsApp." and "Open Task
+    // Manager." again and again).
+    if remembered == Some(Label::Text) && (in_text_field || (f.allow_type_text && found.is_none())) {
         return Decided { notes: Vec::new(), decision: Decision::Type, evidence };
     }
     let taught = remembered == Some(Label::Command);
@@ -197,6 +205,7 @@ pub fn decide(
     // meant, so ask, unless asked lately; then the best guess (run) stands. Not before the first
     // answer: until then the hand-set rules decide exactly as before.
     let close_call = f.live
+        && !f.hands_free
         && in_text_field
         && !taught
         && f.learning.is_some_and(|l| {
@@ -249,7 +258,9 @@ fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists
     if f.in_text_field && !phrase.addressed {
         return Decision::Type;
     }
-    if !f.in_text_field && f.allow_type_text && is_conversation(phrase, routed, if f.focus_unknown { 1 } else { MIN_WORDS_CONVERSATION }) {
+    // Live mode with no text box in front: talk is the room, never typed (owner's log 2026-12-16).
+    let room = f.hands_free && !f.focus_unknown;
+    if !f.in_text_field && f.allow_type_text && !room && is_conversation(phrase, routed, if f.focus_unknown { 1 } else { MIN_WORDS_CONVERSATION }) {
         return Decision::Type;
     }
     let is_launch = |kind: &str| ActionKind::of_ignore_case(kind) == ActionKind::LaunchApp;
@@ -259,6 +270,11 @@ fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists
         .filter(|(a, _)| f.verified && fast_path(a, f.trusted, f.approval) != FastPath::Refuse)
         .filter(|(a, _)| !is_launch(&a.kind) || exists(&a.value));
     if let Some((action, label)) = offer {
+        // Live mode asks nothing it can do without: say it again, clearer.
+        if f.hands_free {
+            let detail = format!("Did you mean “{label}”? Say it again to run it.");
+            return Decision::NoMatch { log: format!("Voice no_match: \"{}\" ({detail})", f.transcript), detail, copy_to_clipboard: false };
+        }
         if !f.live {
             return report("preview", &label, "It would ask whether you meant this. Actions are off, so nothing happened.", None);
         }
@@ -277,7 +293,7 @@ fn no_command(f: &Facts<'_>, phrase: &gate::Phrase, routed: &RouteResult, exists
     Decision::NoMatch {
         log: format!("Voice no_match: \"{}\" ({detail})", f.transcript),
         detail,
-        copy_to_clipboard: f.verified && f.live,
+        copy_to_clipboard: f.verified && f.live && !f.hands_free,
     }
 }
 
@@ -386,7 +402,7 @@ mod tests {
                 allow_type_text: self.allow_type_text,
                 edit_commands: false,
                 verified: self.verified,
-                live: true,
+                live: true, hands_free: false,
                 trusted: &self.trusted,
                 approval: ApprovalMode::FirstUse,
                 learning: self.learned.as_ref().map(|(learned, context)| Learning { learned, context: *context, now_ms: 1_000_000 }),
@@ -425,12 +441,32 @@ mod tests {
             allow_type_text: true,
             edit_commands: false,
             verified: true,
-            live: true,
+            live: true, hands_free: false,
             trusted: &p.trusted,
             approval: ApprovalMode::FirstUse,
             learning: None,
         };
         assert_eq!(decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false).decision, Decision::Type);
+    }
+
+    #[test]
+    fn window_phrases_in_a_text_field_run() {
+        // The owner's phrases of 2026-12-16, said with the cursor in Brave's address bar: typed then.
+        let mut p = pc();
+        p.in_text_field = true;
+        for said in [
+            "Move Brev browser to my primary screen",
+            "make it right off of the screen.",
+            "Make the Bre browser half of the screen.",
+            "Make this window right half.",
+            "Bring the brave to the left half.",
+            "Bring this to left half.",
+            "Put this on the right half.",
+        ] {
+            let (kind, value, label) = super::super::window_cmd::plan(&super::super::text::normalize(said)).unwrap_or_else(|| panic!("no window plan: {said}"));
+            let d = p.hear(said, matched(act(kind, &value), &label));
+            assert!(!matches!(d.decision, Decision::Type), "{said}: {:?}", d.decision);
+        }
     }
 
     #[test]
@@ -539,7 +575,7 @@ mod tests {
         for said in ["Set to volume seventy five.", "Set Volume Seventy five.", "volume five"] {
             let facts = Facts {
                 transcript: said, in_text_field: false, focus_unknown: false, fragments: &[], glossary: &[], allow_type_text: true,
-                edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
+                edit_commands: false, verified: true, live: true, hands_free: false, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
             };
             let mut route = |t: &str| super::super::route(t, &[], &super::super::RouterSettings::default());
             let d = decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false);
@@ -549,7 +585,7 @@ mod tests {
         let mut calls = Vec::new();
         let facts = Facts {
             transcript: "open one note", in_text_field: false, focus_unknown: false, fragments: &[], glossary: &[], allow_type_text: true,
-            edit_commands: false, verified: true, live: true, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
+            edit_commands: false, verified: true, live: true, hands_free: false, trusted: &HashSet::new(), approval: ApprovalMode::FirstUse, learning: None,
         };
         let mut route = |t: &str| { calls.push(t.to_string()); matched(ButtonAction { kind: "LaunchApp".into(), value: "onenote".into(), steps: vec![] }, "ONENOTE") };
         let _ = decide(&facts, &mut route, &|_: &str| true, &|_: &ButtonAction| false);
@@ -579,7 +615,45 @@ mod tests {
         assert_eq!(p.hear("um", missed()).decision, Decision::Type);
     }
 
+    // ---- live mode ----
+
+    #[test]
+    fn live_mode_never_types_the_room_and_never_asks() {
+        let live = |field: bool, unknown: bool| Pc { in_text_field: field, focus_unknown: unknown, ..pc() };
+        let hear = |p: &Pc, said: &str, routed: RouteResult| {
+            let facts = Facts { transcript: said, in_text_field: p.in_text_field, focus_unknown: p.focus_unknown, fragments: &[], glossary: &[], allow_type_text: true, edit_commands: false, verified: true, live: true, hands_free: true, trusted: &p.trusted, approval: ApprovalMode::FirstUse, learning: None };
+            let mut routed = Some(routed);
+            decide(&facts, &mut |_: &str| routed.take().unwrap_or_else(missed), &|_: &str| true, &|_: &ButtonAction| false).decision
+        };
+        // Talk with no text box in front: not typed, no question.
+        let room = hear(&live(false, false), "I think you can go ahead and do that close this", missed());
+        assert!(matches!(room, Decision::NoMatch { copy_to_clipboard: false, .. }), "{room:?}");
+        // A near miss is said, not asked.
+        let near = RouteResult { suggestion: Some((act("LaunchApp", "chrome"), "Chrome".into())), ..missed() };
+        assert!(matches!(hear(&live(false, false), "open chrom", near), Decision::NoMatch { copy_to_clipboard: false, .. }));
+        // In a text box, talk is typed.
+        assert_eq!(hear(&live(true, false), "see you at five", missed()), Decision::Type);
+    }
+
     // ---- learning (VOICE_INTENT §5) ----
+
+    #[test]
+    fn a_learned_type_it_never_stops_a_matched_command_with_no_text_field() {
+        // The owner's PC 2026-12-16: "<APP>" was learned as text on the desktop, and every "open X"
+        // that matched an app was then typed instead of run.
+        let whatsapp = || matched(act("LaunchApp", "whatsapp"), "WhatsApp");
+        let mut p = pc();
+        p.trusted.insert("launchapp:whatsapp".into());
+        p.learned = Some((Learned::default(), Context::Desktop));
+        let pattern = p.hear("Open WhatsApp.", whatsapp()).evidence.and_then(|e| e.pattern).expect("a pattern");
+        teach(&mut p, &pattern, Label::Text, 2);
+        assert_eq!(p.hear("Open WhatsApp.", whatsapp()).decision, Decision::Run { action: act("LaunchApp", "whatsapp"), label: "WhatsApp".into() });
+        // In a text field what was taught still decides.
+        p.in_text_field = true;
+        p.learned = Some((Learned::default(), Context::Editor));
+        teach(&mut p, &pattern, Label::Text, 2);
+        assert_eq!(p.hear("Open WhatsApp.", whatsapp()).decision, Decision::Type);
+    }
 
     fn teach(p: &mut Pc, pattern: &str, label: Label, times: usize) {
         let (l, ctx) = p.learned.as_mut().expect("a learner");

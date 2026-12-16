@@ -36,12 +36,14 @@ pub struct Phrase {
 /// field. "set volume to forty percent" is 5.
 pub const MAX_WORDS_IN_TEXT_FIELD: usize = 6;
 
-const LEADING_CARRIERS: [&str; 24] = [
+const LEADING_CARRIERS: [&str; 27] = [
     "can you please", "could you please", "would you please", "will you please", "can you", "could you",
     "would you", "will you", "can u", "please", "kindly", "i want to", "i wanna", "i'd like to",
     "i would like to", "i need to", "let's", "lets", "let us", "go ahead and", "just", "now", "and", "then",
+    // what the room adds around a live-mode command ("Okay. Minimize Chrome.", owner's log 2026-12-16)
+    "okay", "ok", "yeah",
 ];
-const TRAILING_CARRIERS: [&str; 5] = ["please", "for me", "thanks", "thank you", "now"];
+const TRAILING_CARRIERS: [&str; 8] = ["please", "for me", "thanks", "thank you", "now", "yeah", "okay", "ok"];
 
 /// Other ways to say an action, longest first, and the router's word for it. Only at the start.
 const ACTION_SYNONYMS: [(&str, &str); 11] = [

@@ -266,6 +266,17 @@ fn ptt_double_click_locks_the_mic_on_until_the_next_press() {
 }
 
 #[test]
+fn with_the_lock_off_a_double_click_does_not_lock_the_mic() {
+    let c = ArbiterConfig { voice_enabled: true, voice_lock: false, ..d() };
+    let b = ButtonId::TWO;
+    let down = step(&PadState::Idle, Down(b, at(0)), &c, &desk());
+    let up = step(&down.next, Up(b, at(80)), &c, &desk());
+    let second = step(&up.next, Down(b, at(200)), &c, &desk());
+    assert_ne!(second.next, PadState::VoiceLocked, "live mode listens already: no lock");
+    assert!(!second.has(&ArbiterEffect::StartVoiceCapture));
+}
+
+#[test]
 fn button_two_cancels_a_locked_recording() {
     let c = ArbiterConfig {
         voice_enabled: true,

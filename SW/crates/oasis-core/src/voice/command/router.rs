@@ -104,6 +104,9 @@ fn action(kind: &str, value: impl Into<String>) -> ButtonAction {
 /// its "then" as content.
 pub fn route(transcript: &str, lexicon: &[LexiconEntry], settings: &RouterSettings) -> RouteResult {
     let normalized = normalize(transcript);
+    if let Some(search) = site_search(&normalized) {
+        return route_one(&search, lexicon, settings);
+    }
     let spaced = format!(" {normalized} ");
     if !spaced.contains(" then ") || try_type(&normalized, transcript, settings).is_some() || try_search(&normalized, transcript, settings).is_some() {
         return route_one(transcript, lexicon, settings);
@@ -570,9 +573,25 @@ fn nearest(spoken: &str, settings: &RouterSettings) -> Option<(ButtonAction, Str
     (top >= SUGGEST_FROM && top - runner_up >= 0.08).then(|| (act.clone(), label.clone()))
 }
 
+/// "open youtube search doomsday trailer", "open youtube and search for x", "open the iron man video
+/// in youtube" → "search … on youtube" (owner's log 2026-12-16: both were taken as app names).
+fn site_search(normalized: &str) -> Option<String> {
+    let rest = ["open ", "go to ", "launch "].iter().find_map(|p| normalized.strip_prefix(p))?.trim();
+    if let Some((site, query)) = rest.split_once(" search ") {
+        let site = site.trim().trim_end_matches(" and").trim();
+        let query = query.trim().strip_prefix("for ").unwrap_or(query.trim());
+        return (super::apps::known_site(site) && !query.is_empty()).then(|| format!("search {query} on {site}"));
+    }
+    let (what, site) = rest.rsplit_once(" in ").or_else(|| rest.rsplit_once(" on "))?;
+    let what = what.trim().strip_prefix("the ").unwrap_or(what.trim());
+    (site.trim() == "youtube" && !what.is_empty() && !super::apps::known_site(what)).then(|| format!("search {what} on youtube"))
+}
+
 fn try_switch(normalized: &str, transcript: &str, lexicon: &[LexiconEntry]) -> Option<RouteResult> {
     let prefix = ["switch to ", "focus ", "go to "].into_iter().find(|p| normalized.starts_with(p))?;
     let target = normalized[prefix.len()..].trim();
+    // "focus on chrome"
+    let target = if prefix == "focus " { target.strip_prefix("on ").unwrap_or(target).trim() } else { target };
     if target.is_empty() {
         return Some(RouteResult::failed(transcript, "Nothing to switch to."));
     }
@@ -976,9 +995,23 @@ mod tests {
     }
 
     #[test]
+    fn a_site_and_a_search_in_one_phrase_search_that_site() {
+        let url = |said: &str| run(said).action.map(|a| a.value);
+        let doomsday = Some("https://www.youtube.com/results?search_query=doomsday+trailer".to_string());
+        for said in ["open YouTube Search Doomsday Trailer.", "open youtube and search for doomsday trailer"] {
+            assert_eq!(url(said), doomsday, "{said}");
+        }
+        assert_eq!(url("Open the Iron Man video in YouTube."), Some("https://www.youtube.com/results?search_query=iron+man+video".to_string()));
+        assert_ne!(url("open youtube in chrome").as_deref(), Some("https://www.youtube.com/results?search_query=youtube"));
+    }
+
+    #[test]
     fn switch_to_picks_the_nearest_program_or_profile() {
         let r = run("switch to chrome");
         assert_eq!(r.action, Some(action("LaunchApp", "Chrome")), "{r:?}");
+        for said in ["Focus on Chrome", "focus chrome"] {
+            assert_eq!(run(said).action, Some(action("LaunchApp", "Chrome")), "{said}");
+        }
         let none = run("switch to zzzzzz");
         assert!(!none.success);
         assert_eq!(none.message.as_deref(), Some("No app/profile match for \"zzzzzz\"."));

@@ -25,6 +25,9 @@ pub struct ArbiterConfig {
     pub show_overlay_labels: bool,
     pub show_desktop: Option<ButtonId>,
     pub show_desktop_hold: Duration,
+    /// A double-click on the talk button locks the microphone on. Off while live mode listens
+    /// anyway: a lock would hold the pad's buttons (owner 2026-12-16).
+    pub voice_lock: bool,
 }
 
 impl ArbiterConfig {
@@ -49,6 +52,7 @@ impl ArbiterConfig {
             show_overlay_labels: true,
             show_desktop: Some(ButtonId::THREE),
             show_desktop_hold: ms(800),
+            voice_lock: true,
         }
     }
 

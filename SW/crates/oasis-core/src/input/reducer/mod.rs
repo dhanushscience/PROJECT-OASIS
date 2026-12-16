@@ -157,7 +157,7 @@ pub(super) fn arms_show_desktop(
 
 /// A talk button that is alone in the push-to-talk combination: double-clicking it locks the mic on.
 pub(super) fn is_ptt_lock_button(button: ButtonId, config: &ArbiterConfig) -> bool {
-    config.voice_enabled && config.push_to_talk_mask == button.mask()
+    config.voice_enabled && config.voice_lock && config.push_to_talk_mask == button.mask()
 }
 
 pub(super) fn is_voice_capturing(state: &PadState) -> bool {

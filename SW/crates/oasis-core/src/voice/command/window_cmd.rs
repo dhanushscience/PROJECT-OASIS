@@ -149,7 +149,7 @@ fn single(text: &str) -> Option<(&'static str, String, String)> {
         }
     }
     // "move chrome to the other screen", "send this to screen 2", "put it on the second monitor"
-    for verb in ["move ", "send ", "put ", "shift ", "throw "] {
+    for verb in ["move ", "send ", "put ", "shift ", "throw ", "bring ", "place ", "take "] {
         let Some(rest) = text.strip_prefix(verb) else { continue };
         for joiner in [" to ", " onto ", " on ", " into ", " in "] {
             let Some((who, place)) = rest.split_once(joiner) else { continue };
@@ -162,6 +162,9 @@ fn single(text: &str) -> Option<(&'static str, String, String)> {
                 return Some((ActionKind::WindowCommand.as_str(), format!("{side}|{who}"), label("snap", &who)));
             }
         }
+    }
+    if let Some(found) = make(text) {
+        return Some(found);
     }
     // "snap chrome left", "snap this to the right half"
     if let Some(rest) = text.strip_prefix("snap ") {
@@ -187,7 +190,8 @@ fn single(text: &str) -> Option<(&'static str, String, String)> {
 fn screen_of(place: &str) -> Option<String> {
     let place = strip_article(place.trim());
     let words: Vec<&str> = place.split(' ').filter(|w| !w.is_empty()).collect();
-    let is_noun = |w: &str| matches!(w, "screen" | "monitor" | "display");
+    // Speech-to-text hears "screen" as "stage" ("put this to second stage", owner's log 2026-12-16).
+    let is_noun = |w: &str| matches!(w, "screen" | "monitor" | "display" | "stage");
     let qualifier = match words.as_slice() {
         [n] if is_noun(n) => "next",
         [q] if matches!(*q, "primary" | "main" | "secondary") => *q,
@@ -224,17 +228,70 @@ fn number(word: &str) -> Option<u32> {
     (1..=8).contains(&n).then_some(n)
 }
 
-/// "left", "the right half", "top side" → `left`, `right`, `top`, `bottom`.
-fn side_of(place: &str) -> Option<&'static str> {
+/// A part of a screen: "left", "the right half", "top side", "the top left corner", "bottom right
+/// quarter" → `left` … `bottomright`; with a screen after it ("… of my second screen", "… on the
+/// primary screen") → `topleft@other:1`, `left@main` (see the header for the screen specs).
+fn side_of(place: &str) -> Option<String> {
     let place = strip_article(place.trim());
-    let word = place.strip_suffix(" half").or_else(|| place.strip_suffix(" side")).or_else(|| place.strip_suffix(" of the screen")).unwrap_or(place);
-    Some(match word {
+    for joiner in [" of ", " on ", " in "] {
+        if let Some((part, screen)) = place.split_once(joiner) {
+            if let (Some(part), Some(spec)) = (part_of_words(part), screen_of(screen).and_then(|s| s.strip_prefix("to:").map(str::to_string))) {
+                return Some(format!("{part}@{spec}"));
+            }
+        }
+    }
+    part_of_words(place).map(str::to_string)
+}
+
+/// The part words alone: "top left corner" → `topleft`.
+fn part_of_words(place: &str) -> Option<&'static str> {
+    // Speech-to-text hears "half" as "off" ("right off of the screen", owner's log 2026-12-16).
+    let place = format!(" {} ", strip_article(place.trim()).replace('-', " ")).replace(" off of ", " half of ").replace(" off ", " half ");
+    let mut p = place.trim();
+    // "right top corner screen" (owner's log 2026-12-16): a trailing "screen" too.
+    for tail in [" of the screen", " of my screen", " of screen", " of the display", " screen", " half", " side", " corner", " quarter", " part"] {
+        p = p.strip_suffix(tail).unwrap_or(p).trim();
+    }
+    Some(match p {
         "left" => "left",
         "right" => "right",
         "top" | "upper" => "top",
         "bottom" | "lower" => "bottom",
+        // "half of the screen" with no side: the half the window is in (decided where it is placed).
+        "half" => "half",
+        "top left" | "upper left" | "left top" => "topleft",
+        "top right" | "upper right" | "right top" => "topright",
+        "bottom left" | "lower left" | "left bottom" => "bottomleft",
+        "bottom right" | "lower right" | "right bottom" => "bottomright",
         _ => return None,
     })
+}
+
+/// "make chrome the left half", "make it half of the screen on the right", "make this the top left
+/// quarter of my second screen", "make chrome full screen".
+fn make(text: &str) -> Option<(&'static str, String, String)> {
+    let rest = text.strip_prefix("make ")?;
+    const STARTS: [&str; 15] = ["the ", "half", "left", "right", "top", "bottom", "upper", "lower", "full", "a ", "fullscreen", "maximized", "maximised", "minimized", "minimised"];
+    let at = rest.match_indices(' ').map(|(i, _)| i + 1).find(|&i| STARTS.iter().any(|s| rest[i..].starts_with(s)))?;
+    let (who, place) = (named(rest[..at].trim())?, rest[at..].trim());
+    if matches!(place, "full screen" | "fullscreen" | "full" | "maximized" | "maximised" | "the full screen" | "big") {
+        return Some((ActionKind::WindowCommand.as_str(), format!("maximize|{who}"), label("maximize", &who)));
+    }
+    if matches!(place, "minimized" | "minimised") {
+        return Some((ActionKind::WindowCommand.as_str(), format!("minimize|{who}"), label("minimize", &who)));
+    }
+    let place = place.strip_prefix("the ").unwrap_or(place);
+    // "half of the screen on the left": the side comes after "half …".
+    for half in ["half of the screen", "half of my screen", "half the screen", "half of screen", "half screen"] {
+        if let Some(side) = place.strip_prefix(half) {
+            let side = side.trim();
+            let side = ["on the ", "to the ", "at the ", "on ", "to ", "at "].iter().find_map(|j| side.strip_prefix(j)).unwrap_or(side);
+            let part = if side.is_empty() { "half".to_string() } else { side_of(side).filter(|p| ["left", "right", "top", "bottom"].iter().any(|h| p == h || p.starts_with(&format!("{h}@"))))? };
+            return Some((ActionKind::WindowCommand.as_str(), format!("{part}|{who}"), label("snap", &who)));
+        }
+    }
+    let part = side_of(place)?;
+    Some((ActionKind::WindowCommand.as_str(), format!("{part}|{who}"), label("snap", &who)))
 }
 
 /// The app a phrase names; empty for the window in front ("this", "it", "the window", …).
@@ -243,7 +300,7 @@ fn target(spoken: &str) -> String {
     if matches!(spoken, "" | "this" | "it" | "that" | "this window" | "that window" | "window" | "current window" | "the window" | "this app" | "this one") {
         return String::new();
     }
-    spoken.strip_suffix(" window").or_else(|| spoken.strip_suffix(" app")).unwrap_or(spoken).trim().to_string()
+    spoken.strip_suffix(" window").or_else(|| spoken.strip_suffix(" app")).or_else(|| spoken.strip_suffix(" browser")).unwrap_or(spoken).trim().to_string()
 }
 
 /// [`target`], or `None` when it reads like a sentence and not an app ("the file from backup").
@@ -382,4 +439,34 @@ mod tests {
             assert_eq!(p(other), None, "{other}");
         }
     }
+
+    #[test]
+    fn halves_and_quarters_on_any_screen_and_the_make_form() {
+        let v = |t: &str| plan(t).map(|(_, value, _)| value);
+        assert_eq!(v("move chrome to the top left corner").as_deref(), Some("topleft|chrome"));
+        assert_eq!(v("snap this to the bottom right quarter").as_deref(), Some("bottomright|"));
+        assert_eq!(v("put chrome on the left half of my second screen").as_deref(), Some("left@other:1|chrome"));
+        assert_eq!(v("move it to the top right of the primary screen").as_deref(), Some("topright@main|"));
+        assert_eq!(v("make chrome the left half").as_deref(), Some("left|chrome"));
+        assert_eq!(v("make it half of the screen on the right").as_deref(), Some("right|"));
+        assert_eq!(v("make this the top left quarter of my second screen").as_deref(), Some("topleft@other:1|"));
+        assert_eq!(v("make chrome full screen").as_deref(), Some("maximize|chrome"));
+        // The owner's log 2026-12-16.
+        assert_eq!(v("make it maximized").as_deref(), Some("maximize|"));
+        assert_eq!(v("make chrome minimized").as_deref(), Some("minimize|chrome"));
+        assert_eq!(v("put this to second stage").as_deref(), Some("to:other:1|"));
+        assert_eq!(v("move this to my right top corner screen").as_deref(), Some("topright|"));
+        // Still a move between screens, and still not a window phrase.
+        assert_eq!(v("move chrome to the second screen").as_deref(), Some("to:other:1|chrome"));
+        assert_eq!(v("make a cup of coffee"), None);
+        // The owner's phrases of 2026-12-16 (speech-to-text as heard), which were typed instead.
+        let n = |t: &str| v(&crate::voice::command::text::normalize(t));
+        assert_eq!(n("Move Brev browser to my primary screen").as_deref(), Some("to:main|brev"));
+        assert_eq!(n("make it right off of the screen.").as_deref(), Some("right|"));
+        assert_eq!(n("Make the Bre browser half of the screen.").as_deref(), Some("half|bre"));
+        assert_eq!(n("Make this window right half.").as_deref(), Some("right|"));
+        assert_eq!(n("Bring the brave to the left half.").as_deref(), Some("left|brave"));
+        assert_eq!(n("Bring this to left half.").as_deref(), Some("left|"));
+    }
+
 }

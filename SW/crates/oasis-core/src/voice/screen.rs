@@ -25,10 +25,12 @@ pub fn is_screen(kind: &str, confidence: f64) -> bool {
 
 /// How a phrase may start to be asked about at all (after "please", "ok", "now", "and").
 /// Owner test 2026-12-15: long dictation went to D1 and came back "click" at 0.97-0.99.
-const LEADS: [&str; 30] = [
+const LEADS: [&str; 36] = [
     "click", "tap", "press", "hit", "type", "select", "choose", "pick", "open", "go to", "show me", "switch to", "search", "find", "move to", "next", "previous", "go back",
     "go to the next", "go to the previous", "back to", "not this", "skip", "delete", "remove", "reply",
     "forward", "send", "write a message", "message",
+    // Email requests (owner 2026-12-16).
+    "write an email", "write a mail", "compose", "draft an email", "email", "mail",
 ];
 const FILLERS: [&str; 5] = ["please", "ok", "okay", "now", "and"];
 /// Longer phrases are dictation, not a screen command.
@@ -41,8 +43,16 @@ pub fn worth_asking(text: &str) -> bool {
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
     let rest = words[start..].join(" ");
     // A message carries its own text, so it may run longer.
-    let message = ["write a message", "send a message", "message"].iter().any(|l| rest.starts_with(&format!("{l} ")));
-    words.len() <= if message { 30 } else { MAX_WORDS }
+    let message = ["write a message", "send a message", "message"].iter().any(|l| rest.starts_with(&format!("{l} "))) || open_and_message(&rest).is_some() || crate::voice::mail::mail_parts(&rest).is_some();
+    // An email whose start was misheard still has its subject part (the engine then needs a
+    // composer open to take it as one).
+    if words.len() <= 30 && crate::voice::mail::mail_parts_loose(&rest).is_some() {
+        return crate::voice::command::edit::keys(&crate::voice::command::text::normalize(text)).is_none();
+    }
+    // A whole message request ("send a message to X saying …") may be long: the owner's 45-word
+    // WhatsApp messages matched nothing (log 2026-12-16).
+    let whole_message = message && (message_parts(&rest).is_some() || crate::voice::mail::mail_parts(&rest).is_some());
+    words.len() <= if whole_message { 150 } else if message { 30 } else { MAX_WORDS }
         && LEADS.iter().any(|l| rest == *l || rest.starts_with(&format!("{l} ")))
         // A command OASIS already knows ("select all", "copy that", "next tab") is never a screen
         // command (owner test 2026-12-16: "select all" clicked WhatsApp's "All" filter).
@@ -59,6 +69,11 @@ pub struct Element {
     pub rect: (i32, i32, i32, i32),
     pub focused: bool,
     pub selected: bool,
+    /// The text in a text box (Edit, ComboBox, Document), when it has one to read.
+    pub value: Option<String>,
+    /// Which read it came from and its place in it, so `oasis-win` presses this very control
+    /// (not whatever is at its centre). `None`: act by its centre point.
+    pub held: Option<(u64, usize)>,
 }
 
 impl Element {
@@ -67,6 +82,15 @@ impl Element {
     }
     fn visible(&self) -> bool {
         self.rect.2 > self.rect.0 && self.rect.3 > self.rect.1
+    }
+    /// A small named pane: an app's own drawn button (Bambu Studio's Yes / No / Cancel are panes,
+    /// owner 2026-12-16). A whole page or panel is far bigger, and never one.
+    fn button_like(&self) -> bool {
+        self.role == "Pane"
+            && !self.name.trim().is_empty()
+            && self.name.split_whitespace().count() <= 4
+            && self.rect.2 - self.rect.0 <= 400
+            && self.rect.3 - self.rect.1 <= 100
     }
     fn is_field(&self) -> bool {
         matches!(self.role.as_str(), "Edit" | "Document" | "ComboBox")
@@ -116,7 +140,14 @@ pub fn name_score(spoken: &[&str], name: &str) -> f64 {
     }
     let said = spoken.join(" ");
     // "twenty four k gold" is the chat "24k GOLD" (owner's log 2026-12-16).
-    let with_digits = crate::speech::numbers::apply(&said).to_lowercase();
+    // Zero to ten too: in a name they are a number ("disk zero" is Task Manager's "Disk 0").
+    const SMALL: [&str; 11] = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+    let with_digits = crate::speech::numbers::apply(&said)
+        .to_lowercase()
+        .split_whitespace()
+        .map(|w| SMALL.iter().position(|s| *s == w).map_or_else(|| w.to_string(), |n| n.to_string()))
+        .collect::<Vec<_>>()
+        .join(" ");
     let m = with_digits.split_whitespace().count();
     let digits = with_digits.replace(' ', "");
     let mut best: f64 = 0.0;
@@ -145,6 +176,8 @@ pub fn sound(text: &str) -> String {
             'a' | 'e' | 'i' | 'o' | 'u' | 'y' => 'a',
             'c' | 'q' => 'k',
             'z' => 's',
+            // Indian English and speech-to-text mix v and w ("Kawair" for "Kaver", owner's log 2026-12-16).
+            'w' => 'v',
             'h' if prev != ' ' && prev != '\0' => continue, // "dh", "sh", "th": the h is soft
             ' ' => ' ',
             c if c.is_alphanumeric() => c,
@@ -163,6 +196,9 @@ const CONTAINERS: [&str; 9] = ["chat", "chats", "conversation", "email", "mail",
 
 /// A name scoring this or more is a match (the router's "Did you mean" bar).
 pub const MATCH: f64 = 0.55;
+/// A chat scoring this or more is taken from the list as it is; below it the search runs too and
+/// the best is kept ("Kaver" took the visible "KAVYA ATTE" at 0.68, owner's log 2026-12-16).
+pub const SURE: f64 = 0.85;
 
 /// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`], with their
 /// scores. Only elements whose name matches the phrase (see [`name_score`]); with no naming words
@@ -188,7 +224,7 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
     let mut scored: Vec<(usize, f64)> = elements
         .iter()
         .enumerate()
-        .filter(|(_, e)| e.visible() && roles.contains(&e.role.as_str()) && (!e.name.trim().is_empty() || e.is_field()))
+        .filter(|(_, e)| e.visible() && (roles.contains(&e.role.as_str()) || kind != "type" && e.button_like()) && (!e.name.trim().is_empty() || e.is_field()))
         .filter_map(|(i, e)| {
             let score = if naming.is_empty() {
                 if field_hint { f64::from(u8::from(e.is_field())) } else { f64::from(u8::from(e.focused || e.selected)) }
@@ -223,6 +259,46 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
     kept
 }
 
+/// "click on Udemy in Chrome": the words without the app, and the app's name (as windows know it).
+/// Only a known app ends a phrase this way ("open the file in the folder" names no app).
+pub fn target_app(phrase: &str) -> Option<(String, &'static str)> {
+    let trimmed = phrase.trim().trim_end_matches(['.', '?', '!']);
+    let lower = trimmed.to_lowercase();
+    for joiner in [" in ", " on "] {
+        let Some(at) = lower.rfind(joiner) else { continue };
+        let tail = lower[at + joiner.len()..].trim();
+        let tail = ["the ", "my "].iter().find_map(|a| tail.strip_prefix(a)).unwrap_or(tail);
+        if tail.is_empty() || tail.split_whitespace().count() > 3 {
+            continue;
+        }
+        if let Some(app) = crate::voice::command::apps::canonical_app(tail) {
+            return Some((trimmed[..at].trim().to_string(), app));
+        }
+    }
+    None
+}
+
+/// An item named exactly what was said ("open performance" → Task Manager's "Performance" tab): a
+/// tab, button, list entry and the like whose whole name is the words, before any "tab", "page",
+/// "button" or "in …" that follows them. A longer text that only holds the words (a chat message
+/// that says "Open YouTube") never counts.
+pub fn exact_item(elements: &[Element], phrase: &str) -> Option<usize> {
+    const KIND: [&str; 7] = ["tab", "page", "button", "section", "menu", "in", "on"];
+    let words: Vec<String> = target_words(phrase).into_iter().take_while(|w| !KIND.contains(&w.as_str())).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let want = words.join(" ");
+    let roles = roles_for("click");
+    elements.iter().position(|e| {
+        e.visible() && (roles.contains(&e.role.as_str()) && e.role != "Text" || e.button_like()) && words_of(&e.name) == want
+    })
+}
+
+fn words_of(text: &str) -> String {
+    words(text).join(" ")
+}
+
 /// The kind told by the first words, when they leave no doubt; `None`: ask D1 ("open …" may be an
 /// app or an item on screen). Owner test 2026-12-15: D1 gave "next one" only 0.44.
 pub fn rule_kind(phrase: &str) -> Option<&'static str> {
@@ -230,7 +306,9 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
     let start = all.iter().take_while(|w| FILLERS.contains(&w.as_str())).count();
     let rest = all[start..].join(" ");
     let starts = |l: &str| rest == l || rest.starts_with(&format!("{l} "));
-    if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) {
+    if crate::voice::mail::mail_parts_loose(&rest).is_some() {
+        Some("compose_mail")
+    } else if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) || open_and_message(&rest).is_some() {
         Some("send_message")
     } else if starts("type") {
         Some("type")
@@ -303,6 +381,35 @@ pub fn typed_text(phrase: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// A spoken request to type ("type see you at five", "try to type this hello", "please type: ok"):
+/// the words to type, as spoken. Only at the start of the phrase, after fillers; "type of steel" is
+/// no request. In live mode these words are always typed where the cursor is (owner 2026-12-16).
+pub fn typing_request(phrase: &str) -> Option<String> {
+    const LEADS: [&str; 12] = [
+        "try to type this", "try to type", "can you type this", "can you type", "please type this", "please type",
+        "type this out", "type out", "type this", "type that", "write this down", "type",
+    ];
+    let lower = phrase.to_lowercase();
+    // The fillers and punctuation before the lead, kept in step with the original text.
+    let start = lower.find(|c: char| c.is_alphanumeric())?;
+    let mut at = start;
+    loop {
+        let rest = &lower[at..];
+        let Some(word_end) = rest.find(|c: char| !c.is_alphanumeric()).map(|i| at + i).or(Some(lower.len())) else { break };
+        let word = &lower[at..word_end];
+        if !FILLERS.contains(&word) && !matches!(word, "uh" | "um" | "so" | "yeah") {
+            break;
+        }
+        let Some(next) = lower[word_end..].find(|c: char| c.is_alphanumeric()) else { return None };
+        at = word_end + next;
+    }
+    let rest = &lower[at..];
+    let lead = LEADS.iter().find(|l| rest.starts_with(*l) && rest[l.len()..].starts_with(|c: char| !c.is_alphanumeric()))?;
+    let text = phrase[at + lead.len()..].trim_start_matches(|c: char| c == ':' || c == ',' || c.is_whitespace()).trim();
+    let text = text.strip_suffix('.').unwrap_or(text).trim();
+    (!text.is_empty() && !text.to_lowercase().starts_with("of ")).then(|| text.to_string())
+}
+
 /// The key a "press" phrase names, as a shortcut value.
 pub fn key_for(phrase: &str) -> Option<&'static str> {
     let w = words(phrase);
@@ -320,9 +427,181 @@ pub fn key_for(phrase: &str) -> Option<&'static str> {
     }
 }
 
+/// "Open Danush and send a message hi", "open high school teacher chat and say hi to him" → who and
+/// what (owner test 2026-12-16: these went to dictation as an "open" with no match).
+fn open_and_message(phrase: &str) -> Option<(String, String)> {
+    let lower = phrase.to_lowercase();
+    let body = ["open ", "go to ", "switch to "].iter().find_map(|l| lower.find(l).filter(|&i| lower[..i].trim_matches(|c: char| !c.is_alphanumeric()).split_whitespace().all(|w| FILLERS.contains(&w))).map(|i| i + l.len()))?;
+    const LINKS: [&str; 14] = [
+        " and send a message saying ", " and send a message that ", " and send a message ", " and write a message saying ",
+        " and write a message ", " and message ", " and send him ", " and send her ", " and tell him ", " and tell her ",
+        " and tell them ", " and say ", " and send ", " and write ",
+    ];
+    let (end, start) = LINKS.iter().find_map(|l| lower[body..].find(l).map(|i| (body + i, body + i + l.len())))?;
+    let mut who = phrase[body..end].trim();
+    for tail in ["'s chat", "’s chat", " chat"] {
+        if who.to_lowercase().ends_with(tail) {
+            who = who[..who.len() - tail.len()].trim();
+        }
+    }
+    let mut text = phrase[start..].trim().trim_end_matches(['.', '!']).trim();
+    for tail in [" to him", " to her", " to them"] {
+        if text.to_lowercase().ends_with(tail) {
+            text = text[..text.len() - tail.len()].trim();
+        }
+    }
+    (!who.is_empty()).then(|| (who.to_string(), text.to_string()))
+}
+
+/// The title of a chat-list row: its text up to the time or date (`HIGH SCHOOL TEACHER 7:55 am
+/// Reacted …` → `HIGH SCHOOL TEACHER`). The rest is the last message, which can hold any name
+/// (owner test 2026-12-16: "24k" matched a bank's row through its message text). WhatsApp's
+/// "View status" lead is dropped.
+pub fn chat_title(row: &str) -> &str {
+    let row = row.trim();
+    let row = row.strip_prefix("View status ").unwrap_or(row);
+    const WHEN: [&str; 9] = ["yesterday", "today", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"];
+    let is_when = |w: &str| {
+        let w = w.to_lowercase();
+        let digits_with = |sep: char| w.contains(sep) && w.split(sep).all(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
+        WHEN.contains(&w.as_str()) || digits_with(':') || digits_with('/') || digits_with('.') && w.matches('.').count() == 2
+    };
+    let mut end = row.len();
+    let mut at = 0;
+    for word in row.split(' ') {
+        if !word.is_empty() && at > 0 && is_when(word) {
+            end = at;
+            break;
+        }
+        at += word.len() + 1;
+    }
+    let title = row[..end.min(row.len())].trim();
+    // Your own chat is listed as "NAME (You)" but its message box says "Type a message to NAME".
+    title.strip_suffix("(You)").map_or(title, str::trim)
+}
+
+/// The names to try for a spoken name, longest first, each with the words left over: speech heard
+/// "Maheshi Haiku" for "Mahesh saying hi" (owner test 2026-12-16), so "maheshi" must be tried alone.
+pub fn name_prefixes(name: &str) -> Vec<(Vec<String>, String)> {
+    let words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+    let spoken: Vec<&str> = name.split_whitespace().collect();
+    (1..=words.len()).rev().map(|n| (words[..n].to_vec(), spoken[n..].join(" "))).collect()
+}
+
+/// What to type into WhatsApp's search, in order. Its search finds only exact parts of a name, so
+/// after the whole name come the first three letters of each word (a misheard "Maheshi" still
+/// finds "MAHESH" by "mah"), the same with v and w swapped ("kaw" → "kav": "Kawair" is "Kaver"),
+/// and last the first word's first two letters.
+pub fn search_queries(name: &str) -> Vec<String> {
+    let mut out = vec![name.trim().to_string()];
+    let mut add = |q: String| {
+        if !q.is_empty() && !out.iter().any(|o| o.eq_ignore_ascii_case(&q)) {
+            out.push(q);
+        }
+    };
+    let words: Vec<String> = name.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).collect();
+    for w in &words {
+        if w.chars().count() >= 3 {
+            add(w.chars().take(3).collect());
+        }
+    }
+    for w in &words {
+        if w.chars().count() >= 3 {
+            let short: String = w.chars().take(3).collect();
+            add(short.chars().map(|c| match c { 'v' => 'w', 'w' => 'v', c => c }).collect());
+        }
+    }
+    if let Some(first) = words.first().filter(|w| w.chars().count() >= 3) {
+        add(first.chars().take(2).collect());
+    }
+    out
+}
+
+/// Whether two chat names are the same, ignoring case, spaces, emoji and punctuation.
+pub fn same_chat(a: &str, b: &str) -> bool {
+    let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let (a, b) = (norm(a), norm(b));
+    !a.is_empty() && a == b
+}
+
+/// The text in a box, for comparing what was typed with what is there: spaces collapsed.
+pub fn box_text(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// WhatsApp's search box: the top-most, then left-most text box that is not a message box. Found
+/// by place, not by name: its name is only the hint "Search or start a new chat", which goes away
+/// once it holds text (owner test 2026-12-16: "no search box" after a search left "mah" in it).
+pub fn search_box(elements: &[Element]) -> Option<usize> {
+    elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.role == "Edit" && e.visible() && !e.name.to_lowercase().starts_with("type a message"))
+        .min_by_key(|(_, e)| (e.rect.1, e.rect.0))
+        .map(|(i, _)| i)
+}
+
+/// WhatsApp's message box of the open chat when that chat is `chat`: it is named "Type a message to
+/// <chat>", the check that the right chat is open.
+pub fn message_box(elements: &[Element], chat: &str) -> Option<usize> {
+    const LEAD: &str = "type a message to ";
+    elements.iter().position(|e| {
+        let name = e.name.trim();
+        roles_for("type").contains(&e.role.as_str())
+            && name.to_lowercase().starts_with(LEAD)
+            && name.get(LEAD.len()..).is_some_and(|open| same_chat(open, chat))
+    })
+}
+
+/// The text a message box holds, empty when it only shows its hint.
+pub fn draft(e: &Element) -> Option<String> {
+    let v = box_text(e.value.as_deref()?);
+    Some(if v.to_lowercase().starts_with("type a message") { String::new() } else { v })
+}
+
+/// The chat row for a spoken name: names tried longest first (see [`name_prefixes`]); for each,
+/// the row whose title scores best, the higher row on a tie. Rows under "Groups in common" count
+/// only when a group is wanted. Returns the row, its score and the words left over.
+pub fn pick_chat(elements: &[Element], name: &str, wants_group: bool) -> Option<(usize, f64, String)> {
+    let groups_from = elements.iter().filter(|e| e.role == "Text" && e.name.trim().eq_ignore_ascii_case("groups in common")).map(|e| e.rect.1).min();
+    let rows: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| matches!(e.role.as_str(), "DataItem" | "ListItem") && !e.name.is_empty() && e.visible())
+        .filter(|(_, e)| wants_group || groups_from.is_none_or(|y| e.rect.1 < y))
+        .map(|(i, _)| i)
+        .collect();
+    for (words, rest) in name_prefixes(name) {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let best = rows
+            .iter()
+            .map(|&i| (i, name_score(&words, chat_title(&elements[i].name))))
+            .filter(|&(_, s)| s >= MATCH)
+            .max_by(|a, b| a.1.total_cmp(&b.1).then(elements[b.0].rect.1.cmp(&elements[a.0].rect.1)));
+        if let Some((i, s)) = best {
+            return Some((i, s, rest));
+        }
+    }
+    None
+}
+
 /// Who a message is for and what it says: "write a message to my friend Kaver saying I'll be
 /// late" → ("Kaver", "I'll be late"). The text may be empty ("message Kaver").
 pub fn message_parts(phrase: &str) -> Option<(String, String)> {
+    // Speech-to-text puts commas around the link words: "to Danos saying, Hey, I …" (owner test
+    // 2026-12-16). Only the comma right after a link word goes.
+    let mut phrase = phrase.to_string();
+    for link in ["saying", "that says", "say", "message"] {
+        for from in [format!(" {link}, "), format!(", {link} ")] {
+            while let Some(i) = phrase.to_lowercase().find(&from) {
+                phrase.replace_range(i..i + from.len(), &format!(" {link} "));
+            }
+        }
+    }
+    let phrase = phrase.as_str();
+    if let Some(parts) = open_and_message(phrase) {
+        return Some(parts);
+    }
     let lower = phrase.to_lowercase();
     let body = ["write a message to ", "send a message to ", "message to ", "text ", "message "]
         .iter()
@@ -479,6 +758,26 @@ mod tests {
     }
 
     #[test]
+    fn a_spoken_request_to_type() {
+        assert_eq!(typing_request("Type see you at five.").as_deref(), Some("see you at five"));
+        assert_eq!(typing_request("Uh, try to type this hello world").as_deref(), Some("hello world"));
+        assert_eq!(typing_request("Please type: Kaver will come").as_deref(), Some("Kaver will come"));
+        assert_eq!(typing_request("Type of steel is good"), None);
+        assert_eq!(typing_request("Typewriter sounds"), None);
+        assert_eq!(typing_request("Open Chrome"), None);
+        assert_eq!(typing_request("type"), None);
+    }
+
+    #[test]
+    fn numbers_and_misheard_names() {
+        assert!(name_score(&["disk", "zero"], "Disk 0 (C: D:) SSD 3%") >= MATCH);
+        assert!(name_score(&["kawair"], "Kaver Devaiah") >= SURE);
+        assert!(name_score(&["kaver"], "KAVYA ATTE") < SURE, "a near name is not taken without a search");
+        assert_eq!(search_queries("Kawair"), ["Kawair", "kaw", "kav", "ka"]);
+        assert_eq!(search_queries("Maheshi Haiku"), ["Maheshi Haiku", "mah", "hai", "ma"]);
+    }
+
+    #[test]
     fn sound_keys() {
         assert_eq!(sound("Dhanush"), sound("danosh"));
         assert_eq!(sound("pay month"), "pa mant");
@@ -529,11 +828,92 @@ mod tests {
     }
 
     #[test]
+    fn misheard_names_are_tried_shorter_and_searched_by_their_start() {
+        let p = name_prefixes("Maheshi Haiku");
+        assert_eq!(p[0], (vec!["maheshi".to_string(), "haiku".to_string()], String::new()));
+        assert_eq!(p[1], (vec!["maheshi".to_string()], "Haiku".to_string()));
+        assert_eq!(search_queries("Maheshi Haiku"), ["Maheshi Haiku", "mah", "hai", "ma"]);
+        assert_eq!(search_queries("24k"), ["24k", "24"]);
+        assert!(same_chat("24k GOLD 🪙", "24K gold"));
+        assert!(!same_chat("Mahesh", "Mahesh Sir"));
+        assert_eq!(box_text("  hi 
+ there "), "hi there");
+    }
+
+    #[test]
+    fn the_message_box_must_belong_to_the_chat() {
+        let e = vec![el("Type a message to 24k GOLD 🪙", "Edit", 690)];
+        assert_eq!(message_box(&e, "24k GOLD"), Some(0));
+        assert_eq!(message_box(&e, "Mahesh"), None);
+        let mut b = e[0].clone();
+        assert_eq!(draft(&b), None);
+        b.value = Some(" 
+".into());
+        assert_eq!(draft(&b).as_deref(), Some(""));
+        b.value = Some("half written".into());
+        assert_eq!(draft(&b).as_deref(), Some("half written"));
+    }
+
+    #[test]
+    fn the_search_box_is_found_by_place_even_with_no_name() {
+        let mut search = el("", "Edit", 113);
+        search.rect = (100, 113, 400, 134);
+        let mut message = el("Type a message to Mom", "Edit", 690);
+        message.rect = (500, 690, 1000, 710);
+        let e = vec![message, search];
+        assert_eq!(search_box(&e), Some(1));
+    }
+
+    #[test]
+    fn a_chat_is_picked_by_title_and_groups_only_when_asked() {
+        let rows = vec![
+            el("Chats", "Text", 180),
+            el("24k GOLD 🪙 Yesterday Okay", "DataItem", 220),
+            el("MAHESH SIR TiE MYSURU 9:40 am Oh okay", "DataItem", 260),
+            el("Groups in common", "Text", 300),
+            el("NEW VVCE Placement Group Friday 24k GOLD is also in this group", "DataItem", 340),
+        ];
+        assert_eq!(pick_chat(&rows, "24k", false).map(|p| p.0), Some(1));
+        assert_eq!(pick_chat(&rows, "VVCE Placement", false), None);
+        assert_eq!(pick_chat(&rows, "VVCE Placement", true).map(|p| p.0), Some(4));
+        let (i, _, rest) = pick_chat(&rows, "Maheshi Haiku", false).expect("mahesh");
+        assert_eq!((i, rest.as_str()), (2, "Haiku"));
+    }
+
+    #[test]
+    fn a_chat_row_title_ends_at_its_time_or_date() {
+        assert_eq!(chat_title("HIGH SCHOOL TEACHER 7:55 am Reacted ❤️ to: Bro"), "HIGH SCHOOL TEACHER");
+        assert_eq!(chat_title("24k GOLD 🪙 Yesterday Okay"), "24k GOLD 🪙");
+        assert_eq!(chat_title("Jio Financial Services 05/11/2026 Dhanteras offer on 24k gold"), "Jio Financial Services");
+        assert_eq!(chat_title("NEW VVCE 2026 Placement Group Friday 24k GOLD is also in this group"), "NEW VVCE 2026 Placement Group");
+        assert_eq!(chat_title("View status DHANUSH SCIENCE (You) Yesterday https://x"), "DHANUSH SCIENCE");
+        assert_eq!(chat_title("Mom"), "Mom");
+    }
+
+    #[test]
     fn message_parts_split_who_and_what() {
         assert_eq!(message_parts("write a message to my friend Kaver saying I will be late."), Some(("Kaver".into(), "I will be late".into())));
         assert_eq!(message_parts("Send a message to Mahesh Sir that I am on the way"), Some(("Mahesh Sir".into(), "I am on the way".into())));
         assert_eq!(message_parts("message Danush"), Some(("Danush".into(), String::new())));
         assert_eq!(message_parts("write a message to"), None);
+        assert_eq!(message_parts("Send a message to Danos saying, Hey, I guess Project OSIS is working well."), Some(("Danos".into(), "Hey, I guess Project OSIS is working well".into())));
+        assert_eq!(message_parts("Send a message to Danos, saying hi"), Some(("Danos".into(), "hi".into())));
+        assert_eq!(message_parts("Open Danush and send a message Hi."), Some(("Danush".into(), "Hi".into())));
+        assert_eq!(message_parts("Open high school teacher chat and say hi to him."), Some(("high school teacher".into(), "hi".into())));
+        assert_eq!(message_parts("open Mahesh's chat and tell him I am late"), Some(("Mahesh".into(), "I am late".into())));
+        assert_eq!(rule_kind("Open Danush and send a message Hi."), Some("send_message"));
+        assert_eq!(rule_kind("Write an email to Mahesh about the meeting saying I will be late"), Some("compose_mail"));
+        assert_eq!(rule_kind("send an email to Kaver saying hi"), Some("compose_mail"));
+        assert_eq!(rule_kind("Send an email saying I will be late to Mahesh with subject the meeting"), Some("compose_mail"));
+        assert!(worth_asking("email Mahesh, subject the meeting, message I will be late"));
+        // A misheard start (owner's Gmail 2026-12-16): still asked about, as an email.
+        let misheard = "We will do Danush, keep the subject as hello world and write that we are doing good.";
+        assert!(worth_asking(misheard));
+        assert_eq!(rule_kind(misheard), Some("compose_mail"));
+        assert!(!worth_asking("I think we should meet tomorrow and talk about it"));
+        assert!(worth_asking("Write an email to Mahesh about the project review on Friday saying I will send the slides tonight"));
+        assert_eq!(rule_kind("open the downloads and settings"), Some("open"));
+        assert!(worth_asking("Open high school teacher chat and say hi to him."));
         assert_eq!(message_parts("click on search"), None);
     }
 
@@ -572,4 +952,45 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), KINDS.len());
     }
+
+    #[test]
+    fn a_drawn_button_pane_can_be_clicked_and_a_big_pane_cannot() {
+        // Bambu Studio's Save dialog as read on the owner's PC.
+        let pane = |name: &str, rect| Element { name: name.into(), role: "Pane".into(), rect, ..Default::default() };
+        let e = vec![
+            pane("Yes", (1058, 557, 1116, 581)),
+            pane("No", (1136, 557, 1194, 581)),
+            pane("Cancel", (1214, 557, 1290, 581)),
+            pane("panel", (719, 483, 1302, 499)),
+            Element { name: "Close".into(), role: "Button".into(), rect: (1287, 433, 1321, 463), ..Default::default() },
+            pane("Inbox", (0, 0, 1366, 720)),
+        ];
+        assert_eq!(scored_shortlist("click", &e, "click on no").first().map(|p| p.0), Some(1));
+        assert_eq!(scored_shortlist("click", &e, "click cancel").first().map(|p| p.0), Some(2));
+        assert_eq!(scored_shortlist("click", &e, "click on close").first().map(|p| p.0), Some(4));
+        assert!(scored_shortlist("click", &e, "click inbox").is_empty(), "a whole page is not a button");
+    }
+
+
+    #[test]
+    fn an_item_named_exactly_what_was_said_comes_first() {
+        let e = vec![
+            Element { name: "Processes".into(), role: "ListItem".into(), rect: (0, 50, 200, 90), ..Default::default() },
+            Element { name: "Performance".into(), role: "ListItem".into(), rect: (0, 90, 200, 130), ..Default::default() },
+            Element { name: "When I said to open YouTube it opened Chrome".into(), role: "DataItem".into(), rect: (300, 50, 900, 90), ..Default::default() },
+        ];
+        assert_eq!(exact_item(&e, "Open performance."), Some(1));
+        assert_eq!(exact_item(&e, "Open Performance Tab in Task Manager."), Some(1));
+        assert_eq!(exact_item(&e, "Open YouTube"), None, "a message that only holds the words");
+    }
+
+
+    #[test]
+    fn a_phrase_may_name_the_app_it_means() {
+        assert_eq!(target_app("Click on Udemy in Chrome."), Some(("Click on Udemy".into(), "chrome")));
+        assert_eq!(target_app("open youtube on the brave browser"), Some(("open youtube".into(), "brave")));
+        assert_eq!(target_app("open the report in the folder"), None);
+        assert_eq!(target_app("click on Udemy"), None);
+    }
+
 }

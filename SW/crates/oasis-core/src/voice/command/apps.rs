@@ -10,7 +10,7 @@ use super::text::normalize;
 
 /// The canonical launcher name and every way it is said (compared with spaces and punctuation
 /// removed, so "vs code" and "vscode" are one).
-const VARIANTS: [(&str, &[&str]); 14] = [
+const VARIANTS: [(&str, &[&str]); 15] = [
     ("code", &[
         "code", "vscode", "vscodes", "vscoded", "vscodeeditor", "vscodeapp", "vscodeide", "vscodium",
         "visualstudiocode", "visualstudiocodeeditor", "microsoftvisualstudiocode", "visualstudiocodes",
@@ -23,7 +23,11 @@ const VARIANTS: [(&str, &[&str]); 14] = [
     ("chrome", &["chrome", "googlechrome", "chromebrowser", "crome", "krome"]),
     ("msedge", &["edge", "msedge", "microsoftedge", "edgebrowser"]),
     ("firefox", &["firefox", "mozillafirefox", "firefoxbrowser"]),
-    ("brave", &["brave", "bravebrowser"]),
+    // Speech-to-text often hears Brave as "Brev", "Bre", "Brey", "Breyer", "Brea", or "Grave" before
+    // "browser" (owner's log 2026-12-16).
+    ("brave", &["brave", "bravebrowser", "brev", "brevbrowser", "bre", "brebrowser", "brey", "breybrowser", "breyer", "breyerbrowser", "brea", "breabrowser", "gravebrowser"]),
+    // Bambu Lab's slicer, as it is said and heard ("close Bamboo Lab Studio", owner's log 2026-12-16).
+    ("bambu-studio", &["bambustudio", "bamboostudio", "bambulabstudio", "bamboolabstudio", "bambulapstudio", "bambullapstudio", "bambulab", "bamboolab"]),
     ("notepad", &["notepad", "notepadapp", "notespad"]),
     ("calc", &["calc", "calculator", "calculatorapp"]),
     ("explorer", &["explorer", "fileexplorer", "myfiles", "windowsexplorer"]),
@@ -43,7 +47,7 @@ const MISHEARD: [(&str, &[&str]); 3] = [
 ];
 
 /// The name to look an app up by in the Start Menu, per canonical name.
-const LAUNCH_NAMES: [(&str, &str); 14] = [
+const LAUNCH_NAMES: [(&str, &str); 15] = [
     ("code", "Visual Studio Code"),
     ("cursor", "Cursor"),
     ("chrome", "Google Chrome"),
@@ -58,6 +62,7 @@ const LAUNCH_NAMES: [(&str, &str); 14] = [
     ("claude", "Claude"),
     ("whatsapp", "WhatsApp"),
     ("wispr flow", "Wispr Flow"),
+    ("bambu-studio", "Bambu Studio"),
 ];
 
 /// Names `KnownAppResolver` has paths for, longest first when searching a phrase.
@@ -183,6 +188,16 @@ const OPEN_PREFIXES: [&str; 4] = ["open ", "launch ", "start ", "run "];
 const BROWSER_JOINERS: [&str; 5] = [" in ", " on ", " with ", " using ", " of "];
 const BROWSERS: [&str; 6] = ["brave", "chrome", "firefox", "msedge", "opera", "vivaldi"];
 
+/// A web page to open while a browser is in front opens in that browser (owner 2026-12-16: "open
+/// Brave browser, open YouTube" opened YouTube in the default browser, Chrome). `OpenUrl <url>`
+/// becomes `LaunchApp <browser>|<url>`, the action "open … in <browser>" already uses; anything
+/// else is left as it is.
+pub fn in_front_browser(kind: &str, value: &str, front_process: &str) -> Option<(String, String)> {
+    let browser = BROWSERS.iter().find(|b| front_process.eq_ignore_ascii_case(b))?;
+    (crate::actions::ActionKind::of_ignore_case(kind) == crate::actions::ActionKind::OpenUrl && !value.trim().is_empty())
+        .then(|| (crate::actions::ActionKind::LaunchApp.as_str().to_string(), format!("{browser}|{}", value.trim())))
+}
+
 const BROWSER_ACTIONS: [(&str, &str); 5] = [
     ("new tab", "Ctrl+T"),
     ("new window", "Ctrl+N"),
@@ -203,6 +218,9 @@ pub fn parse_browser_action(spoken: &str) -> Option<(Option<String>, &'static st
             return Some((Some(app.to_string()), new_window_chord(app)));
         }
     }
+    // "close this tab", "close the current tab": the same as "close tab".
+    let closing = ["close this tab", "close the current tab", "close current tab", "close the tab"].iter().find_map(|p| rest.strip_prefix(*p)).map(|t| format!("close tab{t}"));
+    let rest: &str = closing.as_deref().unwrap_or(rest);
     let (phrase, chord) = BROWSER_ACTIONS.iter().find(|(p, _)| rest.starts_with(*p))?;
     let tail = rest[phrase.len()..].trim();
     if tail.is_empty() {
@@ -286,6 +304,16 @@ fn resolve_known_browser(raw: &str) -> Option<String> {
         },
     };
     BROWSERS.contains(&browser.as_str()).then_some(browser)
+}
+
+/// Whether a name is a website OASIS knows (YouTube, a site in its list, or a name with a dot),
+/// not a guess: "open YouTube" opens it, never a text on screen that says "YouTube" (owner test
+/// 2026-12-16: it clicked a chat message in Orca).
+pub fn known_site(name: &str) -> bool {
+    let token = name.trim().trim_matches(['"', '\'']);
+    let token = [" website", " site"].iter().find_map(|t| token.strip_suffix(t)).unwrap_or(token).trim();
+    !token.is_empty()
+        && (YouTubeHosts::is_spoken_site(Some(token)) || YouTubeHosts::is_spoken_music(Some(token)) || try_resolve(token).is_some() || (token.contains('.') && !token.contains(' ')))
 }
 
 fn resolve_site_url(site: &str) -> Option<String> {
@@ -396,6 +424,9 @@ mod tests {
         assert_eq!(p("open a new window on edge please"), Some((Some("msedge".into()), "Ctrl+N")));
         assert_eq!(p("launch incognito window in my google chrome"), Some((Some("chrome".into()), "Ctrl+Shift+N")));
         assert_eq!(p("close tab"), Some((None, "Ctrl+W")));
+        for said in ["close this tab", "Close this tab.", "close the current tab", "close the tab in chrome"] {
+            assert!(p(said).is_some_and(|(_, k)| k == "Ctrl+W"), "{said}");
+        }
         assert_eq!(p("open youtube in brave"), None);
         assert_eq!(p("open new tab in notepad"), None, "not a browser");
         assert_eq!(p("open a new window in vs code"), Some((Some("code".into()), "Ctrl+Shift+N")));
@@ -403,6 +434,16 @@ mod tests {
         assert_eq!(p("open a new window of file explorer"), Some((Some("explorer".into()), "Ctrl+N")));
         assert_eq!(p("open vs code"), None, "plain open reuses the last window");
         assert_eq!(parse_browser_open("open new tab in chrome"), None, "never newtab.com");
+        assert_eq!(in_front_browser("OpenUrl", "https://www.youtube.com", "brave"), Some(("LaunchApp".into(), "brave|https://www.youtube.com".into())));
+        assert_eq!(in_front_browser("OpenUrl", "https://www.youtube.com", "code"), None, "not a browser in front");
+        assert_eq!(in_front_browser("LaunchApp", "spotify", "brave"), None, "only web pages");
+        for heard in ["brev", "Brev", "bre", "brey", "breyer", "brev browser", "Brea browser", "grave browser"] {
+            assert_eq!(launch_name(heard), Some("Brave"), "{heard}");
+        }
+        assert!(known_site("YouTube"));
+        assert!(known_site("github.com"));
+        assert!(!known_site("Kaver's chat"));
+        assert!(!known_site("new message"));
     }
 
     #[test]

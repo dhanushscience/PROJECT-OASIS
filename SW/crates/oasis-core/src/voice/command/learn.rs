@@ -130,6 +130,11 @@ pub fn pattern(said: &str, is_app: &dyn Fn(&str) -> bool, is_site: &dyn Fn(&str)
     while i < words.len() {
         let name = (1..=4.min(words.len() - i)).rev().find_map(|n| {
             let span = words[i..i + n].join(" ");
+            // A command word is never part of a name: "open task manager" is "open <APP>", not
+            // one "<APP>" (an app lookup finds Task Manager for the whole phrase).
+            if n > 1 && super::classifier::looks_like_command(&span) {
+                return None;
+            }
             let tag = if is_app(&span) {
                 "<APP>"
             } else if is_site(&span) {
@@ -349,6 +354,10 @@ mod tests {
         assert_eq!(p("Open YouTube in Chrome").as_deref(), Some("open <SITE> in <APP>"));
         assert_eq!(p("timer twenty-five minutes").as_deref(), Some("timer <N> minutes"));
         assert_eq!(p("Next.").as_deref(), Some("next"));
+        // An app lookup that finds an app for the whole phrase (as the PC's does) keeps the verb.
+        let fuzzy = |s: &str| s.contains("task manager") || s.contains("whatsapp");
+        assert_eq!(pattern("Open Task Manager.", &fuzzy, &site).as_deref(), Some("open <APP>"));
+        assert_eq!(pattern("Open WhatsApp.", &fuzzy, &site).as_deref(), Some("open <APP>"));
     }
 
     #[test]

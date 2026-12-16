@@ -230,6 +230,17 @@ fn speech_frames(samples: &[f32], rate: u32, hangover: usize) -> Vec<bool> {
     flags
 }
 
+/// How long the quiet at the end of `samples` lasts, in milliseconds: all of it when there is no
+/// speech. Live mode ends a phrase on it.
+pub fn trailing_quiet_ms(samples: &[f32], rate: u32) -> usize {
+    let rate = rate.max(1);
+    let window = (rate as usize * DEFAULT_WINDOW_MS / 1000).max(1);
+    let flags = speech_frames(samples, rate, 0);
+    let quiet = flags.iter().rev().take_while(|s| !**s).count();
+    let partial = samples.len() - flags.len() * window;
+    quiet * DEFAULT_WINDOW_MS + partial * 1000 / rate as usize
+}
+
 /// Whether `samples` hold anything loud enough, for long enough, to be speech.
 pub fn has_speech(samples: &[f32], rate: u32) -> bool {
     speech_start(samples, rate).is_some()
@@ -320,6 +331,17 @@ pub fn starts_paragraph(samples: &[f32], rate: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_quiet_at_the_end_is_measured() {
+        let mut v = vec![0.0f32; 16_000]; // one second
+        assert_eq!(trailing_quiet_ms(&v, 16_000), 1000);
+        for (i, s) in v.iter_mut().enumerate().take(8_000) {
+            *s = 0.3 * (i as f32 * 0.05).sin(); // speech in the first half
+        }
+        let q = trailing_quiet_ms(&v, 16_000);
+        assert!((440..=520).contains(&q), "{q}");
+    }
 
     #[test]
     fn normalize_raises_quiet_audio_only() {

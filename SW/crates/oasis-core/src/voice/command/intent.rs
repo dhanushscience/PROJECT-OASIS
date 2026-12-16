@@ -59,7 +59,7 @@ const TALK: [&str; 52] = [
 ];
 
 /// Action words the router knows that [`looks_like_command`] does not list.
-pub(super) const MORE_VERBS: [&str; 12] = ["move", "snap", "put", "send", "search", "lock", "set", "turn", "join", "restore", "show", "new"];
+pub(super) const MORE_VERBS: [&str; 15] = ["move", "snap", "put", "send", "search", "lock", "set", "turn", "join", "restore", "show", "new", "make", "bring", "place"];
 
 /// How many pieces of evidence [`features`] gives.
 pub const N_FEATURES: usize = 11;

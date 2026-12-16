@@ -5,13 +5,17 @@
 //! [`action_policy`] holds the voice safety invariants.
 
 pub mod action_policy;
+pub mod answer;
 pub mod command;
+pub mod mail;
 pub mod media_duck;
 pub mod models;
 pub mod placement;
+pub mod planner;
 pub mod reducer;
 pub mod screen;
 pub mod self_check;
+pub mod split;
 
 /// Where keyboard focus was when a recording started. `Unknown`: the probe timed out, failed, or
 /// saw only a window or page container (a browser or Electron page before its accessibility tree
