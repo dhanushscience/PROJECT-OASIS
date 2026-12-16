@@ -4,7 +4,7 @@
 //! `oasis_core::placement`, the same that Quick Launch uses (it knows the invisible resize border).
 //! Every failure is a sentence for the user.
 
-use oasis_core::placement::{self, Layout, PixelRect, Screen, Side};
+use oasis_core::placement::{self, Layout, PixelRect, Screen};
 use oasis_win::desktop::{self, Rect};
 use oasis_win::window::WindowId;
 
@@ -41,11 +41,11 @@ pub fn run(kind: &str, value: &str) -> Result<(), String> {
         "next" => move_to_screen(first, None)?,
         // "to:main" (primary), "to:other:1" (secondary), "to:left", "to:right" (see `window_cmd`)
         v if v.starts_with("to:") => move_to_screen(first, Some(&v[3..]))?,
-        "left" => snap(first, Side::Left)?,
-        "right" => snap(first, Side::Right)?,
-        "top" => snap(first, Side::Top)?,
-        "bottom" => snap(first, Side::Bottom)?,
-        other => return Err(format!("I do not know the window command '{other}'.")),
+        // A half or a quarter, of its own screen or of a named one: "topleft", "right@other:1".
+        v => {
+            let (part, on) = v.split_once('@').map_or((v, None), |(p, s)| (p, Some(s)));
+            snap(first, part, on)?
+        }
     }
     Ok(())
 }
@@ -121,16 +121,33 @@ fn place(handle: i64, target: PixelRect, work: PixelRect, layout: Layout) -> Res
     Ok(())
 }
 
-fn snap(handle: i64, side: Side) -> Result<(), String> {
+/// Put a window on `part` (`left` … `bottomright`, see `placement::part_of`) of the screen `on`
+/// names (as `placement::pick_screen` reads it), or of its own screen.
+fn snap(handle: i64, part: &str, on: Option<&str>) -> Result<(), String> {
     let now = desktop::read(handle).ok_or("That window has gone.")?;
     let screens = screens();
-    let (_, screen) = screens.iter().find(|(m, _)| *m == now.monitor).or(screens.first()).ok_or("No screen found.")?;
-    let layout = match side {
-        Side::Left => Layout::LeftHalf,
-        Side::Right => Layout::RightHalf,
+    let index = match on {
+        Some(spec) => {
+            let list: Vec<Screen> = screens.iter().map(|(_, s)| *s).collect();
+            placement::pick_screen(&list, spec).ok_or_else(|| format!("There is no screen like that: this PC has {} {}.", list.len(), if list.len() == 1 { "screen" } else { "screens" }))?
+        }
+        None => screens.iter().position(|(m, _)| *m == now.monitor).unwrap_or(0),
+    };
+    let (_, screen) = screens.get(index).ok_or("No screen found.")?;
+    // "half of the screen" with no side: the half the window's middle is in now.
+    let part = if part == "half" {
+        let (mid, window_mid) = ((screen.work.left + screen.work.right) / 2, (now.visible.left + now.visible.right) / 2);
+        if window_mid < mid { "left" } else { "right" }
+    } else {
+        part
+    };
+    let target = placement::part_of(screen.work, part).ok_or_else(|| format!("I do not know the window command '{part}'."))?;
+    let layout = match part {
+        "left" => Layout::LeftHalf,
+        "right" => Layout::RightHalf,
         _ => Layout::AsIs,
     };
-    place(handle, placement::snap_to(screen.work, side), screen.work, layout)
+    place(handle, target, screen.work, layout)
 }
 
 /// `to`: the screen to go to, as `placement::pick_screen` reads it (`main`, `other:N`, `left`,
@@ -225,7 +242,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(300));
         let now = desktop::read(handle).unwrap();
         let (_, screen) = screens().into_iter().find(|(m, _)| *m == now.monitor).unwrap();
-        let want = placement::snap_to(screen.work, Side::Left);
+        let want = placement::snap_to(screen.work, placement::Side::Left);
         println!("left half: got {:?}, wanted {want:?}", now.visible);
         assert!(near(now.visible.left, want.left) && near(now.visible.top, want.top) && near(now.visible.bottom, want.bottom), "not at the left");
         assert!(now.visible.right <= want.right + placement::TOLERANCE, "wider than a half");

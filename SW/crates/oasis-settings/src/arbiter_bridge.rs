@@ -56,6 +56,7 @@ pub fn arbiter_config(settings: &Settings, voice_model_present: bool) -> Arbiter
         show_overlay_labels: settings.show_overlay_labels,
         show_desktop: optional_button(int(pad, "ShowDesktopButtonIndex", 2)),
         show_desktop_hold: millis(int(pad, "ShowDesktopHoldMs", 800)),
+        voice_lock: true,
     }
 }
 

@@ -2,7 +2,7 @@
 
 use super::*;
 
-pub(super) const SECTIONS: [(&str, &str, &str); 7] = [
+pub(super) const SECTIONS: [(&str, &str, &str); 8] = [
     ("general", "General", "How the OASIS interface and the overlay behave day to day."),
     ("youtube", "YouTube", "Hidden gestures and ad skipping, for the browser extension."),
     ("pad", "Pad gestures", "Gestures that work in every program."),
@@ -10,6 +10,7 @@ pub(super) const SECTIONS: [(&str, &str, &str); 7] = [
     ("voice", "Voice", "Push-to-talk: talk to type, or give a command."),
     ("meetings", "Meetings", "Reminders and joining from your calendar."),
     ("preferences", "Preferences", "General choices OASIS uses when you do not name one."),
+    ("screen", "Screen control", "Voice clicks, typing, messages and emails in the window in front."),
 ];
 
 /// The colours the overlay can use, as in the C# window.
@@ -433,11 +434,97 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
         },
         Spec {
             id: "voice.screen_control",
-            section: "voice",
-            label: "Screen control (test)",
-            hint: "D1-Omni on this computer picks what to click in the window in front when you say click, type, press, next or previous. Delete, send and close ask first.",
+            section: "screen",
+            label: "Screen control",
+            hint: "Say click, open, type, search, send a message or write an email: OASIS acts in the window in front. A small model on this computer helps it choose. Delete, send and close ask first.",
             place: Place::In("Voice", "ScreenControl"),
             default: json!(false),
+            kind: Kind::Toggle,
+        },
+        Spec {
+            id: "screen.live",
+            section: "screen",
+            label: "Live mode",
+            hint: "OASIS listens all the time: say one thing after another, and each runs in turn, in the order said. A small OASIS at the top of the screen shows it is on and what it is doing. In a text box, what you say is typed unless it is clearly a command; say \"type …\" to always type. Answer a question by saying run or cancel, or with the pad. Say stop to end a goal.",
+            place: Place::In("Voice", "ScreenControlLive"),
+            default: json!(false),
+            kind: Kind::Toggle,
+        },
+        Spec {
+            id: "screen.planner",
+            section: "screen",
+            label: "Goals",
+            hint: "What runs a goal the rules cannot do (\"find the cheapest flight\", \"reply to this email\"). On this computer: nothing leaves the PC. A bigger model: your own provider gets the names of the buttons and fields in the window, never a picture.",
+            place: Place::In("Voice", "ScreenPlanner"),
+            default: json!("local"),
+            kind: Kind::Choice(vec![(json!("local"), "On this computer only".into()), (json!("provider"), "A bigger model (your key)".into())]),
+        },
+        Spec {
+            id: "screen.provider",
+            section: "screen",
+            label: "Provider",
+            hint: "Any service with the OpenAI chat format. Ollama and LM Studio run on this PC and need no key.",
+            place: Place::In("Voice", "ScreenProvider"),
+            default: json!("openai"),
+            kind: Kind::Choice(
+                [("openai", "OpenAI"), ("anthropic", "Anthropic (Claude)"), ("gemini", "Google Gemini"), ("openrouter", "OpenRouter"), ("groq", "Groq"), ("mistral", "Mistral"), ("xai", "xAI Grok"), ("together", "Together AI"), ("ollama", "Ollama (on this PC)"), ("lmstudio", "LM Studio (on this PC)"), ("custom", "Other address")]
+                    .iter()
+                    .map(|(v, l)| (json!(v), l.to_string()))
+                    .collect(),
+            ),
+        },
+        Spec {
+            id: "screen.provider_model",
+            section: "screen",
+            label: "Model",
+            hint: "Empty: the provider's usual one.",
+            place: Place::In("Voice", "ScreenProviderModel"),
+            default: json!(""),
+            kind: Kind::Text { max: 120, url: false },
+        },
+        Spec {
+            id: "screen.provider_url",
+            section: "screen",
+            label: "Address",
+            hint: "Only for \"Other address\": the service's base address, such as http://localhost:8000/v1.",
+            place: Place::In("Voice", "ScreenProviderUrl"),
+            default: json!(""),
+            kind: Kind::Text { max: 200, url: true },
+        },
+        Spec {
+            id: "screen.pointer",
+            section: "screen",
+            label: "Show the pointer character",
+            hint: "A small character glides to what OASIS clicks or types into, so you see where it acts.",
+            place: Place::In("Voice", "ScreenControlPointer"),
+            default: json!(true),
+            kind: Kind::Toggle,
+        },
+        Spec {
+            id: "screen.split",
+            section: "screen",
+            label: "Several requests in one phrase",
+            hint: "\"Open Chrome and move it to the left half\" runs as two requests, one after the other.",
+            place: Place::In("Voice", "ScreenControlSplit"),
+            default: json!(true),
+            kind: Kind::Toggle,
+        },
+        Spec {
+            id: "screen.other_windows",
+            section: "screen",
+            label: "Look in other windows",
+            hint: "When the window in front has nothing by that name, the other windows on screen are searched, front to back.",
+            place: Place::In("Voice", "ScreenControlOtherWindows"),
+            default: json!(true),
+            kind: Kind::Toggle,
+        },
+        Spec {
+            id: "screen.ocr",
+            section: "screen",
+            label: "Read the words on screen",
+            hint: "For apps that show no buttons to Windows (games, drawn apps): one picture of the window, read on this computer. Never sent anywhere.",
+            place: Place::In("Voice", "ScreenControlOcr"),
+            default: json!(true),
             kind: Kind::Toggle,
         },
         Spec {

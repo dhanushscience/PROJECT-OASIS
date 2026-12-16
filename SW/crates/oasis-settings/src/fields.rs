@@ -59,6 +59,8 @@ enum Kind {
     Color,
     /// Lines of `spoken = written`, each side at most `max` characters.
     Glossary { max: usize },
+    /// One line of text, at most `max` characters; with `url`, empty or an http(s) address.
+    Text { max: usize, url: bool },
 }
 
 /// Where a setting lives.
@@ -169,6 +171,7 @@ fn view(settings: &Settings, spec: &Spec) -> FieldView {
             }
         }
         Kind::Glossary { .. } => field.kind = "glossary",
+        Kind::Text { .. } => field.kind = "text",
         Kind::Color => {
             field.kind = "color";
             field.options = THEME_COLORS.iter().map(|(l, hex)| ChoiceView { value: json!(hex), label: (*l).to_string() }).collect();
@@ -239,6 +242,17 @@ pub fn set_field(settings: &mut Settings, id: &str, value: Value, ctx: &FieldCon
             Some(text) => glossary_rows(text, spec.label, *max, matches!(spec.place, Place::Glossary("DictationGlossary")))?,
             None => return bad(format!("{} must be text.", spec.label)),
         },
+        Kind::Text { max, url } => {
+            let Some(text) = value.as_str().map(str::trim) else { return bad(format!("{} must be text.", spec.label)) };
+            if text.chars().count() > *max || text.contains(['\n', '\r']) {
+                return bad(format!("{} must be one line of at most {max} characters.", spec.label));
+            }
+            let web = text.strip_prefix("https://").or_else(|| text.strip_prefix("http://"));
+            if *url && !text.is_empty() && web.is_none_or(|rest| rest.split('/').next().unwrap_or("").is_empty()) {
+                return bad(format!("{} must start with http:// or https://.", spec.label));
+            }
+            json!(text)
+        }
     };
 
     match spec.place {
@@ -322,9 +336,22 @@ mod tests {
     use crate::fields::test_settings::*;
 
     #[test]
+    fn a_text_setting_takes_one_line_and_an_address_must_be_web() {
+        let mut s = Settings::default();
+        let ctx = FieldContext::default();
+        assert!(set_field(&mut s, "screen.provider_model", json!(" gpt-4.1 "), &ctx).is_ok());
+        assert_eq!(s.extra["Voice"]["ScreenProviderModel"], json!("gpt-4.1"));
+        assert!(set_field(&mut s, "screen.provider_url", json!("http://localhost:1234/v1"), &ctx).is_ok());
+        assert!(set_field(&mut s, "screen.provider_url", json!(""), &ctx).is_ok());
+        assert!(set_field(&mut s, "screen.provider_url", json!("ftp://x"), &ctx).is_err());
+        assert!(set_field(&mut s, "screen.provider_url", json!("https://"), &ctx).is_err());
+        assert!(set_field(&mut s, "screen.provider_model", json!("a\nb"), &ctx).is_err());
+    }
+
+    #[test]
     fn every_section_has_fields_and_every_field_a_unique_id() {
         let view = sections(&Settings::default(), &FieldContext::default());
-        assert_eq!(view.len(), 7);
+        assert_eq!(view.len(), 8);
         let mut ids: Vec<&str> = view.iter().flat_map(|s| s.fields.iter().map(|f| f.id.as_str())).collect();
         assert!(view.iter().all(|s| !s.fields.is_empty()), "{view:?}");
         let before = ids.len();

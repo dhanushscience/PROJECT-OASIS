@@ -175,12 +175,17 @@ fn command_from_task_xml(xml: &str) -> Option<String> {
 
 /// Register the administrator task for `exe`. From a normal-level OASIS this shows one UAC
 /// prompt. False if the user declines or Windows refuses.
-pub fn install_admin_task(paths: &OasisPaths, exe: &Path, start_at_sign_in: bool) -> bool {
-    // The task runs `exe` elevated with no prompt, so a user-writable exe would be a free
-    // privilege escalation for anything running as this user.
+/// Whether `exe` may get administrator mode: only from under Program Files. The task runs it
+/// elevated with no prompt, so a user-writable exe would be a free privilege escalation for
+/// anything running as this user.
+pub fn admin_mode_allowed(exe: &Path) -> bool {
     let roots: Vec<PathBuf> =
         ["ProgramFiles", "ProgramW6432"].into_iter().filter_map(std::env::var_os).map(PathBuf::from).collect();
-    if !in_admin_only_dir(exe, &roots) {
+    in_admin_only_dir(exe, &roots)
+}
+
+pub fn install_admin_task(paths: &OasisPaths, exe: &Path, start_at_sign_in: bool) -> bool {
+    if !admin_mode_allowed(exe) {
         SecurityLog::at(paths.security_log()).write(
             "Administrator mode refused: OASIS must be installed under Program Files, which only administrators can write to.",
         );

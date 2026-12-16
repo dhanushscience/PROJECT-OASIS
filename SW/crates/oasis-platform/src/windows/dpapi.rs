@@ -16,7 +16,7 @@ use crate::secrets::*;
 const PROFILE_KEY_ENTROPY: &[u8] = b"ProjectOASIS.ProfileIntegrity.v1";
 
 /// Secret name → (file in `secrets/`, DPAPI entropy, trim before storing). From `CredentialStore`.
-const SECRETS: [(&str, &str, &str, bool); 10] = [
+const SECRETS: [(&str, &str, &str, bool); 19] = [
     (GEMINI_API_KEY, "gemini.key", "OasisShell.GeminiApiKey", true),
     (CURSOR_API_KEY, "cursor.key", "OasisShell.CursorApiKey", false),
     (GROQ_API_KEY, "groq.key", "OasisShell.GroqApiKey", false),
@@ -27,6 +27,16 @@ const SECRETS: [(&str, &str, &str, bool); 10] = [
     (MARKETPLACE_ANON_KEY, "marketplace.anon", "OasisShell.MarketplaceAnonKey", false),
     (SPOTIFY_TOKEN, "spotify.token", "OasisShell.SpotifyToken", false),
     (BROWSER_BRIDGE_TOKEN, "bridge.token", "OasisShell.BrowserBridgeToken", false),
+    // Keys for goals with a bigger model, one per provider (`oasis_core::voice::planner::key_name`).
+    ("planner-openai", "planner-openai.key", "ProjectOASIS.PlannerKey.openai", true),
+    ("planner-anthropic", "planner-anthropic.key", "ProjectOASIS.PlannerKey.anthropic", true),
+    ("planner-gemini", "planner-gemini.key", "ProjectOASIS.PlannerKey.gemini", true),
+    ("planner-openrouter", "planner-openrouter.key", "ProjectOASIS.PlannerKey.openrouter", true),
+    ("planner-groq", "planner-groq.key", "ProjectOASIS.PlannerKey.groq", true),
+    ("planner-mistral", "planner-mistral.key", "ProjectOASIS.PlannerKey.mistral", true),
+    ("planner-xai", "planner-xai.key", "ProjectOASIS.PlannerKey.xai", true),
+    ("planner-together", "planner-together.key", "ProjectOASIS.PlannerKey.together", true),
+    ("planner-custom", "planner-custom.key", "ProjectOASIS.PlannerKey.custom", true),
 ];
 
 pub struct DpapiSecretStore {
