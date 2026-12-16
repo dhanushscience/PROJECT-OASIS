@@ -1,9 +1,32 @@
-; Extra steps for the OASIS installer (Tauri NSIS hooks). It installs for the current user, so the
-; Windows startup entry lives under HKCU, the same one the app's "Start with Windows" switch writes
-; (value ProjectOASIS, the program in quotes and --tray, so it starts quietly in the tray).
+; Extra steps for the OASIS installer (Tauri NSIS hooks). It installs for all users, under Program
+; Files (owner 2026-12-16: administrator mode works only from a folder only administrators can
+; write to). The Windows startup entry stays per user, under HKCU, the same one the app's "Start
+; with Windows" switch writes (value ProjectOASIS, the program in quotes and --tray, so it starts
+; quietly in the tray).
 ;
 ; The C# OASIS uses the same value name. An entry that is not this copy's is never replaced without
 ; asking, and a silent install leaves it alone.
+
+; Up to 0.2.7 OASIS installed for the current user only (AppData\Local\OASIS). That copy is removed
+; first, silently: its settings, models and history are in the ProjectOASIS folders and stay. A
+; sign-in start that ran it now runs this copy, with no question.
+!macro NSIS_HOOK_PREINSTALL
+  ReadRegStr $R1 HKCU "${UNINSTKEY}" "UninstallString"
+  StrCmp $R1 "" oasis_no_old_copy
+  ReadRegStr $R2 HKCU "${UNINSTKEY}" "InstallLocation"
+  StrCpy $R3 $R2 1
+  StrCmp $R3 '"' 0 +2
+    StrCpy $R2 $R2 -1 1 ; InstallLocation is written in quotes
+  StrCmp $R2 "" oasis_no_old_copy
+  StrCmp $R2 $INSTDIR oasis_no_old_copy
+  ReadRegStr $R4 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ProjectOASIS"
+  ExecWait '$R1 /S _?=$R2'
+  Delete "$R2\uninstall.exe" ; with _?= the uninstaller leaves itself
+  RMDir "$R2"
+  StrCmp $R4 '"$R2\${MAINBINARYNAME}.exe" --tray' 0 oasis_no_old_copy
+    WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ProjectOASIS" '"$INSTDIR\${MAINBINARYNAME}.exe" --tray'
+  oasis_no_old_copy:
+!macroend
 
 !macro NSIS_HOOK_POSTINSTALL
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ProjectOASIS"
