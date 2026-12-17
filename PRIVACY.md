@@ -1,6 +1,6 @@
 # OASIS Privacy Policy
 
-Version 2 · Last updated 24 November 2026
+Version 2 · Last updated 17 December 2026
 
 ## In short
 
@@ -68,6 +68,22 @@ None of these carry the three numbers, and none involve me receiving anything fr
 - **Optional cloud cleanup (Groq).** Only if you add your own Groq key. Then the text of a
   dictation goes from your PC straight to Groq to be tidied, under Groq's policy and not mine. Leave
   it out and your dictation never leaves your PC.
+- **Optional online speech (Groq).** Only if you choose Groq in Settings, Voice, and add your own
+  key. Then each recording goes from your PC straight to Groq to be turned into text, under Groq's
+  policy and not mine.
+- **Optional Wispr Flow.** Only if you choose Wispr Flow in Settings, Voice. Wispr Flow is a separate
+  app with its own account: it records your speech and sends it to its own service, under Wispr's
+  policy and not mine. OASIS sends nothing to Wispr; it only reads the text Wispr Flow puts on your
+  PC, and runs or types it there.
+- **Optional bigger model for goals.** Only if you add your own key for a provider (for example
+  Anthropic, OpenAI, Google Gemini, Mistral AI, xAI, Groq, OpenRouter or Together AI). Then the goal
+  you said, and the names of the buttons and fields in the window in front, go from your PC straight
+  to that provider, under its policy and not mine. Never a screenshot. With Ollama or LM Studio the
+  model runs on your own PC and nothing leaves it.
+
+Names and logos of these services, here and on the OASIS website, belong to their owners. They are
+used only to say that OASIS can connect to them. OASIS is not affiliated with, sponsored by or
+endorsed by any of them.
 
 ## Your choice (consent)
 
