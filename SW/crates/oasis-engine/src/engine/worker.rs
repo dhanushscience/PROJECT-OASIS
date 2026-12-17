@@ -64,6 +64,8 @@ pub(super) fn spawn_worker(
             // keeps reading the pad.
             for mut job in inbox {
                 let _busy = crate::activity::work();
+                // An action changes the window: the read made while the user spoke is stale.
+                crate::screen_control::invalidate();
                 // `Some(true)` finished, `Some(false)` failed, `None` nothing was done.
                 let ok: Option<bool> = 'job: {
                     if let Some(prepare) = job.prepare.take() {
@@ -89,6 +91,7 @@ pub(super) fn spawn_worker(
                     }
                     Some(run_job_action(&shared, backend.as_mut(), &job, quick_launch.as_ref()))
                 };
+                crate::screen_control::invalidate();
                 match (&job.outcome, ok) {
                     (Outcome::Typing, Some(true)) => say(&shared, "typed", ""),
                     (Outcome::Typing, Some(false)) => say(&shared, "failed", "Couldn't type that"),

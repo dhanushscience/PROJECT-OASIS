@@ -154,12 +154,13 @@ const ASKS: [&str; 16] = [
     "i need to", "figure out", "set up", "try to", "make sure",
 ];
 
-/// Whether a phrase the rules could not run reads as a request for the computer (it may go to the
-/// planner), not as talk in the room ("I think that's a good answer").
+/// Whether a phrase the rules could not run reads as a goal for the planner ("find …", "help me …"),
+/// not as one step ("click …", "open …": a miss is reported, never handed to the model; owner
+/// 2026-12-17: the planner is for goals, step-by-step commands run without it) nor as talk in the room.
 pub fn goal_like(text: &str) -> bool {
     let lower = text.trim().to_lowercase();
     let lower = lower.trim_start_matches(|c: char| !c.is_alphanumeric());
-    super::split::command_like(text) || ASKS.iter().any(|a| lower.starts_with(a) && lower[a.len()..].starts_with(|c: char| !c.is_alphanumeric()))
+    ASKS.iter().any(|a| lower.starts_with(a) && lower[a.len()..].starts_with(|c: char| !c.is_alphanumeric()))
 }
 
 #[cfg(test)]
@@ -196,7 +197,8 @@ mod tests {
         assert_eq!(said_goal("Achieve: book the cheapest flight to Goa").as_deref(), Some("book the cheapest flight to Goa"));
         assert_eq!(said_goal("Achievement unlocked"), None);
         assert!(goal_like("Find the cheapest flight to Goa"));
-        assert!(goal_like("Click on the second result"));
+        assert!(!goal_like("Click on the second result"));
+        assert!(!goal_like("send Hello World."));
         assert!(goal_like("Can you reply to this email saying yes"));
         assert!(!goal_like("I think that's a good answer for that"));
         assert!(!goal_like("Okay got it"));

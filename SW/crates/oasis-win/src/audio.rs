@@ -42,6 +42,77 @@ pub fn set_volume(arg: &str) -> bool {
     }
 }
 
+/// An app's volume before [`duck_others`] lowered it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ducked {
+    id: String,
+    before: f32,
+    set: f32,
+}
+
+/// Runs `f` for every app audio session on the default speakers (the id, the session, its volume).
+#[allow(unsafe_code)]
+fn each_session(mut f: impl FnMut(&str, &windows::Win32::Media::Audio::IAudioSessionControl2, &windows::Win32::Media::Audio::ISimpleAudioVolume)) {
+    use windows::core::Interface;
+    use windows::Win32::Media::Audio::{eConsole, eRender, IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator};
+    use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoTaskMemFree, CLSCTX_ALL, COINIT_MULTITHREADED};
+    // SAFETY: plain COM calls on this thread; the id string is freed once, after it is copied.
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(devices) = CoCreateInstance::<_, IMMDeviceEnumerator>(&MMDeviceEnumerator, None, CLSCTX_ALL) else { return };
+        let Ok(speakers) = devices.GetDefaultAudioEndpoint(eRender, eConsole) else { return };
+        let Ok(manager) = speakers.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else { return };
+        let Ok(list) = manager.GetSessionEnumerator() else { return };
+        for i in 0..list.GetCount().unwrap_or(0) {
+            let Ok(control) = list.GetSession(i) else { continue };
+            let (Ok(control), Ok(volume)) = (control.cast::<IAudioSessionControl2>(), control.cast::<ISimpleAudioVolume>()) else { continue };
+            let Ok(id) = control.GetSessionInstanceIdentifier() else { continue };
+            let name = id.to_string().unwrap_or_default();
+            CoTaskMemFree(Some(id.0.cast()));
+            f(&name, &control, &volume);
+        }
+    }
+}
+
+/// Lowers every other app that plays sound now to `factor` (0 to 1) of its own volume, so a
+/// person speaking over a video is heard (owner 2026-12-17). Not OASIS's own sounds, not the
+/// system sounds, never the speakers' master volume. Returns what it lowered, for [`restore`].
+#[allow(unsafe_code)]
+pub fn duck_others(factor: f32) -> Vec<Ducked> {
+    use windows::Win32::Foundation::S_OK;
+    use windows::Win32::Media::Audio::AudioSessionStateActive;
+    let mut ducked = Vec::new();
+    each_session(|id, control, volume| {
+        // SAFETY: COM calls on live interfaces.
+        unsafe {
+            let ours = control.GetProcessId().is_ok_and(|p| p == std::process::id());
+            if ours || control.IsSystemSoundsSession() == S_OK || control.GetState() != Ok(AudioSessionStateActive) {
+                return;
+            }
+            let Ok(before) = volume.GetMasterVolume() else { return };
+            let set = before * factor;
+            if volume.SetMasterVolume(set, std::ptr::null()).is_ok() {
+                ducked.push(Ducked { id: id.to_string(), before, set });
+            }
+        }
+    });
+    ducked
+}
+
+/// Gives back the volumes [`duck_others`] lowered, except for an app whose volume was changed
+/// meanwhile (by the person) or that has closed.
+#[allow(unsafe_code)]
+pub fn restore(ducked: &[Ducked]) {
+    each_session(|id, _, volume| {
+        // SAFETY: COM calls on live interfaces.
+        unsafe {
+            if let Some(d) = ducked.iter().find(|d| d.id == id).filter(|d| volume.GetMasterVolume().is_ok_and(|v| (v - d.set).abs() < 0.02)) {
+                let _ = volume.SetMasterVolume(d.before, std::ptr::null());
+            }
+        }
+    });
+}
+
 /// The level `arg` asks for, 0 to 100: `70` is 70; `+10` and `-10` change `current` by that much.
 fn target_percent(arg: &str, current: f32) -> Option<f32> {
     let digits = arg.strip_prefix(['+', '-']).unwrap_or(arg);

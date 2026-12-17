@@ -29,6 +29,18 @@ pub struct LexiconEntry {
     pub prefer_active: bool,
 }
 
+/// The built-in volume and media phrases: what is said, the key, its label. Also the phrases the
+/// live "instant" lane ([`crate::voice::lane`]) runs during a task.
+pub const MEDIA_KEYS: [(&str, &str, &str); 7] = [
+    ("volume up", "VolumeUp", "VOLUME UP"),
+    ("volume down", "VolumeDown", "VOLUME DOWN"),
+    ("mute", "VolumeMute", "MUTE"),
+    ("volume mute", "VolumeMute", "MUTE"),
+    ("play pause", "MediaPlayPause", "PLAY PAUSE"),
+    ("next track", "MediaNextTrack", "NEXT"),
+    ("previous track", "MediaPreviousTrack", "PREV"),
+];
+
 /// A labelled button of a profile.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabeledAction {
@@ -98,15 +110,7 @@ pub fn build_lexicon(inputs: &LexiconInputs<'_>) -> Vec<LexiconEntry> {
         }
     }
 
-    for (phrase, value, label) in [
-        ("volume up", "VolumeUp", "VOLUME UP"),
-        ("volume down", "VolumeDown", "VOLUME DOWN"),
-        ("mute", "VolumeMute", "MUTE"),
-        ("volume mute", "VolumeMute", "MUTE"),
-        ("play pause", "MediaPlayPause", "PLAY PAUSE"),
-        ("next track", "MediaNextTrack", "NEXT"),
-        ("previous track", "MediaPreviousTrack", "PREV"),
-    ] {
+    for (phrase, value, label) in MEDIA_KEYS {
         let action = ButtonAction { kind: ActionKind::Shortcut.as_str().into(), value: value.into(), steps: vec![] };
         add(&mut list, phrase, LexiconKind::BuiltIn, Some((action, label.to_string())), None, None, false);
     }

@@ -294,8 +294,12 @@ fn stale_shortcut_name(query: &str) -> Option<String> {
 
 /// Do `names` (typed names or program paths) match the program of a running window?
 pub(super) fn runs_as(names: &[String], process: &str) -> bool {
-    let process = app_resolver::squash(process);
-    names.iter().any(|n| process.len() >= 3 && app_resolver::squash(&app_resolver::normalize_token(n)) == process)
+    // A packaged app's program is "WhatsApp.Root", named by its first part ("WhatsApp").
+    let (whole, first) = (app_resolver::squash(process), app_resolver::squash(&app_resolver::normalize_token(process)));
+    names.iter().any(|n| {
+        let n = app_resolver::squash(&app_resolver::normalize_token(n));
+        (whole.len() >= 3 && n == whole) || (first.len() >= 3 && n == first)
+    })
 }
 
 /// Every name a spoken app may go by: as said, by its launcher name ("vs code" is "Visual Studio Code"),
@@ -920,6 +924,14 @@ mod tests {
 
     fn actions(dir: &Path, allow_scripts: bool) -> WindowsActions {
         WindowsActions::new(SecurityLog::at(dir.join("security.log")), allow_scripts)
+    }
+
+    #[test]
+    fn a_packaged_app_is_found_by_its_first_name_part() {
+        let names = program_names("what's up");
+        assert!(runs_as(&names, "WhatsApp.Root"));
+        assert!(runs_as(&["whatsapp".to_string()], "WhatsApp.Root") && runs_as(&["Spotify".to_string()], "Spotify"));
+        assert!(!runs_as(&["whatsapp".to_string()], "chrome"));
     }
 
     #[test]

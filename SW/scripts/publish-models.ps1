@@ -57,6 +57,8 @@ foreach ($f in $files) {
     $entries += [ordered]@{ asset = $asset; path = $path; bytes = $size; sha256 = $sha; group = $group; unzip = [bool]$unzip }
 }
 
+# Silero VAD is downloaded from k2-fsa's release (models.rs VAD_URL), not uploaded here; its row is fixed.
+$rows += '    ModelFile { asset: "silero_vad.onnx", path: "vad/silero_vad.onnx", bytes: 643854, sha256: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6", group: Group::Vad, unzip: false },'
 $base = "https://github.com/$Repo/releases/download/$Tag/"
 $rust = @"
 // Written by scripts/publish-models.ps1; do not edit by hand. The files of release $Tag in $Repo,

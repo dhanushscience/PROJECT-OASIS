@@ -34,7 +34,7 @@ const VARIANTS: [(&str, &[&str]); 15] = [
     ("spotify", &["spotify", "spotifyapp", "spotifymusic"]),
     ("kicad", &["kicad", "keycad", "kycad", "kikad", "kicadeditor"]),
     ("claude", &["claude", "claudecode"]),
-    ("whatsapp", &["whatsapp", "whatsappapp"]),
+    ("whatsapp", &["whatsapp", "whatsappapp", "watsapp", "whatsap", "whatsapps", "whatsappp", "whatsappapplication"]),
     ("wispr flow", &["wisprflow", "whisperflow", "whisprflow", "wisperflow", "wisprflo", "whisperflowapp"]),
 ];
 
@@ -360,7 +360,7 @@ mod tests {
             assert_eq!(canonical_app(said), Some("claude"), "{said}");
         }
         assert_eq!(launch_name("clawed"), Some("Claude"));
-        for said in ["what's up", "whats app", "whatsapp"] {
+        for said in ["what's up", "what s up", "whats up", "whats app", "what's app", "watsapp", "whatsap", "whatsapp"] {
             assert_eq!(canonical_app(said), Some("whatsapp"), "{said}");
         }
         assert_eq!(launch_name("whats app"), Some("WhatsApp"));

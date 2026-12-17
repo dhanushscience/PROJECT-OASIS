@@ -15,6 +15,7 @@ use oasis_core::voice::command::learn;
 use oasis_core::voice::command::RouterSettings;
 use oasis_core::voice::command::safety::steps_of;
 use oasis_core::voice::command::{route, RunningApp};
+use oasis_core::voice::lane::Lane;
 use oasis_core::voice::{Focus, VoiceEvent};
 use oasis_core::speech::pipeline as cleanup_pipeline;
 use oasis_core::speech::style::Style;
@@ -211,6 +212,9 @@ fn run_loop<T: PadTransport + 'static>(
     let mut busy_at = StdInstant::now();
     // The live-mode phase last shown.
     let mut live_phase = "off";
+    // Live requests in line, and whether "wait" holds the line: shown beside the face.
+    let mut live_line = (0usize, false);
+    let mut line_held = false;
     // The gap the request now running needs before the next one starts.
     let mut gap = PIECE_GAP;
     let mut capture: Option<HeldCapture> = None;
@@ -748,6 +752,18 @@ fn run_loop<T: PadTransport + 'static>(
                 let text_ms = timing.released.map(|r| r.elapsed().as_millis());
                 log_voice_timing(shared, &settings, timing, dictate, words, text_ms);
                 if heard.live {
+                    // Noise words ("Mm-hmm.", "uh") and a self-correction ("open Chrome, wait, open
+                    // WhatsApp") are cleaned off first (owner 2026-12-17).
+                    let log = SecurityLog::at(shared.paths.voice_timing_log());
+                    heard.text = oasis_core::voice::split::strip_noise(&heard.text);
+                    if heard.text.is_empty() {
+                        log.write("live noise only");
+                        continue;
+                    }
+                    if let Some(fixed) = oasis_core::voice::split::corrected(&heard.text) {
+                        log.write("live corrected");
+                        heard.text = fixed;
+                    }
                     // An open question is answered by voice: in live mode the pad's buttons end or
                     // cancel the recording. "Run" / "send it" / "yes", "type it", "cancel" / "no".
                     if let (Some(ask), Some(said)) = (pending.as_ref(), oasis_core::voice::answer::answer(&heard.text)) {
@@ -765,6 +781,46 @@ fn run_loop<T: PadTransport + 'static>(
                             continue;
                         }
                     }
+                    // Lanes (owner 2026-12-17): stop, skip, wait and continue act at once; volume and
+                    // media run now, also during a task (no window, no text field). The rest follows.
+                    // Several interrupts in one phrase ("skip, wait, continue") act in order.
+                    let seq = oasis_core::voice::lane::lanes(&heard.text);
+                    let wait_ms = heard.timing.handed.map_or(0, |t| t.elapsed().as_millis());
+                    let mut acted = false;
+                    for lane in &seq {
+                        match lane {
+                        Lane::Stop | Lane::Skip => {
+                            acted = true;
+                            crate::screen_control::stop_task();
+                            #[cfg(windows)]
+                            crate::screen_control::planner::stop();
+                            if *lane == Lane::Stop {
+                                pieces.retain(|p| !p.live);
+                                line_held = false;
+                            }
+                            log.write(&format!("live {}", if *lane == Lane::Stop { "stop" } else { "skip" }));
+                        }
+                        Lane::Hold | Lane::Release => {
+                            acted = true;
+                            line_held = *lane == Lane::Hold;
+                            log.write(if line_held { "live hold" } else { "live release" });
+                        }
+                        _ => {}
+                        }
+                    }
+                    if acted {
+                        continue;
+                    }
+                    let lane = seq.into_iter().next().unwrap_or(Lane::Line);
+                    match &lane {
+                        Lane::Instant => {
+                            log.write(&format!("live start lane=instant wait_ms={wait_ms}"));
+                            let _ = front.send(FrontAsk::Heard { again: true });
+                            asked.push_back(Need::Heard(heard));
+                            continue;
+                        }
+                        _ => {}
+                    }
                     // A goal is being worked on: "stop" / "cancel" ends it; anything else steers it (it
                     // reaches the model's next turn), as OpenSky does.
                     #[cfg(windows)]
@@ -779,11 +835,23 @@ fn run_loop<T: PadTransport + 'static>(
                     }
                     // Anything else waits in line, cut into its requests, and runs in the order said:
                     // one at a time, each once the one before is over.
-                    let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&heard.text) } else { Vec::new() };
-                    let parts = if parts.len() > 1 && parts.iter().all(|p| oasis_core::voice::split::command_like(p)) { parts } else { vec![heard.text.clone()] };
-                    SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("live queued {} (in line before: {})", parts.len(), pieces.len()));
-                    for part in parts {
-                        pieces.push_back(crate::voice::Heard { text: part, audio: None, paragraphs: Vec::new(), focus: Focus::Unknown, ..heard.clone() });
+                    // An urgent one ("first …", "before that …") goes to the head of the line, in order.
+                    let (said, urgent) = match lane {
+                        Lane::Urgent(rest) => (rest, true),
+                        _ => (heard.text.clone(), false),
+                    };
+                    let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&said) } else { Vec::new() };
+                    let parts = if parts.len() > 1 && parts.iter().all(|p| oasis_core::voice::split::command_like(p)) { parts } else { vec![said] };
+                    // "open Chrome open WhatsApp": a repeated strong lead without a pause starts a new request.
+                    let parts: Vec<String> = parts.iter().flat_map(|p| oasis_core::voice::split::repeated_leads(p)).collect();
+                    log.write(&format!("live queued {} urgent={urgent} (in line before: {})", parts.len(), pieces.len()));
+                    let made = parts.into_iter().map(|part| crate::voice::Heard { text: part, audio: None, paragraphs: Vec::new(), focus: Focus::Unknown, ..heard.clone() });
+                    if urgent {
+                        for piece in made.rev() {
+                            pieces.push_front(piece);
+                        }
+                    } else {
+                        pieces.extend(made);
                     }
                     continue;
                 }
@@ -821,17 +889,27 @@ fn run_loop<T: PadTransport + 'static>(
             } else {
                 voice.live_phase()
             };
-            if phase != live_phase {
-                live_phase = phase;
-                shared.emit(EngineEvent::Live { phase: phase.into() });
+            line_held &= voice.is_live();
+            let line = (pieces.iter().filter(|p| p.live).count(), line_held);
+            if phase != live_phase || line != live_line {
+                // The user started to speak: read the window now, off this thread (E2).
+                if phase == "hearing" && live_phase != "hearing" {
+                    crate::screen_control::prefetch();
+                }
+                (live_phase, live_line) = (phase, line);
+                shared.emit(EngineEvent::Live { phase: phase.into(), waiting: line.0, held: line.1 });
             }
             // The next request of a split phrase, once the last one is over: no question up, no
             // screen task typing or sending, nothing in line, and a moment for an app it opened.
             // Live mode keeps recording while its line runs, so its recording does not hold the line.
             if pending.is_some() || !asked.is_empty() || (!voice.is_idle() && !voice.is_live()) || crate::screen_control::busy() {
                 busy_at = StdInstant::now();
-            } else if busy_at.elapsed() >= gap {
+            } else if !line_held && busy_at.elapsed() >= gap {
                 if let Some(next) = pieces.pop_front() {
+                    if next.live {
+                        let wait_ms = next.timing.handed.map_or(0, |t| t.elapsed().as_millis());
+                        SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("live start lane=line wait_ms={wait_ms}"));
+                    }
                     busy_at = StdInstant::now();
                     gap = if opens_a_window(&next.text) { PIECE_GAP } else { QUICK_GAP };
                     let _ = front.send(FrontAsk::Heard { again: next.focus == Focus::Unknown });
@@ -1064,7 +1142,7 @@ fn log_voice_timing(
     let since = |ms: Option<u128>| ms.map_or_else(|| "-".to_string(), |m| m.to_string());
     let line =
         format!(
-        "{} stt={} audio_ms={} segments={} load_ms={} stt_ms={} text_ms={} handed_ms={} words={}",
+        "{} stt={} audio_ms={} segments={} load_ms={} stt_ms={} text_ms={} handed_ms={} words={} vad={} vad_ms={}",
         if dictate { "dictate" } else { "command" },
         if VoiceSettings::from(settings).use_groq { "groq" } else { "local" },
         timing.audio_ms,
@@ -1074,6 +1152,8 @@ fn log_voice_timing(
         since(text_ms),
         since(timing.released.map(|r| r.elapsed().as_millis())),
         words,
+        if timing.vad { "on" } else { "off" },
+        timing.vad_ms,
     );
     SecurityLog::at(shared.paths.voice_timing_log()).write(&line);
     if let Some(why) = crate::groq::take_fallback() {

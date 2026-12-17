@@ -31,13 +31,19 @@ pub enum Group {
     SpeechBalanced,
     /// S1-mini and the llama.cpp Vulkan runtime (QUALITY).
     Polish,
+    /// Silero VAD (every set); downloaded from the k2-fsa release, see [`VAD_URL`] (owner 2026-12-17).
+    Vad,
 }
+
+/// The voice activity model is not in our release: it comes from sherpa-onnx's own (MIT licence).
+pub const VAD_URL: &str = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx";
 
 include!("model_files.rs");
 
 impl Group {
     fn in_set(self, set: ModelSet) -> bool {
-        matches!(
+        self == Group::Vad
+            || matches!(
             (self, set),
             (Group::SpeechLight, ModelSet::Light) | (Group::SpeechBalanced, ModelSet::Balanced | ModelSet::Quality) | (Group::Polish, ModelSet::Quality)
         )
@@ -51,6 +57,9 @@ pub fn files_for(set: ModelSet) -> impl Iterator<Item = &'static ModelFile> {
 
 /// Where `file` is downloaded from.
 pub fn url(file: &ModelFile) -> String {
+    if file.group == Group::Vad {
+        return VAD_URL.into();
+    }
     format!("{BASE_URL}{}", file.asset)
 }
 

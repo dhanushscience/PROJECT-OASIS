@@ -23,6 +23,7 @@
 
 pub mod audio;
 pub mod emoji;
+pub mod echo;
 pub mod emotion;
 pub mod filler;
 pub mod fixes;

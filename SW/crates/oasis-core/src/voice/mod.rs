@@ -7,6 +7,8 @@
 pub mod action_policy;
 pub mod answer;
 pub mod command;
+pub mod fast;
+pub mod lane;
 pub mod mail;
 pub mod media_duck;
 pub mod models;

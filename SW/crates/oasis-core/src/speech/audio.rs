@@ -328,6 +328,46 @@ pub fn starts_paragraph(samples: &[f32], rate: u32) -> bool {
     ms >= PARAGRAPH_PAUSE_MS
 }
 
+/// Where a voice activity detector heard speech in one recording, in samples from its start
+/// (owner 2026-12-17). Used instead of the loudness checks when the detector is there.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SpeechMarks {
+    /// Spans of speech, in order, joined when they touch.
+    spans: Vec<(usize, usize)>,
+    /// Samples fed so far.
+    total: usize,
+}
+
+impl SpeechMarks {
+    /// `n` more samples were fed; `speaking`: the detector hears a person at their end.
+    pub fn feed(&mut self, n: usize, speaking: bool) {
+        let start = self.total;
+        self.total += n;
+        if !speaking || n == 0 {
+            return;
+        }
+        match self.spans.last_mut() {
+            Some(last) if last.1 == start => last.1 = self.total,
+            _ => self.spans.push((start, self.total)),
+        }
+    }
+
+    /// Whether speech was heard anywhere in `start..end`.
+    pub fn heard(&self, start: usize, end: usize) -> bool {
+        self.spans.iter().any(|&(a, b)| a < end && b > start)
+    }
+
+    /// Samples since speech was last heard (all of them when none was).
+    pub fn quiet_samples(&self) -> usize {
+        self.total - self.spans.last().map_or(0, |s| s.1)
+    }
+
+    /// Speech is being heard now.
+    pub fn speaking_now(&self) -> bool {
+        self.spans.last().is_some_and(|s| s.1 == self.total)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -535,5 +575,21 @@ mod tests {
         assert_eq!(cut % 2, 0);
         assert_eq!(find_valley_cut_bytes(&peaks, 640, 1_000_000, 7, 3), None);
         assert_eq!(find_valley_cut_bytes(&[1], 640, 0, 7, 3), None);
+    }
+
+    #[test]
+    fn speech_marks_follow_where_the_detector_heard_speech() {
+        let mut m = SpeechMarks::default();
+        m.feed(1600, false);
+        assert!(!m.heard(0, 1600) && m.quiet_samples() == 1600 && !m.speaking_now());
+        m.feed(1600, true);
+        m.feed(1600, true);
+        assert!(m.heard(1600, 3200) && m.heard(3000, 3300) && !m.heard(0, 1600) && !m.heard(4800, 9000));
+        assert!(m.speaking_now() && m.quiet_samples() == 0);
+        m.feed(800, false);
+        m.feed(1600, true);
+        assert_eq!(m.spans, vec![(1600, 4800), (5600, 7200)], "a gap keeps two spans");
+        m.feed(1000, false);
+        assert_eq!(m.quiet_samples(), 1000);
     }
 }

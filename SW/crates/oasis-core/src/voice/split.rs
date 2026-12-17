@@ -32,7 +32,73 @@ fn bare(w: &str) -> String {
 
 /// Whether a request starts at word `i`.
 fn lead_at(words: &[String], i: usize) -> bool {
-    LEADS.iter().any(|lead| lead.iter().enumerate().all(|(k, w)| words.get(i + k).is_some_and(|x| x == w)))
+    LEADS.iter().any(|lead| lead_in(lead, words, i))
+}
+
+fn lead_in(lead: &[&str], words: &[String], i: usize) -> bool {
+    lead.iter().enumerate().all(|(k, w)| words.get(i + k).is_some_and(|x| x == w))
+}
+
+/// Hesitation sounds and the speech model's "Mm-hmm." on a quiet end piece (owner 2026-12-17). "yeah",
+/// "yes" and "okay" are answers and stay.
+const NOISE: [&str; 11] = ["mm-hmm", "mm-hm", "mhm", "mm", "hmm", "hm", "uh-huh", "uh", "um", "ah", "er"];
+const NOISE_MORE: [&str; 1] = ["erm"];
+/// Words that say "forget that, this instead".
+const CORRECTIONS: [&str; 6] = ["stop", "wait", "cancel", "no", "sorry", "actually"];
+/// A new request after a complete one with no pause or "and": only these leads are sure enough.
+const STRONG: [&[&str]; 9] = [&["open"], &["close"], &["launch"], &["start"], &["switch", "to"], &["go", "to"], &["click"], &["minimize"], &["maximize"]];
+/// A request that ends on one of these is not complete ("open the file named open notes").
+const OPEN_ENDED: [&str; 10] = ["named", "called", "with", "the", "a", "an", "to", "of", "for", "and"];
+
+/// A live phrase without its noise words. A full stop of a dropped word moves to the word before it:
+/// "Select all. Mm-hmm." gives "Select all."; "Open uh Chrome" gives "Open Chrome". Empty if only noise.
+pub fn strip_noise(text: &str) -> String {
+    let mut kept: Vec<String> = Vec::new();
+    for w in text.split_whitespace() {
+        let b = bare(w);
+        if NOISE.contains(&b.as_str()) || NOISE_MORE.contains(&b.as_str()) {
+            let end = w.trim_end_matches(|c: char| !c.is_alphanumeric()).len();
+            if let (Some(stop), Some(prev)) = (w[end..].chars().find(|c| matches!(c, '.' | '?' | '!')), kept.last_mut()) {
+                if !prev.ends_with(['.', '?', '!']) {
+                    prev.push(stop);
+                }
+            }
+        } else {
+            kept.push(w.to_string());
+        }
+    }
+    kept.join(" ")
+}
+
+/// A self-correction inside one live phrase (owner 2026-12-17): "Open Chrome, wait, open WhatsApp"
+/// keeps what follows the last marker (stop, wait, cancel, no, sorry, actually, "I mean"), only when
+/// a plain command stands before it and a command after it. Message and typed text is never touched.
+pub fn corrected(text: &str) -> Option<String> {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<String> = raw.iter().map(|w| bare(w)).collect();
+    (1..raw.len()).rev().find_map(|i| {
+        let len = if CORRECTIONS.contains(&words[i].as_str()) { 1 } else if words[i] == "i" && words.get(i + 1).is_some_and(|w| w == "mean") { 2 } else { return None };
+        let rest = raw.get(i + len..)?.join(" ");
+        (ends_quickly(&raw[..i].join(" ")) && command_like(&rest)).then_some(rest)
+    })
+}
+
+/// Cut a live piece where a strong command lead repeats with no punctuation: "open Chrome open
+/// WhatsApp" gives two. Not after a request that carries text, or one that ends open ("open the file
+/// named open notes" stays one).
+pub fn repeated_leads(text: &str) -> Vec<String> {
+    let raw: Vec<&str> = text.split_whitespace().collect();
+    let words: Vec<String> = raw.iter().map(|w| bare(w)).collect();
+    let mut cuts = vec![0usize];
+    for i in 1..raw.len() {
+        let start = *cuts.last().unwrap_or(&0);
+        let before = raw[start..i].join(" ");
+        if STRONG.iter().any(|l| lead_in(l, &words, i)) && !OPEN_ENDED.contains(&words[i - 1].as_str()) && i - start > 1 && words[start] != "type" && ends_quickly(&before) {
+            cuts.push(i);
+        }
+    }
+    cuts.push(raw.len());
+    cuts.windows(2).map(|w| raw[w[0]..w[1]].join(" ")).collect()
 }
 
 /// Whether `text` asks for an email or a message with a recipient.
@@ -181,6 +247,36 @@ mod tests {
         assert!(!ends_quickly("Send a message to Kaver saying"));
         assert!(!ends_quickly("I think we should meet"));
         assert!(!ends_quickly("Write a mail to Mahesh"));
+    }
+
+    #[test]
+    fn live_noise_words_go() {
+        assert_eq!(strip_noise("Open notepad Mm-hmm."), "Open notepad.");
+        assert_eq!(strip_noise("Select all. Mm-hmm."), "Select all.");
+        assert_eq!(strip_noise("Open uh Chrome Ah wait Open uh WhatsApp Mm-hmm."), "Open Chrome wait Open WhatsApp.");
+        assert_eq!(strip_noise("Mm-hmm."), "");
+        assert_eq!(strip_noise("Yeah, okay"), "Yeah, okay");
+    }
+
+    #[test]
+    fn a_live_correction_keeps_the_last_request() {
+        assert_eq!(corrected("Open Chrome, wait, open WhatsApp").as_deref(), Some("open WhatsApp"));
+        assert_eq!(corrected("Open Chrome wait Open WhatsApp.").as_deref(), Some("Open WhatsApp."));
+        assert_eq!(corrected("open Word no wait open Excel").as_deref(), Some("open Excel"));
+        assert_eq!(corrected("open Word I mean open Excel").as_deref(), Some("open Excel"));
+        for said in ["message Kaver saying wait for me", "type stop the car", "stop", "wait", "play pause", "Close task bar", "open Chrome stop"] {
+            assert_eq!(corrected(said), None, "{said}");
+        }
+    }
+
+    #[test]
+    fn a_repeated_lead_starts_a_new_request() {
+        assert_eq!(repeated_leads("open Chrome open WhatsApp"), ["open Chrome", "open WhatsApp"]);
+        assert_eq!(repeated_leads("Open Chrome Stuff, what open WhatsApp"), ["Open Chrome Stuff, what", "open WhatsApp"]);
+        assert_eq!(repeated_leads("close Chrome switch to Word"), ["close Chrome", "switch to Word"]);
+        for said in ["message Kaver saying open the door open it", "type open Chrome open it", "open the file named open notes", "Close task bar", "play pause", "open Chrome"] {
+            assert_eq!(repeated_leads(said).len(), 1, "{said}");
+        }
     }
 
     #[test]

@@ -1226,6 +1226,10 @@ fn start_voiced(name: &str, live: bool, enabled: bool, heard_ms: usize, says: &s
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), heard_ms))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| {
@@ -1294,6 +1298,10 @@ fn the_pill_shows_before_the_focus_is_asked() {
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(|_| Ok(Box::new(FakeStt(Arc::new(Mutex::new(0)), "Hello world.".into())))),
@@ -1450,6 +1458,10 @@ fn a_video_playing_in_the_browser_is_paused_while_talking_and_resumed_after() {
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Next.".into())))),
@@ -1497,6 +1509,10 @@ fn start_commands(name: &str, live: bool, extra: &str, says: &str) -> Voiced {
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| {
@@ -1661,6 +1677,10 @@ fn a_command_does_not_run_when_the_settings_signature_is_bad() {
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Mute.".into())))),
@@ -1897,6 +1917,10 @@ fn start_gate_probe(name: &str, profiles: &str, probe: Box<dyn Fn() -> Focus + S
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))),
@@ -2336,6 +2360,10 @@ fn start_talking(name: &str, pause_ms: usize, pieces: &Arc<Mutex<Vec<usize>>>, s
     let parts = VoiceParts {
         pause_media: Box::new(Vec::new),
         resume_media: Box::new(|_| {}),
+        make_vad: Box::new(|| None),
+        make_loopback: Box::new(|| Err("test".into())),
+        make_fast: std::sync::Arc::new(|| Err("test".into())),
+        fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(TalkingMic(false, pause_ms))),
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(PieceStt(Arc::clone(&for_stt), script.clone())))),

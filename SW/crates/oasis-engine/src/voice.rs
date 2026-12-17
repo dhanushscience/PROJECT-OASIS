@@ -7,7 +7,7 @@
 //! decoded at once, so only the last piece is left when you let go (`docs/VOICE_DECISIONS.md`
 //! V10). Groq gets the whole recording in one request.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -18,6 +18,8 @@ use oasis_core::voice::command::RunningApp;
 use oasis_core::voice::{Focus, VoiceEffect, VoiceEvent, VoiceSessionConfig, VoiceState};
 use oasis_settings::voice_commands::{capture_mode, is_dictate_first, CaptureMode};
 use oasis_core::Instant;
+use oasis_core::speech::audio::SpeechMarks;
+use oasis_core::speech::echo::{envelope_db, EchoGate, MAX_LAG_BINS, WINDOW_BINS};
 use oasis_core::speech::text::join_dictation_pieces;
 use oasis_models::{AudioClip, SttEngine};
 use oasis_platform::browser_bridge::BridgeServer;
@@ -78,6 +80,17 @@ pub struct VoiceParts {
     pub pause_media: Box<dyn Fn() -> Vec<String> + Send>,
     /// Plays again what `pause_media` paused.
     pub resume_media: Box<dyn Fn(Vec<String>) + Send>,
+    /// The voice activity detector (Silero), loaded once on the first recording; `None` when its
+    /// model or the DLL's functions are missing (the loudness checks stay) (owner 2026-12-17).
+    pub make_vad: Box<dyn Fn() -> Option<oasis_voice::Vad> + Send>,
+    /// Listens to what the speakers play, while live mode records (owner 2026-12-17); an error
+    /// sentence when it cannot, and live mode goes on without telling the PC's sound from the user.
+    pub make_loopback: Box<dyn Fn() -> Result<oasis_voice::Loopback, String> + Send>,
+    /// Loads the fast speech model for live mode's shadow (owner 2026-12-17, F1); an error sentence
+    /// when it is not installed, and the shadow stays off.
+    pub make_fast: Arc<dyn Fn() -> Result<Box<dyn SttEngine>, String> + Send + Sync>,
+    /// Where the shadow writes its lines (`fast-path.jsonl`): what was said, so this file only.
+    pub fast_log: std::path::PathBuf,
 }
 
 /// Whether the recording about to start should be typed (true) or run as a command (false).
@@ -133,6 +146,12 @@ pub struct Timing {
     pub stt_ms: u64,
     /// How many pieces the recording was decoded in (1 = whole).
     pub segments: u32,
+    /// Live mode: when the phrase was handed over (its text was ready); the wait to the first act counts from here.
+    pub handed: Option<StdInstant>,
+    /// The voice activity detector took part in this recording or phrase.
+    pub vad: bool,
+    /// Time spent in the detector for it (CPU cost, visible in the timing log).
+    pub vad_ms: u64,
 }
 
 struct SttJob {
@@ -237,6 +256,134 @@ pub struct Voice {
     flush_due: bool,
     /// The recording about to begin is live mode ([`Voice::begin_live`]).
     live_session: bool,
+    /// The voice activity detector, once loaded (`vad_tried`: it is only tried once).
+    vad: Option<oasis_voice::Vad>,
+    vad_tried: bool,
+    /// Where the detector heard speech in this recording; `None` when it is not used (no detector,
+    /// or Groq, which gets the recording whole).
+    marks: Option<SpeechMarks>,
+    vad_ms: u64,
+    /// Live mode: tells the PC's own sound from the user, and lowers other apps while the user speaks.
+    guard: Option<PcGuard>,
+    guard_tried: bool,
+    /// Live mode's fast second model, measured next to the main one and never acted on (F1).
+    fast: Option<Shadow>,
+    fast_tried: bool,
+}
+
+/// Quiet after speech that sends the phrase so far to the fast model.
+const FAST_QUIET_MS: usize = 150;
+/// The most audio of a phrase the fast model gets (10 s at 16 kHz).
+const FAST_MAX_SAMPLES: usize = 160_000;
+
+struct FastJob {
+    phrase: u64,
+    samples: Vec<f32>,
+}
+
+enum FastMsg {
+    Off(String),
+    Heard { phrase: u64, text: String, decode_ms: u64, ready: StdInstant },
+}
+
+/// The fast model's thread and the phrase it is being fed (owner 2026-12-17, `docs/LIVE_MULTITASK.md` F1).
+struct Shadow {
+    jobs: Sender<FastJob>,
+    results: Receiver<FastMsg>,
+    /// The phrase's 16 kHz audio so far (the last [`FAST_MAX_SAMPLES`]).
+    audio: Vec<f32>,
+    /// Sample count of the recording where this phrase's audio begins.
+    from: usize,
+    /// The phrase number: it grows at each phrase end.
+    no: u64,
+    /// The sample of the last speech already sent (a new snapshot only after more speech).
+    sent: usize,
+    /// When the detector last heard speech in this phrase.
+    end: Option<StdInstant>,
+    /// The phrase that ended and waits for its hand-over: number and the end of its speech.
+    ended: Option<(u64, Option<StdInstant>)>,
+    /// The latest fast text per phrase: text, decode ms, when it was ready.
+    got: HashMap<u64, (String, u64, StdInstant)>,
+}
+
+/// Other apps are lowered to this share of their volume while the user speaks in live mode.
+const DUCK_TO: f32 = 0.25;
+/// Lowered apps come back after this long without the user speaking.
+const DUCK_HOLD: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Live mode's ears on the PC's own sound (owner 2026-12-17): from the microphone and the speakers'
+/// loopback it tells a video's speech from the user ([`EchoGate`]), and lowers the other apps while
+/// the user speaks. They are given back at the phrase end, after [`DUCK_HOLD`], and on drop.
+struct PcGuard {
+    loopback: oasis_voice::Loopback,
+    gate: EchoGate,
+    /// The microphone's last 0.5 s.
+    tail: Vec<f32>,
+    ducked: Vec<oasis_win::audio::Ducked>,
+    /// Lowering was tried in this phrase (nothing to lower is not asked again every tick).
+    duck_tried: bool,
+    last_user: StdInstant,
+    /// Ticks of the phrase the gate took for the PC's own sound.
+    pc_ticks: u32,
+    /// Ticks of the phrase the gate took for the user.
+    user_ticks: u32,
+    /// User ticks in a row (a PC-sound or quiet tick resets it).
+    user_run: u32,
+}
+
+/// User-speech ticks in a row (about 0.3 s) before other apps are lowered (owner 2026-12-17): one
+/// stray tick of a video's speech must not pump the volume.
+const DUCK_AFTER_TICKS: u32 = 3;
+
+/// A phrase that is the PC's own sound: under [`DUCK_AFTER_TICKS`] user ticks, and no more user
+/// ticks than PC-sound ticks. Without a PC-sound tick there is nothing to say it is the PC.
+fn pc_sound_only(user_ticks: u32, pc_ticks: u32) -> bool {
+    user_ticks < DUCK_AFTER_TICKS && pc_ticks > 0 && pc_ticks >= user_ticks
+}
+
+impl PcGuard {
+    /// One tick of microphone audio and the detector's word on it; true when a person speaks (not the PC).
+    fn hear(&mut self, samples: &[f32], speaking: bool, log: &dyn Fn(&str)) -> bool {
+        self.tail.extend_from_slice(samples);
+        let extra = self.tail.len().saturating_sub(WINDOW_BINS * 160);
+        self.tail.drain(..extra);
+        // Judged every tick, so the echo level is learned while the video speaks alone.
+        let verdict = self.gate.judge(&envelope_db(&self.tail, 16_000), &self.loopback.envelope(WINDOW_BINS + MAX_LAG_BINS));
+        if !speaking || verdict.pc_sound {
+            self.pc_ticks += u32::from(speaking);
+            self.user_run = 0;
+            if self.last_user.elapsed() > DUCK_HOLD {
+                self.release(log);
+            }
+            return false;
+        }
+        self.last_user = StdInstant::now();
+        self.user_ticks += 1;
+        self.user_run += 1;
+        if verdict.playing && !self.duck_tried && self.user_run >= DUCK_AFTER_TICKS {
+            self.duck_tried = true;
+            self.ducked = oasis_win::audio::duck_others(DUCK_TO);
+            if !self.ducked.is_empty() {
+                log(&format!("duck on {} apps", self.ducked.len()));
+            }
+        }
+        true
+    }
+
+    /// Give the lowered apps their volume back.
+    fn release(&mut self, log: &dyn Fn(&str)) {
+        self.duck_tried = false;
+        if !self.ducked.is_empty() {
+            oasis_win::audio::restore(&std::mem::take(&mut self.ducked));
+            log("duck off");
+        }
+    }
+}
+
+impl Drop for PcGuard {
+    fn drop(&mut self) {
+        oasis_win::audio::restore(&self.ducked);
+    }
 }
 
 /// The pause that ends a command in live mode (owner 2026-12-16, as OpenSky does).
@@ -297,6 +444,14 @@ impl Voice {
             lead_quiet_ms: 0,
             flush_due: false,
             live_session: false,
+            vad: None,
+            vad_tried: false,
+            marks: None,
+            vad_ms: 0,
+            guard: None,
+            guard_tried: false,
+            fast: None,
+            fast_tried: false,
         }
     }
 
@@ -382,6 +537,20 @@ impl Voice {
             return;
         }
         self.live_session = true;
+        // shortcut: always on in live mode when the 110M model is installed (+~0.23 GB RAM); make it a setting before release.
+        // The model is loaded for each live session and freed with it (`stop_mic`); a failed load is not retried.
+        if self.fast.is_none() && !self.fast_tried {
+            let make = Arc::clone(&self.parts.make_fast);
+            let (jobs, inbox) = mpsc::channel();
+            let (out, results) = mpsc::channel();
+            if thread::Builder::new().name("oasis-fast".into()).spawn(move || fast_thread(&*make, &inbox, &out)).is_ok() {
+                self.fast = Some(Shadow { jobs, results, audio: Vec::new(), from: 0, no: 0, sent: usize::MAX, end: None, ended: None, got: HashMap::new() });
+            }
+        }
+        if let Some(s) = self.fast.as_mut() {
+            (s.from, s.sent, s.end) = (0, usize::MAX, None);
+            s.audio.clear();
+        }
         self.focus_next = Focus::Unknown;
         self.request(VoiceEvent::BeginRequested { at: now, enabled: true, model_ready: true, dictate: false }, now, ctx);
         self.live_session = false;
@@ -400,6 +569,8 @@ impl Voice {
         use oasis_core::speech::audio::{has_speech, trailing_quiet_ms};
         if self.flush_due {
             "thinking"
+        } else if let Some(m) = &self.marks {
+            if m.heard(self.sent_samples, usize::MAX) && m.quiet_samples() < 400 * 16 { "hearing" } else { "listening" }
         } else if has_speech(&self.unsent, self.unsent_rate) && trailing_quiet_ms(&self.unsent, self.unsent_rate) < 400 {
             "hearing"
         } else {
@@ -510,7 +681,8 @@ impl Voice {
     /// Timers and finished transcriptions. Returns what was heard.
     pub fn tick(&mut self, now: Instant, ctx: &VoiceContext<'_>) -> Vec<Heard> {
         self.keep_warm(ctx.settings);
-        self.send_finished_pieces(ctx.settings);
+        self.fast_drain(ctx);
+        self.send_finished_pieces(ctx);
         if !self.is_idle() && !self.live && self.mic_running && self.last_level.elapsed() >= LEVEL_EVERY {
             self.last_level = StdInstant::now();
             if let Some(mic) = self.mic.as_ref() {
@@ -589,9 +761,17 @@ impl Voice {
                 // Words to type are joined as dictation: no full stop at each breath.
                 let text = if long { join_dictation_pieces(&pieces, &[], &dictionary_names(ctx.settings)) } else { join_command_pieces(&pieces) };
                 if !text.is_empty() {
-                    (ctx.log)(&format!("live phrase words={}", text.split_whitespace().count()));
-                    // The focus is looked at again when it runs: earlier requests may have moved it.
-                    typed.push(Heard { text, dictate: false, focus: Focus::Unknown, timing: self.timing, paragraphs: Vec::new(), audio: None, live: true });
+                    let (vad, vad_ms) = (self.marks.is_some(), std::mem::take(&mut self.vad_ms));
+                    let (pc_ticks, user_ticks) = self.guard.as_mut().map_or((0, 0), |g| (std::mem::take(&mut g.pc_ticks), std::mem::take(&mut g.user_ticks)));
+                    let words = text.split_whitespace().count();
+                    if pc_sound_only(user_ticks, pc_ticks) {
+                        (ctx.log)(&format!("live pc sound only words={words} pc_sound_ticks={pc_ticks} user_ticks={user_ticks}"));
+                    } else {
+                        (ctx.log)(&format!("live phrase words={words} vad={} vad_ms={vad_ms} pc_sound_ticks={pc_ticks} user_ticks={user_ticks}", if vad { "on" } else { "off" }));
+                        self.fast_line(&text);
+                        // The focus is looked at again when it runs: earlier requests may have moved it.
+                        typed.push(Heard { text, dictate: false, focus: Focus::Unknown, timing: Timing { handed: Some(StdInstant::now()), ..self.timing }, paragraphs: Vec::new(), audio: None, live: true });
+                    }
                 }
             }
         }
@@ -601,7 +781,8 @@ impl Voice {
 
     /// While the button is held, send each piece of the recording that ended at a pause to be
     /// decoded now. Local model only: Groq is one request per recording.
-    fn send_finished_pieces(&mut self, settings: &Settings) {
+    fn send_finished_pieces(&mut self, ctx: &VoiceContext<'_>) {
+        let settings = ctx.settings;
         let every = if self.live { LIVE_TAKE_EVERY } else { TAKE_EVERY };
         if self.is_idle() || !self.mic_running || self.last_take.elapsed() < every || VoiceSettings::from(settings).use_groq {
             return;
@@ -609,8 +790,25 @@ impl Voice {
         self.last_take = StdInstant::now();
         let (Some(mic), Some(jobs)) = (self.mic.as_mut(), &self.jobs) else { return };
         let taken = mic.take();
+        if self.live && self.marks.is_some() && self.guard.is_none() && !self.guard_tried {
+            self.guard_tried = true;
+            match (self.parts.make_loopback)() {
+                Ok(loopback) => self.guard = Some(PcGuard { loopback, gate: EchoGate::default(), tail: Vec::new(), ducked: Vec::new(), duck_tried: false, last_user: StdInstant::now(), pc_ticks: 0, user_ticks: 0, user_run: 0 }),
+                Err(why) => (ctx.log)(&format!("loopback unavailable: {why}")),
+            }
+        }
         self.unsent.extend_from_slice(&taken.samples);
         self.unsent_rate = taken.sample_rate;
+        if let (Some(vad), Some(marks)) = (self.vad.as_mut(), self.marks.as_mut()) {
+            let began = StdInstant::now();
+            let speaking = vad.feed(&taken.samples);
+            self.vad_ms += ms_since(began);
+            // The video's speech is not a person: it neither feeds pieces nor holds the phrase open.
+            marks.feed(taken.samples.len(), self.guard.as_mut().map_or(speaking, |g| g.hear(&taken.samples, speaking, ctx.log)));
+        }
+        if self.live {
+            Self::fast_watch(self.fast.as_mut(), self.marks.as_ref(), self.sent_samples + self.unsent.len(), &taken.samples);
+        }
         if self.keep_audio {
             self.recording.extend_from_slice(&taken.samples);
             self.recording_rate = taken.sample_rate;
@@ -631,10 +829,11 @@ impl Voice {
             self.lead_quiet_ms = pause_ms / 2;
             let rest = self.unsent.split_off(cut.min(self.unsent.len()));
             let piece = AudioClip { samples: std::mem::replace(&mut self.unsent, rest), sample_rate: taken.sample_rate };
+            let start = self.sent_samples;
             self.sent_samples += piece.samples.len();
             // A piece with no speech is not decoded: beam search answers silence with "Yeah." or
             // "Mm-hmm." (sherpa-onnx 2.0.2, length reward 0.5), as the last piece already is not.
-            if !oasis_core::speech::audio::has_speech(&piece.samples, piece.sample_rate) {
+            if !self.heard_speech(start, &piece.samples, piece.sample_rate, ctx.log) {
                 continue;
             }
             self.paragraph_before.push_back(self.sent_pieces > 0 && oasis_core::speech::audio::starts_paragraph(&piece.samples, piece.sample_rate));
@@ -646,9 +845,17 @@ impl Voice {
         // LIVE_LONG_PAUSE_MS. Speech still unsent is sent now as the phrase's last piece.
         if self.live && !self.flush_due {
             let rate = taken.sample_rate.max(1);
-            let speech = has_speech(&self.unsent, rate);
-            let quiet = trailing_quiet_ms(&self.unsent, rate) + if speech { 0 } else { self.lead_quiet_ms };
+            // The detector's last speech, when it runs; else the loudness of the audio.
+            let (speech, quiet) = match &self.marks {
+                Some(m) => (m.heard(self.sent_samples, self.sent_samples + self.unsent.len()), m.quiet_samples() * 1000 / rate as usize),
+                None => {
+                    let speech = has_speech(&self.unsent, rate);
+                    (speech, trailing_quiet_ms(&self.unsent, rate) + if speech { 0 } else { self.lead_quiet_ms })
+                }
+            };
+            // The detector's quiet starts its linger after the last word: that part is not waited twice.
             let end = if self.live_long { LIVE_LONG_PAUSE_MS } else { LIVE_PAUSE_MS };
+            let end = if self.marks.is_some() { end - oasis_voice::vad::MIN_SILENCE_MS } else { end };
             let said = speech || !self.texts.is_empty() || !self.paragraph_before.is_empty();
             if said && quiet >= end {
                 if speech {
@@ -661,8 +868,97 @@ impl Voice {
                 }
                 self.lead_quiet_ms = quiet;
                 self.flush_due = true;
+                if let Some(s) = self.fast.as_mut() {
+                    s.ended = Some((s.no, s.end.take()));
+                    (s.no, s.from, s.sent) = (s.no + 1, self.sent_samples + self.unsent.len(), usize::MAX);
+                    s.audio.clear();
+                }
+                if let Some(guard) = self.guard.as_mut() {
+                    guard.release(ctx.log);
+                }
+                if let Some(vad) = self.vad.as_mut() {
+                    vad.reset();
+                }
             }
         }
+    }
+
+    /// Live mode, F1: keep this phrase's audio, and when the detector has been quiet for
+    /// [`FAST_QUIET_MS`] after speech, send what was said so far to the fast model. A later
+    /// snapshot of the same phrase replaces the earlier one's text.
+    fn fast_watch(fast: Option<&mut Shadow>, marks: Option<&SpeechMarks>, total: usize, samples: &[f32]) {
+        let (Some(s), Some(marks)) = (fast, marks) else { return };
+        s.audio.extend_from_slice(samples);
+        let extra = s.audio.len().saturating_sub(FAST_MAX_SAMPLES);
+        s.audio.drain(..extra);
+        if !marks.heard(s.from, total) {
+            return;
+        }
+        let quiet = marks.quiet_samples();
+        s.end = StdInstant::now().checked_sub(std::time::Duration::from_millis((quiet / 16) as u64));
+        if quiet >= FAST_QUIET_MS * 16 && s.sent != total - quiet {
+            s.sent = total - quiet;
+            let _ = s.jobs.send(FastJob { phrase: s.no, samples: s.audio.clone() });
+        }
+    }
+
+    /// Collect what the fast model has finished; if it could not load, say so once and stop.
+    fn fast_drain(&mut self, ctx: &VoiceContext<'_>) {
+        let Some(s) = self.fast.as_mut() else { return };
+        while let Ok(msg) = s.results.try_recv() {
+            match msg {
+                FastMsg::Heard { phrase, text, decode_ms, ready } => {
+                    s.got.insert(phrase, (text, decode_ms, ready));
+                }
+                FastMsg::Off(why) => {
+                    (ctx.log)(&format!("fast shadow off: {why}"));
+                    self.fast = None;
+                    self.fast_tried = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    /// At hand-over: one line in `fast-path.jsonl` with the fast text next to the main text. A fast
+    /// text still missing now is logged as null. Times count from the detector's last speech.
+    fn fast_line(&mut self, main_text: &str) {
+        let Some(s) = self.fast.as_mut() else { return };
+        let Some((no, end)) = s.ended.take() else { return };
+        let got = s.got.remove(&no);
+        s.got.retain(|k, _| *k > no);
+        let since_end = |t: StdInstant| end.map(|e| t.saturating_duration_since(e).as_millis() as u64);
+        let is_app = |n: &str| (self.parts.app_installed)(n) || (self.parts.app_names)().iter().any(|a| a.eq_ignore_ascii_case(n));
+        let fast_text = got.as_ref().map(|g| g.0.trim().to_string());
+        let fast_closed = fast_text.as_deref().and_then(|t| oasis_core::voice::fast::closed(t, &is_app));
+        let main_closed = oasis_core::voice::fast::closed(main_text, &is_app);
+        let (fast_ms, main_ms) = (got.as_ref().and_then(|g| since_end(g.2)), since_end(StdInstant::now()));
+        let saved = match (&fast_closed, fast_ms, main_ms) {
+            (Some(_), Some(f), Some(m)) => Some(m as i64 - f as i64),
+            _ => None,
+        };
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let line = serde_json::json!({
+            "at": at, "fast_text": fast_text, "main_text": main_text, "fast_closed": fast_closed, "main_closed": main_closed,
+            "same_action": fast_closed.is_some() && fast_closed == main_closed, "would_act": fast_closed.is_some(),
+            "fast_ready_ms": fast_ms, "main_ready_ms": main_ms, "fast_decode_ms": got.as_ref().map(|g| g.1), "saved_ms": saved,
+        });
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&self.parts.fast_log) {
+            use std::io::Write;
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    /// Whether a piece (starting `start` samples into the recording) holds speech: the detector's
+    /// word when it runs, else the loudness check. Logs a piece only the detector threw out.
+    fn heard_speech(&self, start: usize, samples: &[f32], rate: u32, log: &dyn Fn(&str)) -> bool {
+        let loud = || oasis_core::speech::audio::has_speech(samples, rate);
+        let Some(marks) = &self.marks else { return loud() };
+        let heard = marks.heard(start, start + samples.len());
+        if !heard && loud() {
+            log("vad dropped piece");
+        }
+        heard
     }
 
     fn run(&mut self, mut queue: VecDeque<VoiceEvent>, now: Instant, ctx: &VoiceContext<'_>, due: bool) {
@@ -736,6 +1032,12 @@ impl Voice {
                     self.stop_mic();
                 }
                 let tail = self.clip.take().unwrap_or(AudioClip { samples: Vec::new(), sample_rate: 16_000 });
+                if let (Some(vad), Some(marks)) = (self.vad.as_mut(), self.marks.as_mut()) {
+                    let began = StdInstant::now();
+                    marks.feed(tail.samples.len(), vad.feed(&tail.samples));
+                    self.vad_ms += ms_since(began);
+                }
+                let start = self.sent_samples;
                 let mut samples = std::mem::take(&mut self.unsent);
                 samples.extend_from_slice(&tail.samples);
                 let rate = tail.sample_rate.max(1);
@@ -748,15 +1050,18 @@ impl Voice {
                 let heard_ms = (std::mem::take(&mut self.sent_samples) + samples.len()) as u64 * 1000 / u64::from(rate);
                 self.timing.audio_ms = heard_ms;
                 self.timing.segments = pieces + 1;
+                self.timing.vad = self.marks.is_some();
+                self.timing.vad_ms = std::mem::take(&mut self.vad_ms);
+                let speech = self.heard_speech(start, &samples, rate, ctx.log);
                 // After earlier pieces, a last piece with no speech in it is not decoded.
-                if pieces > 0 && !oasis_core::speech::audio::has_speech(&samples, rate) {
+                if pieces > 0 && !speech {
                     samples.clear();
                     self.timing.segments = pieces;
                 }
                 let paragraph = pieces > 0 && oasis_core::speech::audio::starts_paragraph(&samples, rate);
                 let clip = AudioClip { samples, sample_rate: rate };
                 // Too short, or only quiet: the model invents words ("Thank you.") from silence.
-                if pieces == 0 && (heard_ms < voice.min_utterance_ms || !oasis_core::speech::audio::has_speech(&clip.samples, rate)) {
+                if pieces == 0 && (heard_ms < voice.min_utterance_ms || !speech) {
                     let reason = if heard_ms < voice.min_utterance_ms { "too_short" } else { "no_speech" };
                     (ctx.log)(&format!("dropped {reason} {}", oasis_core::speech::audio::speech_stats(&clip.samples, rate)));
                     (ctx.emit)(EngineEvent::VoiceDropped { reason: reason.into() });
@@ -796,6 +1101,17 @@ impl Voice {
         self.sent_samples = 0;
         self.sent_pieces = 0;
         self.last_take = StdInstant::now();
+        if !self.vad_tried {
+            self.vad_tried = true;
+            self.vad = (self.parts.make_vad)();
+        }
+        // Groq gets the recording whole, so the detector would not be fed.
+        self.marks = None;
+        self.vad_ms = 0;
+        if let Some(vad) = self.vad.as_mut().filter(|_| !VoiceSettings::from(settings).use_groq) {
+            vad.reset();
+            self.marks = Some(SpeechMarks::default());
+        }
         Ok(())
     }
 
@@ -804,6 +1120,9 @@ impl Voice {
             self.clip = Some(mic.stop());
         }
         self.mic_running = false;
+        self.guard = None; // gives lowered apps back and stops the loopback
+        self.fast = None; // ends the fast thread and frees its model (~0.23 GB)
+        self.guard_tried = false;
     }
 
     /// Stop everything: the recording, and the speech thread.
@@ -828,6 +1147,29 @@ impl Drop for Voice {
 /// (2026-11-17, `trim_ab` example) the frame detector missed quiet speech and the trim dropped
 /// real words on all 4 ("and continue with the work"); synthetic clips were unchanged.
 const TRIM_BEFORE_STT: bool = false;
+
+/// The fast model (owner 2026-12-17, F1): decodes the latest snapshot only, 2 threads, beside the
+/// main speech thread and never waited for.
+fn fast_thread(make: &dyn Fn() -> Result<Box<dyn SttEngine>, String>, inbox: &Receiver<FastJob>, out: &Sender<FastMsg>) {
+    let mut stt = match make() {
+        Ok(stt) => stt,
+        Err(why) => {
+            let _ = out.send(FastMsg::Off(why));
+            return;
+        }
+    };
+    while let Ok(mut job) = inbox.recv() {
+        while let Ok(newer) = inbox.try_recv() {
+            job = newer;
+        }
+        let began = StdInstant::now();
+        let mut clip = AudioClip { samples: job.samples, sample_rate: 16_000 };
+        oasis_core::speech::audio::normalize(&mut clip.samples);
+        if let Ok(text) = stt.transcribe(&clip) {
+            let _ = out.send(FastMsg::Heard { phrase: job.phrase, text, decode_ms: ms_since(began), ready: StdInstant::now() });
+        }
+    }
+}
 
 /// Loads the speech model on the first recording (it takes seconds) and keeps it.
 fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: &LoadStt) {
@@ -963,6 +1305,13 @@ mod tests {
 
     fn settings(voice: serde_json::Value) -> Settings {
         serde_json::from_value(serde_json::json!({ "Profiles": [], "Voice": voice })).expect("settings")
+    }
+
+    #[test]
+    fn pc_sound_only_phrases_are_dropped() {
+        assert!(pc_sound_only(0, 12) && pc_sound_only(1, 1) && pc_sound_only(2, 5));
+        assert!(!pc_sound_only(1, 0) && !pc_sound_only(0, 0), "no PC-sound tick, no proof");
+        assert!(!pc_sound_only(3, 20) && !pc_sound_only(2, 1), "the user was heard");
     }
 
     #[test]

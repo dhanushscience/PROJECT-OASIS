@@ -278,6 +278,23 @@ struct Ready {
 static TYPED: Mutex<Option<Typed>> = Mutex::new(None);
 /// A Run answer is pressing Send right now.
 static SENDING: AtomicBool = AtomicBool::new(false);
+/// "Stop" was said (owner 2026-12-17): the task that runs ends at its next step. A new task clears it.
+static STOP: AtomicBool = AtomicBool::new(false);
+const STOPPED: &str = "Stopped: you said stop. Nothing more was done.";
+
+/// Stop the running task at its next step, and decline a question it waits on.
+pub fn stop_task() {
+    STOP.store(true, Ordering::SeqCst);
+    if let Some(asked) = lock(&ASKED).as_mut().filter(|(_, answer)| answer.is_none()) {
+        asked.1 = Some(false);
+    }
+    ANSWERED.notify_all();
+}
+
+/// Before each step that acts: `Err` once stop was said.
+fn alive() -> Result<(), String> {
+    if STOP.load(Ordering::SeqCst) { Err(STOPPED.into()) } else { Ok(()) }
+}
 
 /// Whether screen control is still doing something: a message or email task typing, a question it
 /// waits on, or a Run sending. The next request of a split phrase waits for this.
@@ -334,6 +351,7 @@ fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: 
 /// points at what was pressed. Returns what was done (`pressed`, `clicked`, `click failed`,
 /// `gone`) and how (`invoke`, `select`, … or `click`), for the log.
 fn press(e: &Element) -> (&'static str, String) {
+    invalidate();
     #[cfg(windows)]
     {
         point(e.rect, Duration::from_millis(900));
@@ -411,6 +429,8 @@ pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bo
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null, "route": "today" });
     let outcome = decide(heard, window, is_app, &mut line);
+    // Whatever this command does next changes the window; its read is spent.
+    invalidate();
     if let Err(e) = &outcome {
         line["error"] = serde_json::json!(e);
     }
@@ -451,7 +471,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
             // No email start was heard, only a subject part: an email only while a mail composer is
             // open in front; else a message request stays one, and anything else goes the normal way.
             None => {
-                let open = read_elements();
+                let open = first_read().0;
                 if oasis_core::voice::mail::composer(&open).is_none() && oasis_core::voice::mail::subject_field(&open).is_none() {
                     if let Some((name, text)) = message_parts(heard) {
                         line["did"] = serde_json::json!(format!("message {name}"));
@@ -492,8 +512,15 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     // An app or a website of that name opens as it is, unless the window in front has an item named
     // exactly that (Task Manager's "Performance" tab before the Performance Monitor app).
     let mut exact: Option<(Vec<Element>, usize)> = None;
+    let mut exact_cached = false;
     if opening && (is_app(&words) || oasis_core::voice::command::apps::known_site(&words)) {
-        let elements = if admin_block().is_none() { read_elements() } else { Vec::new() };
+        let elements = if admin_block().is_none() {
+            let (elements, cached) = first_read();
+            exact_cached = cached;
+            elements
+        } else {
+            Vec::new()
+        };
         let found = match exact_item(&elements, heard) {
             Some(_) => Some(elements),
             None => other_window_with(&|e| exact_item(e, heard).is_some()),
@@ -531,6 +558,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         return Err(why);
     }
     let read = Instant::now();
+    let mut read_cached = exact_cached;
     let (elements, exact) = match exact {
         Some((elements, i)) => (elements, Some(i)),
         None => match in_app.as_ref().and_then(|(_, app)| app_window(app)) {
@@ -541,10 +569,15 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
                 }
                 (read_window(window), None)
             }
-            None => (read_elements(), None),
+            None => {
+                let (elements, cached) = first_read();
+                read_cached = cached;
+                (elements, None)
+            }
         },
     };
     line["read_ms"] = serde_json::json!(read.elapsed().as_millis() as u64);
+    line["read_cached"] = serde_json::json!(read_cached);
     line["elements"] = serde_json::json!(elements.len());
     // A window that shows no controls at all (a game, a custom-drawn app): its words, by OCR.
     let elements = if elements.is_empty() {
@@ -951,11 +984,13 @@ type TaskRun = Box<dyn FnOnce(&mut Vec<String>) -> Result<TaskDone, String> + Se
 fn task(log: PathBuf, heard: String, window: &'static str, kind: &'static str, chosen: String, run: TaskRun, done: MessageDone) -> u64 {
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let id = now.as_millis() as u64;
+    STOP.store(false, Ordering::SeqCst);
     *lock(&TYPED) = Some(Typed { id, log: log.clone(), ready: None, done: false });
     std::thread::spawn(move || {
         let started = Instant::now();
         let mut steps: Vec<String> = Vec::new();
-        let result = run(&mut steps);
+        // A read cut short by stop fails with its own reason: the log says why it really ended.
+        let result = run(&mut steps).map_err(|e| if alive().is_err() { STOPPED.to_string() } else { e });
         let did = match &result {
             Ok((did, _)) => did.clone(),
             Err(e) => e.clone(),
@@ -1002,6 +1037,7 @@ fn send_typed_inner(id: u64) {
         std::thread::sleep(Duration::from_millis(100));
     };
     let did = match ready {
+        _ if alive().is_err() => "not sent: you said stop".to_string(),
         None => "not sent: nothing was typed".to_string(),
         #[cfg(windows)]
         Some(r) if r.mail.is_some() => send_mail_checked(&r),
@@ -1074,7 +1110,7 @@ fn read_until(window: oasis_win::window::WindowId, limit: Duration, test: &dyn F
         if test(&now) {
             return Some(now);
         }
-        if started.elapsed() >= limit {
+        if started.elapsed() >= limit || alive().is_err() {
             return None;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -1085,6 +1121,7 @@ fn read_until(window: oasis_win::window::WindowId, limit: Duration, test: &dyn F
 #[cfg(windows)]
 fn tap(vk: u16, ctrl: bool) -> Result<(), String> {
     use oasis_win::input::{send_key, KeyEvent};
+    alive()?;
     let k = |vk, release| send_key(KeyEvent { vk, release, scancode_only: false, extended: false });
     let ctrl_key = |release| if ctrl { k(0x11, release) } else { Ok(()) };
     ctrl_key(false).and_then(|_| k(vk, false)).and_then(|_| k(vk, true)).and_then(|_| ctrl_key(true)).map_err(|e| format!("Windows refused the keys: {e:?}"))
@@ -1112,6 +1149,7 @@ fn run_search(window: isize, text: &str, steps: &mut Vec<String>) -> Result<Task
     let started = Instant::now();
     let mut last: Option<Element> = None;
     let target = loop {
+        alive()?;
         let now = read_window(window);
         let page = find(&now, false);
         if let (Some(p), Some(l)) = (&page, &last) {
@@ -1133,6 +1171,7 @@ fn run_search(window: isize, text: &str, steps: &mut Vec<String>) -> Result<Task
     for attempt in 1..=2 {
         let now = read_window(window);
         let Some(b) = find(&now, is_address_bar_name(&target.name)) else { break };
+        alive()?;
         front();
         let how = focus(&b);
         tap(0x41, true)?;
@@ -1158,6 +1197,7 @@ fn run_search(window: isize, text: &str, steps: &mut Vec<String>) -> Result<Task
         return Ok((format!("typed the search {text}"), None));
     }
     // 3. Enter, and the window's title must name the search.
+    alive()?;
     front();
     tap(0x0D, false)?;
     let words: Vec<String> = want.split_whitespace().filter(|w| w.chars().count() >= 3).map(str::to_string).collect();
@@ -1199,6 +1239,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
     };
     let to_box = |e: &[Element]| to_field(e).filter(|&i| matches!(e[i].role.as_str(), "Edit" | "ComboBox"));
     // 1. A new mail open: its Subject box is there; else the new-message button opens one.
+    alive()?;
     front();
     let now = read_window(window);
     if subject_field(&now).is_none() {
@@ -1224,6 +1265,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
         let focus_to_box = |steps: &mut Vec<String>| -> Result<(), String> {
             let now = read_window(window);
             let t = to_field(&now).ok_or("no To box in this mail.")?;
+            alive()?;
             front();
             let how = click_into(&now[t]);
             read_until(window, Duration::from_millis(1500), &|e| to_box(e).is_some_and(|i| e[i].focused)).ok_or("could not reach the To box; nothing typed.")?;
@@ -1242,6 +1284,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
         let queries = if address { vec![p.to.clone()] } else { search_queries(&p.to) };
         let mut found: Option<(Element, bool)> = None;
         for query in &queries {
+            alive()?;
             front();
             clear_box();
             send_text(query).map_err(|e| format!("could not type the recipient: {e:?}"))?;
@@ -1287,6 +1330,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
             }
         };
         if !item.role.is_empty() {
+            alive()?;
             front();
             let how = press(&item).1;
             steps.push(format!("2 contact {} ({how})", item.name));
@@ -1301,6 +1345,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
     if !p.subject.is_empty() {
         let now = read_window(window);
         let s = subject_field(&now).ok_or("no subject box")?;
+        alive()?;
         front();
         let how = click_into(&now[s]);
         send_text(&p.subject).map_err(|e| format!("could not type the subject: {e:?}"))?;
@@ -1312,6 +1357,7 @@ fn run_mail(window: isize, p: &MailParts, steps: &mut Vec<String>, asker: &Asker
     if !p.body.is_empty() {
         let now = read_window(window);
         let b = body_field(&now).ok_or("no message body in this mail.")?;
+        alive()?;
         front();
         let how = click_into(&now[b]);
         tap(0x24, true)?; // Ctrl+Home: before any signature
@@ -1383,6 +1429,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
     let waited = Instant::now();
     let mut last_try: Option<Instant> = None;
     let window = loop {
+        alive()?;
         if let Some(main) = whatsapp_main() {
             if oasis_win::window::foreground_window() == Some(main) {
                 break main;
@@ -1419,7 +1466,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
             if test(&now) {
                 return Some(now);
             }
-            if started.elapsed() >= limit {
+            if started.elapsed() >= limit || alive().is_err() {
                 return None;
             }
             std::thread::sleep(Duration::from_millis(250));
@@ -1447,6 +1494,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
         for _ in 0..2 {
             let now = until(Duration::from_secs(3), &|e| search_box(e).is_some()).ok_or("WhatsApp's search box is not on screen.")?;
             let i = search_box(&now).ok_or("WhatsApp's search box is not on screen.")?;
+            alive()?;
             to_front();
             let how = focus(&now[i]);
             select_all();
@@ -1538,6 +1586,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
             .find(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && same_chat(chat_title(&e.name), &chat))
             .cloned()
             .unwrap_or_else(|| rows[row].clone());
+        alive()?;
         to_front();
         let how = press(&target).1;
         opened = until(Duration::from_millis(2500), &|e| message_box(e, &chat).is_some());
@@ -1559,6 +1608,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
     if let Some(there) = draft(&boxed).filter(|t| !t.is_empty()) {
         return Err(format!("{chat}'s message box already holds “{there}”; nothing typed."));
     }
+    alive()?;
     to_front();
     let how = focus(&boxed);
     steps.push(format!("8 message box ({how}), empty: {}", if boxed.value.is_some() { "checked" } else { "not checked: unreadable" }));
@@ -1576,6 +1626,7 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
         return Ok((format!("opened {chat}"), None));
     }
     // 9. Type, and the box must read the words.
+    alive()?;
     to_front();
     send_text(&text).map_err(|e| format!("could not type the message: {e:?}"))?;
     let want = box_text(&text);
@@ -1609,18 +1660,77 @@ fn reader() -> &'static oasis_win::uia::FieldReader {
 fn read_elements() -> Vec<Element> {
     #[cfg(windows)]
     {
-        // A dialog the window in front has open is what the user looks at (and the window behind
-        // it is disabled while it is up).
-        // The taskbar or an empty shell window in front (after "minimize all"): the desktop's icons
-        // are what is on screen ("click on this pc", owner's log 2026-12-16: "nothing called pc").
-        oasis_win::window::foreground_window()
-            .map(|w| oasis_win::window::open_dialog(w).unwrap_or(w))
-            .map(|w| if oasis_win::window::is_shell_window(w) { oasis_win::window::desktop_window().unwrap_or(w) } else { w })
-            .map(read_window)
-            .unwrap_or_default()
+        front_target().map(read_window).unwrap_or_default()
     }
     #[cfg(not(windows))]
     Vec::new()
+}
+
+/// The window whose controls count as "in front".
+#[cfg(windows)]
+fn front_target() -> Option<oasis_win::window::WindowId> {
+    // A dialog the window in front has open is what the user looks at (and the window behind
+    // it is disabled while it is up).
+    // The taskbar or an empty shell window in front (after "minimize all"): the desktop's icons
+    // are what is on screen ("click on this pc", owner's log 2026-12-16: "nothing called pc").
+    oasis_win::window::foreground_window()
+        .map(|w| oasis_win::window::open_dialog(w).unwrap_or(w))
+        .map(|w| if oasis_win::window::is_shell_window(w) { oasis_win::window::desktop_window().unwrap_or(w) } else { w })
+}
+
+/// A read made while the user was still speaking: (window, when, controls).
+static PRE_READ: Mutex<Option<(isize, Instant, Vec<Element>)>> = Mutex::new(None);
+static PRE_READING: AtomicBool = AtomicBool::new(false);
+/// Bumped by every action, so a read that started before it is dropped.
+static ACTED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const PRE_READ_USE: Duration = Duration::from_millis(1500);
+const PRE_READ_EVERY: Duration = PRE_READ_USE; // a read still usable is not made again
+
+/// Whether a read of `held` that is `age` old still stands for the window in `front`.
+fn pre_read_fresh(held: isize, front: isize, age: Duration) -> bool {
+    held == front && age < PRE_READ_USE
+}
+
+/// OASIS acted (a press, typing, a key, a window change, an app launch): the next command reads again.
+pub fn invalidate() {
+    ACTED.fetch_add(1, Ordering::SeqCst);
+    *lock(&PRE_READ) = None;
+}
+
+/// Live mode heard the user start to speak: read the window in front in the background, so the
+/// command said next finds it read (E2). One read at a time, none while a read is still usable.
+pub fn prefetch() {
+    #[cfg(windows)]
+    {
+        if !enabled() || busy() || admin_block().is_some() || lock(&PRE_READ).as_ref().is_some_and(|(_, at, _)| at.elapsed() < PRE_READ_EVERY) {
+            return;
+        }
+        if PRE_READING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        std::thread::spawn(|| {
+            let acted = ACTED.load(Ordering::SeqCst);
+            if let Some(window) = front_target() {
+                let elements = read_window(window);
+                if ACTED.load(Ordering::SeqCst) == acted {
+                    *lock(&PRE_READ) = Some((window.0, Instant::now(), elements));
+                }
+            }
+            PRE_READING.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+/// The first read of a command: the one made while the user spoke when it still stands, else a fresh
+/// one. `true`: it came from the cache. Never used by anything that acts or follows a task.
+fn first_read() -> (Vec<Element>, bool) {
+    #[cfg(windows)]
+    if let (Some(front), Some((held, at, elements))) = (front_target(), lock(&PRE_READ).clone()) {
+        if pre_read_fresh(held, front.0, at.elapsed()) {
+            return (elements, true);
+        }
+    }
+    (read_elements(), false)
 }
 
 /// The controls of one window, whatever is in front (OASIS's pop-up can take the front for a
@@ -1673,6 +1783,13 @@ pub fn set_verdict(log: &Path, id: &str, ok: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_read_made_while_speaking_stands_only_for_the_same_window_and_a_short_time() {
+        assert!(pre_read_fresh(7, 7, Duration::from_millis(1400)));
+        assert!(!pre_read_fresh(7, 8, Duration::from_millis(100)));
+        assert!(!pre_read_fresh(7, 7, Duration::from_millis(1500)));
+    }
 
     fn temp_log(text: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
