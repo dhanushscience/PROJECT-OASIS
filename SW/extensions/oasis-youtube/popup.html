@@ -3,19 +3,6 @@
 <head>
   <meta charset="utf-8" />
   <style>
-    @font-face {
-      font-family: "LED Dot-Matrix";
-      src: url("fonts/LED-Dot-Matrix.ttf") format("truetype");
-      font-weight: normal;
-      font-style: normal;
-    }
-    @font-face {
-      font-family: "JetBrains Mono";
-      src: url("fonts/JetBrainsMono-Regular.ttf") format("truetype");
-      font-weight: 400;
-      font-style: normal;
-    }
-
     :root {
       --bg: #F4FAFD;
       --ink: #161D1F;
@@ -37,7 +24,7 @@
         linear-gradient(90deg, rgba(22, 29, 31, 0.06) 1px, transparent 1px),
         var(--bg);
       background-size: 20px 20px, 20px 20px, auto;
-      font-family: "JetBrains Mono", Consolas, monospace;
+      font-family: Consolas, ui-monospace, monospace;
     }
 
     .shell { padding: 14px; }
@@ -76,7 +63,7 @@
 
     h1 {
       margin: 0 0 4px;
-      font-family: "LED Dot-Matrix", "JetBrains Mono", monospace;
+      font-family: Consolas, ui-monospace, monospace;
       font-size: 15px;
       letter-spacing: 0.08em;
       font-weight: normal;
@@ -121,7 +108,7 @@
       min-width: 118px;
       padding: 8px 14px;
       border-radius: 999px;
-      font-family: "LED Dot-Matrix", "JetBrains Mono", monospace;
+      font-family: Consolas, ui-monospace, monospace;
       font-size: 12px;
       letter-spacing: 0.1em;
       color: #fff;
@@ -149,7 +136,7 @@
       padding: 10px 12px;
       background: rgba(255, 255, 255, 0.75);
       color: var(--ink);
-      font-family: "JetBrains Mono", Consolas, monospace;
+      font-family: Consolas, ui-monospace, monospace;
       font-size: 12px;
       box-shadow:
         inset 2px 2px 5px rgba(122, 153, 171, 0.28),
@@ -166,7 +153,7 @@
       padding: 11px 12px;
       background: #161D1F;
       color: #fff;
-      font-family: "LED Dot-Matrix", "JetBrains Mono", monospace;
+      font-family: Consolas, ui-monospace, monospace;
       font-size: 12px;
       letter-spacing: 0.1em;
       cursor: pointer;

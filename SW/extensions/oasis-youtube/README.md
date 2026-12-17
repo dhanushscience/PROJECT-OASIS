@@ -45,7 +45,7 @@ popup shows connection status and the hold-speed setting.
 - Prefer the LocalAppData copy (OPEN EXT FOLDER), not OneDrive Debug output.
 - Reload the extension after OASIS updates.
 - Current page hooks include video playback signals; more site automations can be added later.
-- `fonts/` (popup fonts), `icons/` (toolbar icons, on and off) and `APP_ICON.png` are assets only.
+- `icons/` (toolbar icons, on and off) and `APP_ICON.png` are assets only; the popup uses the system font (Consolas).
 
 ## Verification
 
