@@ -218,6 +218,8 @@ fn run_loop<T: PadTransport + 'static>(
     // The gap the request now running needs before the next one starts.
     let mut gap = PIECE_GAP;
     let mut capture: Option<HeldCapture> = None;
+    // Wispr Flow's talk key while the talk button holds it down (Wispr Flow mode); empty otherwise.
+    let mut wispr_held: Vec<u16> = Vec::new();
     // What is in front, as the front thread last saw it (at most `FRONT_WATCH_EVERY` old): only for
     // the YouTube gestures, which must be judged the moment a button goes down.
     let mut front_now = ForegroundInfo::default();
@@ -609,7 +611,8 @@ fn run_loop<T: PadTransport + 'static>(
                     }
                     // Start listening before the hold is recognised, so the first
                     // words are not lost.
-                    if let (true, Some(voice)) = (voice_ready && is_talk_button(&settings, b.0), voice.as_mut()) {
+                    // Not in Wispr Flow mode: Wispr Flow records, and only once the hold is recognised.
+                    if let (true, Some(voice)) = (voice_ready && is_talk_button(&settings, b.0) && !crate::wispr::chosen(&settings), voice.as_mut()) {
                         // Wakes an idle Bluetooth speaker during the hold, so the start cue (which has
                         // no lead-in of its own any more) is heard the moment the hold is recognised.
                         cue(&settings, VOICE_WAKE);
@@ -638,6 +641,30 @@ fn run_loop<T: PadTransport + 'static>(
         // typed or run as a command is decided once, from the program and focus in front, on the
         // front thread; the capture waits for that answer.
         let mut voice_requests: Vec<VoiceEvent> = Vec::new();
+        // Wispr Flow mode (owner 2026-12-17): a hold of the talk button, or its double-click lock, holds
+        // Wispr Flow's own key instead of recording here; a click (Accept, Run) never starts a capture.
+        // Its text comes back through `oasis_win::wispr`, so OASIS records nothing itself.
+        let voice_events = |e: &ArbiterEffect| matches!(e, ArbiterEffect::StartVoiceCapture | ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture);
+        if effects.iter().any(voice_events) || !wispr_held.is_empty() {
+            if crate::wispr::chosen(&settings) && !voice.as_ref().is_some_and(|v| v.is_live()) {
+                for effect in &effects {
+                    match effect {
+                        ArbiterEffect::StartVoiceCapture if wispr_held.is_empty() => {
+                            wispr_held = crate::wispr::talk_keys();
+                            oasis_win::wispr::hold_talk(&wispr_held, true);
+                        }
+                        ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture => {
+                            oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+                        }
+                        _ => {}
+                    }
+                }
+                effects.retain(|e| !voice_events(e));
+            } else if !wispr_held.is_empty() {
+                // Wispr Flow was switched off while its key was held: let it go.
+                oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+            }
+        }
         let begins = effects.iter().any(|e| matches!(e, ArbiterEffect::StartVoiceCapture));
         if let (true, Some(voice)) = (begins, voice.as_ref()) {
             // The start sound and the pill come first, so the user knows at once they can talk:

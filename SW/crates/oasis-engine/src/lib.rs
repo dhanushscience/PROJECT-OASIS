@@ -35,6 +35,7 @@ pub mod stats;
 pub mod telemetry;
 pub mod use_counts;
 pub mod voice;
+pub mod wispr;
 
 pub use engine::{
     start, BackendContext, BackendFactory, BridgeConfig, ChangeError, EngineConfig, EngineError,

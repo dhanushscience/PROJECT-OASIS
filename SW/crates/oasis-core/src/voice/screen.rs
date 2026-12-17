@@ -588,11 +588,26 @@ pub fn pick_chat(elements: &[Element], name: &str, wants_group: bool) -> Option<
 /// Who a message is for and what it says: "write a message to my friend Kaver saying I'll be
 /// late" → ("Kaver", "I'll be late"). The text may be empty ("message Kaver").
 pub fn message_parts(phrase: &str) -> Option<(String, String)> {
+    message_parts_quoted(phrase).map(|(who, text)| (who, unquote(&text).trim_end_matches('.').trim().to_string()))
+}
+
+/// Wispr Flow writes a spoken message in quotes (`saying "Hi, how are you?"`, owner test 2026-12-17);
+/// the quotes are not part of what to send. One pair around the whole text goes, nothing else.
+pub fn unquote(text: &str) -> &str {
+    let t = text.trim().trim_start_matches(':').trim();
+    [('"', '"'), ('\u{201c}', '\u{201d}')]
+        .iter()
+        .find_map(|&(open, close)| t.strip_prefix(open).and_then(|s| s.strip_suffix(close)).map(str::trim))
+        .filter(|inner| !inner.contains(['"', '\u{201c}', '\u{201d}']))
+        .unwrap_or(t)
+}
+
+fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
     // Speech-to-text puts commas around the link words: "to Danos saying, Hey, I …" (owner test
-    // 2026-12-16). Only the comma right after a link word goes.
+    // 2026-12-16), Wispr Flow a colon ("saying: \"hi\""). Only the comma or colon right after a link word goes.
     let mut phrase = phrase.to_string();
     for link in ["saying", "that says", "say", "message"] {
-        for from in [format!(" {link}, "), format!(", {link} ")] {
+        for from in [format!(" {link}, "), format!(", {link} "), format!(" {link}: ")] {
             while let Some(i) = phrase.to_lowercase().find(&from) {
                 phrase.replace_range(i..i + from.len(), &format!(" {link} "));
             }
@@ -902,6 +917,13 @@ mod tests {
         assert_eq!(message_parts("Open high school teacher chat and say hi to him."), Some(("high school teacher".into(), "hi".into())));
         assert_eq!(message_parts("open Mahesh's chat and tell him I am late"), Some(("Mahesh".into(), "I am late".into())));
         assert_eq!(rule_kind("Open Danush and send a message Hi."), Some("send_message"));
+        // Wispr Flow's quotes around the message.
+        assert_eq!(message_parts("Send a message to Kaver saying \"Hi, how are you?\""), Some(("Kaver".into(), "Hi, how are you?".into())));
+        assert_eq!(message_parts("Open Danush and send a message \u{201c}See you soon.\u{201d}"), Some(("Danush".into(), "See you soon".into())));
+        assert_eq!(message_parts("message Kaver saying: \"hi\"."), Some(("Kaver".into(), "hi".into())));
+        // Quotes inside the message stay.
+        assert_eq!(message_parts("message Kaver saying he said \"yes\""), Some(("Kaver".into(), "he said \"yes\"".into())));
+        assert_eq!(message_parts("message Kaver saying \"a\" and \"b\""), Some(("Kaver".into(), "\"a\" and \"b\"".into())));
         assert_eq!(rule_kind("Write an email to Mahesh about the meeting saying I will be late"), Some("compose_mail"));
         assert_eq!(rule_kind("send an email to Kaver saying hi"), Some("compose_mail"));
         assert_eq!(rule_kind("Send an email saying I will be late to Mahesh with subject the meeting"), Some("compose_mail"));

@@ -20,6 +20,7 @@
 //! | [`media`] | What is playing, pause and resume only that | New |
 //! | [`power`] | On battery, Battery Saver | New |
 //! | [`watch`] | Tells when something in a folder was written | New |
+//! | [`wispr`] | Take the text Wispr Flow is about to paste, as another speech source | New |
 //! | [`system`] | Elevation, user SID, single-copy lock, login-startup Run key | `ProcessElevation`, `SingleInstanceLock`, `AutostartService` |
 
 #[cfg(windows)]
@@ -58,5 +59,7 @@ pub mod uia;
 pub mod uia_panel;
 #[cfg(windows)]
 pub mod watch;
+#[cfg(windows)]
+pub mod wispr;
 #[cfg(windows)]
 pub mod window;

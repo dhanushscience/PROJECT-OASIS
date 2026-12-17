@@ -680,6 +680,8 @@ impl Voice {
 
     /// Timers and finished transcriptions. Returns what was heard.
     pub fn tick(&mut self, now: Instant, ctx: &VoiceContext<'_>) -> Vec<Heard> {
+        let wispr = { let v = VoiceSettings::from(ctx.settings); v.enabled && v.use_wispr };
+        oasis_win::wispr::listen_always(wispr);
         self.keep_warm(ctx.settings);
         self.fast_drain(ctx);
         self.send_finished_pieces(ctx);
@@ -776,6 +778,18 @@ impl Voice {
             }
         }
         self.run(events, now, ctx, true);
+        // Said with Wispr Flow's own key (the talk button stays on this computer's model): handled like a recording, the focus looked
+        // at when it runs (a text field types it, elsewhere it is a command).
+        if wispr && self.is_idle() {
+            while let Some(text) = oasis_win::wispr::take_text() {
+                let text = text.trim().to_string();
+                if text.is_empty() {
+                    continue;
+                }
+                let focus = wants_dictation(ctx.settings, "", &|| Focus::Unknown);
+                typed.push(Heard { text, dictate: focus == Focus::Editable, focus, timing: Timing { handed: Some(StdInstant::now()), ..Timing::default() }, paragraphs: Vec::new(), audio: None, live: false });
+            }
+        }
         typed
     }
 
@@ -1127,6 +1141,7 @@ impl Voice {
 
     /// Stop everything: the recording, and the speech thread.
     pub fn shutdown(&mut self) {
+        oasis_win::wispr::listen_always(false); // nobody would take Wispr Flow's text: let it paste again
         if self.mic_running {
             self.stop_mic();
         }

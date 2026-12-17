@@ -31,6 +31,8 @@ pub struct VoiceSettings {
     pub replacements: Vec<(String, String)>,
     /// Speech is sent to Groq to be turned into text (`SttProvider` 1). Off means on this computer.
     pub use_groq: bool,
+    /// Wispr Flow's dictations are taken (`SttProvider` 3) instead of pasted; the talk button uses the local model.
+    pub use_wispr: bool,
     /// The Groq model; blank means the default.
     pub groq_model: String,
     /// When Groq fails, decode the recording on this computer instead of losing it.
@@ -79,6 +81,7 @@ impl VoiceSettings {
             dictation_glossary: pairs(voice, "DictationGlossary"),
             replacements: pairs(voice, "Replacements"),
             use_groq: voice.and_then(|v| v.get("SttProvider")).and_then(Value::as_i64) == Some(1),
+            use_wispr: voice.and_then(|v| v.get("SttProvider")).and_then(Value::as_i64) == Some(3),
             groq_model: text("GroqSttModel").unwrap_or_default(),
             groq_fallback_to_local: voice.and_then(|v| v.get("GroqFallbackToLocal")).and_then(Value::as_bool).unwrap_or(true),
             language: text("Language").filter(|l| !l.is_empty()).unwrap_or_else(|| "en".to_string()),
@@ -192,6 +195,8 @@ mod tests {
         let off = VoiceSettings::from(&settings(json!({ "Voice": { "SttProvider": 2 } })));
         assert!(!off.use_groq && off.groq_fallback_to_local && off.language == "en" && off.groq_model.is_empty());
         assert!(!VoiceSettings::from(&settings(json!({}))).use_groq);
+        assert!(VoiceSettings::from(&settings(json!({ "Voice": { "SttProvider": 3 } }))).use_wispr);
+        assert!(!VoiceSettings::from(&settings(json!({ "Voice": { "SttProvider": 1 } }))).use_wispr);
         assert!(!VoiceSettings::from(&settings(json!({ "Voice": { "SttProvider": 0 } }))).use_groq, "the retired value is the local engine");
         let on = VoiceSettings::from(&settings(json!({ "Voice": { "SttProvider": 1, "GroqSttModel": " m ", "GroqFallbackToLocal": false, "Language": "de" } })));
         assert!(on.use_groq && !on.groq_fallback_to_local && on.groq_model == "m" && on.language == "de");

@@ -118,6 +118,7 @@
   let keyNote = $state('');
   let askGroq = $state(false);
   const groq = $derived(v('voice.stt_provider') === 1);
+  const wispr = $derived(v('voice.stt_provider') === 3);
   async function saveKey() {
     keyNote = '';
     try { await invoke('set_groq_key', { key: keyText }); groqKey = await invoke('groq_key_status'); keyText = ''; keyNote = groqKey ? 'Key saved.' : 'Key removed.'; } catch (e) { keyNote = String(e); }
@@ -362,19 +363,25 @@
     </section>
 
     <section class="group" aria-label="Speech to text">
-      <Head title="Speech to text" text={groq ? 'Each recording goes to api.groq.com with your own key.' : 'Private: the recording never leaves this computer.'} />
+      <Head title="Speech to text" text={groq ? 'Each recording goes to api.groq.com with your own key.' : wispr ? 'Wispr Flow turns your speech into text; OASIS takes it before it is typed.' : 'Private: the recording never leaves this computer.'} />
       <div class="srow">
-        <Ico n={groq ? 'cloud' : 'screen'} />
+        <Ico n={groq || wispr ? 'cloud' : 'screen'} />
         <div class="rtext"><div class="rname">Where it is turned into text</div></div>
         <div class="seg" role="radiogroup" aria-label="Where speech is turned into text">
-          <button type="button" role="radio" aria-checked={!groq} class:on={!groq} onclick={() => { askGroq = false; set('voice.stt_provider', 2); }}>This computer</button>
+          <button type="button" role="radio" aria-checked={!groq && !wispr} class:on={!groq && !wispr} onclick={() => { askGroq = false; set('voice.stt_provider', 2); }}>This computer</button>
           <button type="button" role="radio" aria-checked={groq} class:on={groq} onclick={() => { if (!groq) askGroq = true; }}>Groq online</button>
+          <button type="button" role="radio" aria-checked={wispr} class:on={wispr} onclick={() => { askGroq = false; set('voice.stt_provider', 3); }}>Wispr Flow</button>
         </div>
       </div>
       {#if askGroq}
         <div class="ask">
           <span class="hint">Every recording would be sent to api.groq.com with your own key. Use Groq?</span>
           <span class="btns"><button class="quiet" onclick={() => (askGroq = false)}>Cancel</button><button class="dark" onclick={() => { askGroq = false; set('voice.stt_provider', 1); }}>Use Groq</button></span>
+        </div>
+      {:else if wispr}
+        <div class="srow">
+          <Ico n="mic" />
+          <div class="rtext"><div class="rname">Uses the Wispr Flow app</div><div class="hint">Keep Wispr Flow running. Hold the talk button, double-click it to keep it on, or use Wispr Flow's own key. A single click (Accept, Run) never starts Wispr Flow. OASIS takes the text before it is pasted: in a text field it types it, elsewhere it runs it as a command. Your speech goes to Wispr Flow.</div></div>
         </div>
       {:else if groq}
         <div class="srow">

@@ -608,12 +608,13 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             id: "voice.stt_provider",
             section: "voice",
             label: "Where speech is turned into text",
-            hint: "On this computer keeps everything private. Groq sends each recording to api.groq.com and needs an API key (below); it is faster on slow computers.",
+            hint: "On this computer keeps everything private. Groq sends each recording to api.groq.com and needs an API key (below); it is faster on slow computers. Wispr Flow: holding the talk button (or its double-click lock) holds Wispr Flow's key, and OASIS takes its text (typed in a text field, else run as a command).",
             place: Place::In("Voice", "SttProvider"),
             default: json!(2),
             kind: Kind::Choice(vec![
                 (json!(2), "On this computer (private)".to_string()),
                 (json!(1), "Groq online (sends your speech to Groq)".to_string()),
+                (json!(3), "Wispr Flow app (needs Wispr Flow installed)".to_string()),
             ]),
         },
         Spec {

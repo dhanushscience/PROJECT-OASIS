@@ -158,7 +158,7 @@ fn parse(phrase: &str, loose: bool) -> Option<MailParts> {
         match slot {
             Slot::To => parts.to = value,
             Slot::Subject => parts.subject = value,
-            Slot::Body => parts.body = value,
+            Slot::Body => parts.body = super::screen::unquote(&value).to_string(),
         }
     }
     // Words between the lead and the first marker: the recipient when none was marked ("email
