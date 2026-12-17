@@ -33,3 +33,5 @@ Open source if the response is there.
 <p align="center">
   <sub>Designed by <a href="https://www.linkedin.com/in/dhanushscience">Dhanush Science</a></sub>
 </p>
+
+Fonts: Geist and Geist Mono (SIL OFL 1.1), copied from the OASIS desktop app (assets/fonts).

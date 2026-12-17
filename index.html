@@ -3,147 +3,21 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
-  <title>OASIS | Three buttons, every app, your voice</title>
-  <meta name="description" content="OASIS is a three-button pad and a free Windows app. Buttons change with the app you are in, and you can talk to it. Download the public beta.">
+  <title>OASIS | Talk. Your PC does it.</title>
+  <meta name="description" content="OASIS is a free Windows app. Say what you want: it opens apps, moves windows, clicks buttons, sends messages and asks before it sends. Speech runs on your PC. Public beta.">
+  <meta name="theme-color" content="#F4FAFD">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="PROJECT OASIS">
+  <meta property="og:title" content="OASIS | Talk. Your PC does it.">
+  <meta property="og:description" content="Free Windows app. Say it, and OASIS opens, moves, clicks and types for you. It asks before it sends. Speech runs on your PC.">
+  <meta property="og:url" content="https://dhanushscience.github.io/PROJECT-OASIS/">
+  <meta property="og:image" content="https://dhanushscience.github.io/PROJECT-OASIS/assets/app-icon.png">
+  <meta name="twitter:card" content="summary">
   <link rel="icon" href="assets/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="assets/app-icon.png" sizes="230x230">
   <link rel="apple-touch-icon" href="assets/app-icon.png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="css/styles.css?v=115">
-</head>
-<body>
-  <div class="blueprint-bg" aria-hidden="true">
-    <div class="blueprint-frame"></div>
-  </div>
-
-  <header class="nav" id="nav">
-    <div class="nav-side nav-side-left">
-      <a href="https://www.linkedin.com/in/dhanushscience" class="nav-tag mono" target="_blank" rel="noopener">@dhanushscience</a>
-    </div>
-    <a href="#" class="nav-logo">
-      <img src="assets/logo.png" alt="PROJECT OASIS" width="140" height="48">
-    </a>
-    <div class="nav-side nav-side-right">
-      <a href="https://github.com/dhanushscience/PROJECT-OASIS" class="nav-gh" target="_blank" rel="noopener" aria-label="Star OASIS on GitHub" title="Star OASIS on GitHub"><svg viewBox="0 0 16 16" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg></a>
-      <a href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" class="nav-cta mono" data-dl><span class="nav-cta-full">Download //</span><span class="nav-cta-short">Get</span></a>
-    </div>
-  </header>
-
-  <div class="workbench" id="workbench">
-    <section class="workbench-stage" id="workbench-stage">
-      <div class="end-orbit" id="end-orbit" aria-hidden="true">
-        <div class="end-orbit-ring"></div>
-        <div class="end-orbit-glow"></div>
-      </div>
-      <canvas id="assembly-canvas" aria-label="3D workbench assembly"></canvas>
-
-      <div class="workbench-overlay">
-        <div class="overlay-left">
-          <div class="story-card emboss" id="story-card">
-            <p class="story-label mono" id="story-label">01 // THE IDEA</p>
-            <h1 class="story-title" id="story-title">An interface built to know what you want</h1>
-            <p class="story-body" id="story-body">OASIS is a three-button pad and a free Windows app. It watches which app is in front and gives each button a meaning for that app. Hold a button and talk: your words are typed, or run as a command.</p>
-            <ul class="story-details" id="story-details"></ul>
-            <p class="press-hint mono" id="press-hint">Idea locked in</p>
-          </div>
-
-          <div class="end-cta emboss" id="end-cta" hidden>
-            <p class="story-label mono">PUBLIC BETA</p>
-            <h2 class="end-title">Try it today.</h2>
-            <p class="end-body">The Windows app is free. Install it, and press the three buttons from your keyboard until your pad arrives.</p>
-            <a class="btn btn-primary mono end-star-btn" id="end-star-btn" href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" data-dl>Download for Windows //</a>
-            <p class="interest-note mono" id="interest-note">Star the repo to follow along.</p>
-            <p class="interest-count mono" id="interest-count" hidden></p>
-          </div>
-        </div>
-
-        <aside class="feature-panel" id="feature-panel" hidden>
-          <div class="feature-mock emboss">
-            <div class="feature-mock-bar">
-              <span class="mono feature-mock-brand">OASIS //</span>
-              <span class="feature-mock-status mono"><span class="dot connected"></span> CONNECTED</span>
-            </div>
-            <div class="feature-mock-body">
-              <nav class="feature-mock-side" id="feature-nav" aria-label="Companion sections">
-                <div class="feature-nav-item mono active" data-section="profiles">PROFILES //</div>
-                <div class="feature-nav-item mono" data-section="voice">VOICE //</div>
-                <div class="feature-nav-item mono" data-section="quicklaunch">QUICK LAUNCH //</div>
-                <div class="feature-nav-item mono" data-section="settings">SETTINGS //</div>
-              </nav>
-              <div class="feature-mock-main" id="feature-main">
-                <p class="feature-mock-tag mono" id="feature-section-tag">INTERFACE</p>
-                <ul class="feature-list" id="feature-list"></ul>
-                <div class="feature-pad deboss" aria-hidden="true">
-                  <span class="feature-pad-btn" data-btn="0"></span>
-                  <span class="feature-pad-btn" data-btn="1"></span>
-                  <span class="feature-pad-btn" data-btn="2"></span>
-                </div>
-              </div>
-            </div>
-          </div>
-        </aside>
-
-        <div class="desk-overlay" id="desk-overlay" hidden aria-hidden="true">
-          <p class="desk-overlay-profile mono" id="desk-overlay-profile">LIGHT</p>
-          <div class="desk-overlay-rows">
-            <div class="desk-overlay-row" data-btn="0">
-              <span class="desk-overlay-ind" aria-hidden="true"></span>
-              <span class="desk-overlay-pill mono" data-lbl="0">BTN 1</span>
-            </div>
-            <div class="desk-overlay-row" data-btn="1">
-              <span class="desk-overlay-ind" aria-hidden="true"></span>
-              <span class="desk-overlay-pill mono" data-lbl="1">BTN 2</span>
-            </div>
-            <div class="desk-overlay-row" data-btn="2">
-              <span class="desk-overlay-ind" aria-hidden="true"></span>
-              <span class="desk-overlay-pill mono" data-lbl="2">BTN 3</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="workbench-chrome">
-          <div class="progress-block">
-            <div class="progress-track deboss">
-              <div class="progress-fill" id="progress-fill"></div>
-            </div>
-            <p class="progress-label mono" id="assembly-label">01 // THE IDEA</p>
-          </div>
-          <div class="chapter-dots" id="chapter-dots" aria-hidden="true"></div>
-          <div class="scroll-hint mono">
-            <span>Scroll the workbench</span>
-            <div class="scroll-line"></div>
-          </div>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  <aside class="sci-pitch" id="sci-pitch" aria-label="Download OASIS">
-    <div class="sci-fig" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 20" width="80" height="100" shape-rendering="crispEdges" role="img" aria-label="Mr. Science"><rect x="4" y="0" width="1" height="1" fill="#141414"/><rect x="5" y="0" width="1" height="1" fill="#141414"/><rect x="6" y="0" width="1" height="1" fill="#141414"/><rect x="7" y="0" width="1" height="1" fill="#141414"/><rect x="8" y="0" width="1" height="1" fill="#141414"/><rect x="9" y="0" width="1" height="1" fill="#141414"/><rect x="10" y="0" width="1" height="1" fill="#141414"/><rect x="11" y="0" width="1" height="1" fill="#141414"/><rect x="3" y="1" width="1" height="1" fill="#141414"/><rect x="4" y="1" width="1" height="1" fill="#4a3226"/><rect x="5" y="1" width="1" height="1" fill="#4a3226"/><rect x="6" y="1" width="1" height="1" fill="#4a3226"/><rect x="7" y="1" width="1" height="1" fill="#4a3226"/><rect x="8" y="1" width="1" height="1" fill="#4a3226"/><rect x="9" y="1" width="1" height="1" fill="#4a3226"/><rect x="10" y="1" width="1" height="1" fill="#4a3226"/><rect x="11" y="1" width="1" height="1" fill="#4a3226"/><rect x="12" y="1" width="1" height="1" fill="#141414"/><rect x="2" y="2" width="1" height="1" fill="#141414"/><rect x="3" y="2" width="1" height="1" fill="#4a3226"/><rect x="4" y="2" width="1" height="1" fill="#4a3226"/><rect x="5" y="2" width="1" height="1" fill="#4a3226"/><rect x="6" y="2" width="1" height="1" fill="#4a3226"/><rect x="7" y="2" width="1" height="1" fill="#4a3226"/><rect x="8" y="2" width="1" height="1" fill="#4a3226"/><rect x="9" y="2" width="1" height="1" fill="#4a3226"/><rect x="10" y="2" width="1" height="1" fill="#4a3226"/><rect x="11" y="2" width="1" height="1" fill="#4a3226"/><rect x="12" y="2" width="1" height="1" fill="#4a3226"/><rect x="13" y="2" width="1" height="1" fill="#141414"/><rect x="2" y="3" width="1" height="1" fill="#141414"/><rect x="3" y="3" width="1" height="1" fill="#4a3226"/><rect x="4" y="3" width="1" height="1" fill="#4a3226"/><rect x="5" y="3" width="1" height="1" fill="#f3cba8"/><rect x="6" y="3" width="1" height="1" fill="#f3cba8"/><rect x="7" y="3" width="1" height="1" fill="#f3cba8"/><rect x="8" y="3" width="1" height="1" fill="#f3cba8"/><rect x="9" y="3" width="1" height="1" fill="#f3cba8"/><rect x="10" y="3" width="1" height="1" fill="#f3cba8"/><rect x="11" y="3" width="1" height="1" fill="#4a3226"/><rect x="12" y="3" width="1" height="1" fill="#4a3226"/><rect x="13" y="3" width="1" height="1" fill="#141414"/><rect x="2" y="4" width="1" height="1" fill="#141414"/><rect x="3" y="4" width="1" height="1" fill="#4a3226"/><rect x="4" y="4" width="1" height="1" fill="#f3cba8"/><rect x="5" y="4" width="1" height="1" fill="#f3cba8"/><rect x="6" y="4" width="1" height="1" fill="#f3cba8"/><rect x="7" y="4" width="1" height="1" fill="#f3cba8"/><rect x="8" y="4" width="1" height="1" fill="#f3cba8"/><rect x="9" y="4" width="1" height="1" fill="#f3cba8"/><rect x="10" y="4" width="1" height="1" fill="#f3cba8"/><rect x="11" y="4" width="1" height="1" fill="#f3cba8"/><rect x="12" y="4" width="1" height="1" fill="#4a3226"/><rect x="13" y="4" width="1" height="1" fill="#141414"/><rect x="2" y="5" width="1" height="1" fill="#141414"/><rect x="3" y="5" width="1" height="1" fill="#f3cba8"/><rect x="4" y="5" width="1" height="1" fill="#ffffff"/><rect x="5" y="5" width="1" height="1" fill="#ffffff"/><rect x="6" y="5" width="1" height="1" fill="#141414" class="eye"/><rect x="7" y="5" width="1" height="1" fill="#f3cba8"/><rect x="8" y="5" width="1" height="1" fill="#f3cba8"/><rect x="9" y="5" width="1" height="1" fill="#ffffff"/><rect x="10" y="5" width="1" height="1" fill="#ffffff"/><rect x="11" y="5" width="1" height="1" fill="#141414" class="eye"/><rect x="12" y="5" width="1" height="1" fill="#f3cba8"/><rect x="13" y="5" width="1" height="1" fill="#141414"/><rect x="2" y="6" width="1" height="1" fill="#141414"/><rect x="3" y="6" width="1" height="1" fill="#f3cba8"/><rect x="4" y="6" width="1" height="1" fill="#ffffff"/><rect x="5" y="6" width="1" height="1" fill="#ffffff"/><rect x="6" y="6" width="1" height="1" fill="#141414" class="eye"/><rect x="7" y="6" width="1" height="1" fill="#f3cba8"/><rect x="8" y="6" width="1" height="1" fill="#f3cba8"/><rect x="9" y="6" width="1" height="1" fill="#ffffff"/><rect x="10" y="6" width="1" height="1" fill="#ffffff"/><rect x="11" y="6" width="1" height="1" fill="#141414" class="eye"/><rect x="12" y="6" width="1" height="1" fill="#f3cba8"/><rect x="13" y="6" width="1" height="1" fill="#141414"/><rect x="2" y="7" width="1" height="1" fill="#141414"/><rect x="3" y="7" width="1" height="1" fill="#f3cba8"/><rect x="4" y="7" width="1" height="1" fill="#f3cba8"/><rect x="5" y="7" width="1" height="1" fill="#f3cba8"/><rect x="6" y="7" width="1" height="1" fill="#f3cba8"/><rect x="7" y="7" width="1" height="1" fill="#f3cba8"/><rect x="8" y="7" width="1" height="1" fill="#f3cba8"/><rect x="9" y="7" width="1" height="1" fill="#f3cba8"/><rect x="10" y="7" width="1" height="1" fill="#f3cba8"/><rect x="11" y="7" width="1" height="1" fill="#f3cba8"/><rect x="12" y="7" width="1" height="1" fill="#f3cba8"/><rect x="13" y="7" width="1" height="1" fill="#141414"/><rect x="3" y="8" width="1" height="1" fill="#141414"/><rect x="4" y="8" width="1" height="1" fill="#f3cba8"/><rect x="5" y="8" width="1" height="1" fill="#f3cba8"/><rect x="6" y="8" width="1" height="1" fill="#f3cba8"/><rect x="7" y="8" width="1" height="1" fill="#a34a3c"/><rect x="8" y="8" width="1" height="1" fill="#a34a3c"/><rect x="9" y="8" width="1" height="1" fill="#f3cba8"/><rect x="10" y="8" width="1" height="1" fill="#f3cba8"/><rect x="11" y="8" width="1" height="1" fill="#f3cba8"/><rect x="12" y="8" width="1" height="1" fill="#141414"/><rect x="4" y="9" width="1" height="1" fill="#141414"/><rect x="5" y="9" width="1" height="1" fill="#f3cba8"/><rect x="6" y="9" width="1" height="1" fill="#f3cba8"/><rect x="7" y="9" width="1" height="1" fill="#f3cba8"/><rect x="8" y="9" width="1" height="1" fill="#f3cba8"/><rect x="9" y="9" width="1" height="1" fill="#f3cba8"/><rect x="10" y="9" width="1" height="1" fill="#f3cba8"/><rect x="11" y="9" width="1" height="1" fill="#141414"/><rect x="3" y="10" width="1" height="1" fill="#141414"/><rect x="4" y="10" width="1" height="1" fill="#1d1d22"/><rect x="5" y="10" width="1" height="1" fill="#1d1d22"/><rect x="6" y="10" width="1" height="1" fill="#ffffff"/><rect x="7" y="10" width="1" height="1" fill="#e8500f"/><rect x="8" y="10" width="1" height="1" fill="#e8500f"/><rect x="9" y="10" width="1" height="1" fill="#ffffff"/><rect x="10" y="10" width="1" height="1" fill="#1d1d22"/><rect x="11" y="10" width="1" height="1" fill="#1d1d22"/><rect x="12" y="10" width="1" height="1" fill="#141414"/><rect x="2" y="11" width="1" height="1" fill="#141414"/><rect x="3" y="11" width="1" height="1" fill="#1d1d22"/><rect x="4" y="11" width="1" height="1" fill="#1d1d22"/><rect x="5" y="11" width="1" height="1" fill="#1d1d22"/><rect x="6" y="11" width="1" height="1" fill="#ffffff"/><rect x="7" y="11" width="1" height="1" fill="#e8500f"/><rect x="8" y="11" width="1" height="1" fill="#e8500f"/><rect x="9" y="11" width="1" height="1" fill="#ffffff"/><rect x="10" y="11" width="1" height="1" fill="#1d1d22"/><rect x="11" y="11" width="1" height="1" fill="#1d1d22"/><rect x="12" y="11" width="1" height="1" fill="#1d1d22"/><rect x="13" y="11" width="1" height="1" fill="#141414"/><rect x="1" y="12" width="1" height="1" fill="#141414"/><rect x="2" y="12" width="1" height="1" fill="#1d1d22"/><rect x="3" y="12" width="1" height="1" fill="#1d1d22"/><rect x="4" y="12" width="1" height="1" fill="#1d1d22"/><rect x="5" y="12" width="1" height="1" fill="#1d1d22"/><rect x="6" y="12" width="1" height="1" fill="#ffffff"/><rect x="7" y="12" width="1" height="1" fill="#e8500f"/><rect x="8" y="12" width="1" height="1" fill="#e8500f"/><rect x="9" y="12" width="1" height="1" fill="#ffffff"/><rect x="10" y="12" width="1" height="1" fill="#1d1d22"/><rect x="11" y="12" width="1" height="1" fill="#1d1d22"/><rect x="12" y="12" width="1" height="1" fill="#1d1d22"/><rect x="13" y="12" width="1" height="1" fill="#1d1d22"/><rect x="14" y="12" width="1" height="1" fill="#141414"/><rect x="1" y="13" width="1" height="1" fill="#141414"/><rect x="2" y="13" width="1" height="1" fill="#1d1d22"/><rect x="3" y="13" width="1" height="1" fill="#f3cba8"/><rect x="4" y="13" width="1" height="1" fill="#1d1d22"/><rect x="5" y="13" width="1" height="1" fill="#1d1d22"/><rect x="6" y="13" width="1" height="1" fill="#1d1d22"/><rect x="7" y="13" width="1" height="1" fill="#e8500f"/><rect x="8" y="13" width="1" height="1" fill="#e8500f"/><rect x="9" y="13" width="1" height="1" fill="#1d1d22"/><rect x="10" y="13" width="1" height="1" fill="#1d1d22"/><rect x="11" y="13" width="1" height="1" fill="#1d1d22"/><rect x="12" y="13" width="1" height="1" fill="#f3cba8"/><rect x="13" y="13" width="1" height="1" fill="#1d1d22"/><rect x="14" y="13" width="1" height="1" fill="#141414"/><rect x="1" y="14" width="1" height="1" fill="#141414"/><rect x="2" y="14" width="1" height="1" fill="#141414"/><rect x="3" y="14" width="1" height="1" fill="#141414"/><rect x="4" y="14" width="1" height="1" fill="#1d1d22"/><rect x="5" y="14" width="1" height="1" fill="#1d1d22"/><rect x="6" y="14" width="1" height="1" fill="#1d1d22"/><rect x="7" y="14" width="1" height="1" fill="#1d1d22"/><rect x="8" y="14" width="1" height="1" fill="#1d1d22"/><rect x="9" y="14" width="1" height="1" fill="#1d1d22"/><rect x="10" y="14" width="1" height="1" fill="#1d1d22"/><rect x="11" y="14" width="1" height="1" fill="#1d1d22"/><rect x="12" y="14" width="1" height="1" fill="#141414"/><rect x="13" y="14" width="1" height="1" fill="#141414"/><rect x="14" y="14" width="1" height="1" fill="#141414"/><rect x="3" y="15" width="1" height="1" fill="#141414"/><rect x="4" y="15" width="1" height="1" fill="#1d1d22"/><rect x="5" y="15" width="1" height="1" fill="#1d1d22"/><rect x="6" y="15" width="1" height="1" fill="#1d1d22"/><rect x="7" y="15" width="1" height="1" fill="#1d1d22"/><rect x="8" y="15" width="1" height="1" fill="#1d1d22"/><rect x="9" y="15" width="1" height="1" fill="#1d1d22"/><rect x="10" y="15" width="1" height="1" fill="#1d1d22"/><rect x="11" y="15" width="1" height="1" fill="#1d1d22"/><rect x="12" y="15" width="1" height="1" fill="#141414"/><rect x="3" y="16" width="1" height="1" fill="#141414"/><rect x="4" y="16" width="1" height="1" fill="#1d1d22"/><rect x="5" y="16" width="1" height="1" fill="#1d1d22"/><rect x="6" y="16" width="1" height="1" fill="#1d1d22"/><rect x="7" y="16" width="1" height="1" fill="#141414"/><rect x="8" y="16" width="1" height="1" fill="#141414"/><rect x="9" y="16" width="1" height="1" fill="#1d1d22"/><rect x="10" y="16" width="1" height="1" fill="#1d1d22"/><rect x="11" y="16" width="1" height="1" fill="#1d1d22"/><rect x="12" y="16" width="1" height="1" fill="#141414"/><rect x="3" y="17" width="1" height="1" fill="#141414"/><rect x="4" y="17" width="1" height="1" fill="#3d424e"/><rect x="5" y="17" width="1" height="1" fill="#3d424e"/><rect x="6" y="17" width="1" height="1" fill="#141414"/><rect x="9" y="17" width="1" height="1" fill="#141414"/><rect x="10" y="17" width="1" height="1" fill="#3d424e"/><rect x="11" y="17" width="1" height="1" fill="#3d424e"/><rect x="12" y="17" width="1" height="1" fill="#141414"/><rect x="3" y="18" width="1" height="1" fill="#141414"/><rect x="4" y="18" width="1" height="1" fill="#26262b"/><rect x="5" y="18" width="1" height="1" fill="#26262b"/><rect x="6" y="18" width="1" height="1" fill="#141414"/><rect x="9" y="18" width="1" height="1" fill="#141414"/><rect x="10" y="18" width="1" height="1" fill="#26262b"/><rect x="11" y="18" width="1" height="1" fill="#26262b"/><rect x="12" y="18" width="1" height="1" fill="#141414"/><rect x="3" y="19" width="1" height="1" fill="#141414"/><rect x="4" y="19" width="1" height="1" fill="#141414"/><rect x="5" y="19" width="1" height="1" fill="#141414"/><rect x="6" y="19" width="1" height="1" fill="#141414"/><rect x="9" y="19" width="1" height="1" fill="#141414"/><rect x="10" y="19" width="1" height="1" fill="#141414"/><rect x="11" y="19" width="1" height="1" fill="#141414"/><rect x="12" y="19" width="1" height="1" fill="#141414"/></svg></div>
-    <div class="sci-bubble">
-      <p class="sci-say">I'm Mr. Science. Download OASIS and test it with me.</p>
-      <a class="btn btn-primary mono" href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" data-dl>Download for Windows //</a>
-      <p class="sci-note">No pad needed: your keyboard works too.</p>
-      <p class="sci-meta mono" id="hero-meta">Free public beta &middot; Windows 10 or 11</p>
-    </div>
-  </aside>
-
-  <footer class="footer footer-slim" id="site-footer">
-    <div class="footer-inner">
-      <a href="#" class="footer-brand">
-        <img src="assets/logo.png" alt="PROJECT OASIS" class="footer-logo" width="240" height="76">
-      </a>
-      <p class="footer-copy mono">© 2026 PROJECT OASIS</p>
-      <div class="footer-right">
-        <img src="assets/designed-by.png" alt="Designed by Dhanush Science" class="footer-designed" width="320" height="22">
-      </div>
-    </div>
-  </footer>
-
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/gsap.min.js"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+  <link rel="preload" href="assets/fonts/Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="css/site.css?v=200">
   <script type="importmap">
   {
     "imports": {
@@ -152,9 +26,328 @@
     }
   }
   </script>
-  <script type="module" src="js/story.js?v=115"></script>
-  <script type="module" src="js/assembly.js?v=115"></script>
-  <script type="module" src="js/interest.js?v=115"></script>
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+    <defs>
+      <symbol id="i-min" viewBox="0 0 10 10"><path d="M0 5.5h10" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-max" viewBox="0 0 10 10"><rect x=".5" y=".5" width="9" height="9" rx="1.5" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-close" viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-back" viewBox="0 0 10 10"><path d="M9 5H1M4.5 1.5L1 5l3.5 3.5" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-fwd" viewBox="0 0 10 10"><path d="M1 5h8M5.5 1.5L9 5 5.5 8.5" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-reload" viewBox="0 0 10 10"><path d="M8.5 5a3.5 3.5 0 11-1.2-2.6M8.7 .8v2.5H6.2" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-plus" viewBox="0 0 10 10"><path d="M5 0v10M0 5h10" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-check" viewBox="0 0 10 10"><path d="M1 5.5l2.7 2.7L9 2" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="i-dcheck" viewBox="0 0 16 10"><path d="M1 5.5l2.7 2.7L9 2M7 7.6l.6.6L14 2" stroke="currentColor" fill="none"/></symbol>
+      <symbol id="a-music" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.5" fill="#2DB562"/><path d="M6.5 9.2c3.6-1 8-.7 11 1M7 12.4c3-.8 6.4-.5 9 .9M7.6 15.4c2.4-.6 4.8-.4 6.8.7" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round"/></symbol>
+      <symbol id="a-explorer" viewBox="0 0 24 24"><path d="M2 7a2 2 0 012-2h5l2 2h9a2 2 0 012 2v9a2 2 0 01-2 2H4a2 2 0 01-2-2z" fill="#F2B84B"/><path d="M2 10h20v8a2 2 0 01-2 2H4a2 2 0 01-2-2z" fill="#F7CD70"/></symbol>
+      <symbol id="a-browser" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="#3B82D6"/><path d="M12 2a10 10 0 019 6H12a4 4 0 00-3.5 2L5 4.5A10 10 0 0112 2z" fill="#E4573D"/><path d="M21 8a10 10 0 01-6 14l-3.5-6A4 4 0 0016 12a4 4 0 00-.5-2z" fill="#F2B84B"/><path d="M5 4.5L8.5 10A4 4 0 008 12a4 4 0 003.5 4L8 22A10 10 0 015 4.5z" fill="#3FA66A"/><circle cx="12" cy="12" r="3.4" fill="#fff"/><circle cx="12" cy="12" r="2.6" fill="#3B82D6"/></symbol>
+      <symbol id="a-chat" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10.5" fill="#2DB562"/><path d="M12 5.2a6.8 6.8 0 00-5.8 10.3L5.2 19l3.6-1a6.8 6.8 0 105.1-12.8z" fill="#fff"/><path d="M9.4 8.8c.3-.5.7-.4 1-.2l.7 1.4c.1.3-.3.7-.5 1 .5 1 1.3 1.7 2.3 2.2.3-.2.6-.6.9-.5l1.3.7c.3.2.2.6 0 1-.5.8-1.5 1-2.6.6-2-.8-3.6-2.4-4.2-4.2-.2-.6 0-1.4 1.1-2z" fill="#2DB562"/></symbol>
+      <symbol id="a-note" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="2.5" fill="#6FB7E9"/><rect x="4" y="2.5" width="16" height="4.6" rx="2" fill="#2F7FC1"/><path d="M7.5 11h9M7.5 14.2h9M7.5 17.4h5.5" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></symbol>
+      <symbol id="a-mail" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="14" rx="2.5" fill="#5B8DEF"/><path d="M3.5 7l8.5 6.2L20.5 7" stroke="#fff" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+      <symbol id="a-settings" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="#9AA7B2"/><circle cx="12" cy="12" r="3.3" fill="#EEF3F7"/><path d="M12 1.5v3M12 19.5v3M1.5 12h3M19.5 12h3M4.6 4.6l2.1 2.1M17.3 17.3l2.1 2.1M4.6 19.4l2.1-2.1M17.3 6.7l2.1-2.1" stroke="#9AA7B2" stroke-width="2.4" stroke-linecap="round"/></symbol>
+      <symbol id="a-bin" viewBox="0 0 24 24"><path d="M6 7h12l-1 13a2 2 0 01-2 2H9a2 2 0 01-2-2z" fill="#C9D6DF"/><path d="M4 6h16" stroke="#9AA7B2" stroke-width="2" stroke-linecap="round"/><path d="M9.5 3.5h5" stroke="#9AA7B2" stroke-width="2" stroke-linecap="round"/><path d="M10 10.5v7M14 10.5v7" stroke="#fff" stroke-width="1.4" stroke-linecap="round"/></symbol>
+    </defs>
+  </svg>
+
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="top wrap">
+    <a href="#top" class="logo"><img src="assets/logo.png" alt="PROJECT OASIS" width="82" height="41"></a>
+    <nav class="top-act" aria-label="Get OASIS">
+      <a href="https://github.com/dhanushscience/PROJECT-OASIS" class="gh" target="_blank" rel="noopener" aria-label="Star OASIS on GitHub"><svg viewBox="0 0 16 16" width="18" height="18" aria-hidden="true"><path fill="currentColor" d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg><span>Star</span></a>
+      <a class="btn btn-sm" href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" data-dl>Download</a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero wrap" id="top" aria-labelledby="hero-title">
+      <div class="hero-copy">
+        <h1 id="hero-title">Talk. Your PC does it.</h1>
+        <p class="lede">Say <q>open WhatsApp and message Dhanush saying I'm late</q>. OASIS opens it, finds the chat, types, and asks before it sends.</p>
+        <div class="cta-row">
+          <a class="btn" id="hero-dl" href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" data-dl>Download for Windows</a>
+          <a class="link" href="#say">See what you can say</a>
+        </div>
+        <p class="facts"><span id="hero-meta">Free public beta &middot; 11 MB installer</span> &middot; Windows 10 or 11 &middot; Speech runs on your PC &middot; No account &middot; Asks before it sends</p>
+        <p class="warn"><a href="#smartscreen">Windows may warn you &mdash; why?</a></p>
+      </div>
+
+      <div class="demo" id="demo" role="group" aria-label="Scripted demo of OASIS acting on a Windows desktop">
+        <div class="frame">
+          <div class="box" id="box"></div>
+        </div>
+
+        <p class="cap-say" id="caption" aria-live="polite"></p>
+
+        <div class="demo-ctl">
+          <div class="scenes" id="tabs" role="group" aria-label="Choose a scene">
+            <button type="button" class="scene" data-i="0" aria-pressed="true">Move a window</button>
+            <button type="button" class="scene" data-i="1" aria-pressed="false">Send a message</button>
+            <button type="button" class="scene" data-i="2" aria-pressed="false">Click a button</button>
+            <button type="button" class="scene" data-i="3" aria-pressed="false">Stop</button>
+          </div>
+          <button type="button" class="pp" id="pp" aria-pressed="false" aria-label="Pause the demo"><svg viewBox="0 0 12 12" width="12" height="12" aria-hidden="true"><path class="p-pause" d="M3 1.5v9M9 1.5v9" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/><path class="p-play" d="M3 1.8v8.4L10 6z" fill="currentColor"/></svg></button>
+        </div>
+        <p class="note">Scripted animation, made-up names.</p>
+        <p class="sr-only">Four scenes on a Windows desktop. One: you say "Open Notepad and put it on the left half". Notepad opens and snaps to the left half. Two: you say "Message Dhanush saying I'm late". OASIS opens WhatsApp, finds Dhanush, types the message and asks "Send?". You say "run", and it sends. Three: you say "Click Send". OASIS presses the Send button on a web page. Four: OASIS is typing into Notepad. You say "stop", and it stops in the middle of the line.</p>
+      </div>
+    </section>
+
+    <section class="sec wrap" id="say" aria-labelledby="say-title">
+      <h2 id="say-title">Say it like you would to a person.</h2>
+      <p class="sub">Hold a pad button or a keyboard key, and talk. Pick a phrase to see what happens.</p>
+      <div class="say-ui" id="say-ui">
+        <div class="cats" role="tablist" aria-label="Kinds of requests">
+          <button type="button" class="cat" role="tab" id="cat-0" aria-selected="true" aria-controls="say-panel" data-c="0">Apps and windows</button>
+          <button type="button" class="cat" role="tab" id="cat-1" aria-selected="false" aria-controls="say-panel" data-c="1" tabindex="-1">Messages and email</button>
+          <button type="button" class="cat" role="tab" id="cat-2" aria-selected="false" aria-controls="say-panel" data-c="2" tabindex="-1">Click and type</button>
+          <button type="button" class="cat" role="tab" id="cat-3" aria-selected="false" aria-controls="say-panel" data-c="3" tabindex="-1">Control</button>
+        </div>
+        <div class="say-grid">
+          <div class="say-left" id="say-panel" role="tabpanel" aria-labelledby="cat-0">
+            <div class="bubs" data-c="0">
+              <button type="button" class="sb" data-scene="spotify" data-res="Starts the app or opens the site.">"Open Spotify."</button>
+              <button type="button" class="sb" data-scene="move2" data-res="Halves, quarters, or the other screen.">"Move Chrome to the left half of my second screen."</button>
+            </div>
+            <div class="bubs" data-c="1" hidden>
+              <button type="button" class="sb" data-scene="message" data-res="WhatsApp desktop. Finds the chat, types, asks &quot;Send?&quot;">"Message Dhanush saying on my way."</button>
+              <button type="button" class="sb" data-scene="email" data-res="In Gmail or Proton Mail, in your browser. Asks before it sends.">"Email Kaver, subject invoice, saying it is attached."</button>
+            </div>
+            <div class="bubs" data-c="2" hidden>
+              <button type="button" class="sb" data-scene="click" data-res="Presses buttons and links in most apps. Your mouse stays yours.">"Click Send."</button>
+              <button type="button" class="sb" data-scene="talk" data-res="Dictation types into any text field.">Just talk.</button>
+              <button type="button" class="sb" data-scene="hello" data-res="One sentence, several requests, in order.">"Open Notepad, then type hello."</button>
+            </div>
+            <div class="bubs" data-c="3" hidden>
+              <button type="button" class="sb" data-scene="stop" data-res="Volume and media too. They act at once.">"Stop." "Skip." "Wait." "Continue."</button>
+            </div>
+          </div>
+          <div class="say-view">
+            <div class="frame flat"><div class="box compact" id="mbox"></div></div>
+            <p class="cap-say" id="mcap" aria-hidden="true"></p>
+            <p class="say-result" id="say-result" aria-live="polite">Starts the app or opens the site.</p>
+            <p class="note">Scripted animation, made-up names.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec wrap" id="how" aria-labelledby="how-title">
+      <h2 id="how-title">Four steps. You stay in charge.</h2>
+      <p class="sub">Pick a step to see it.</p>
+      <div class="flow" id="flow" style="--i:0">
+      <div class="flow-track" aria-hidden="true"><span class="flow-line"></span><span class="face flow-face" data-of="listening"></span></div>
+      <ol class="sts">
+        <li class="st" data-on="true" tabindex="0" aria-current="step">
+          <div class="vis"><div class="wave" id="wave" aria-hidden="true"></div><span class="vsay">"open WhatsApp and message Dhanush"</span></div>
+          <h3>Listen</h3><p>A speech model on your PC turns your voice into text. A voice detector finds where you start and stop.</p>
+        </li>
+        <li class="st" tabindex="0">
+          <div class="vis"><div class="chips" aria-hidden="true"><span class="chip act">open</span><span class="chip">WhatsApp</span><span class="chip act">message</span><span class="chip">Dhanush</span></div><span class="vlab" aria-hidden="true">actions, app and person</span></div>
+          <h3>Understand</h3><p>Plain rules first. A small local model helps when the rules do not fit.</p>
+        </li>
+        <li class="st" tabindex="0">
+          <div class="vis"><div class="actv" aria-hidden="true"><span class="abtn">Send</span><svg class="apt" viewBox="0 0 40 44" width="40" height="44"><path d="M2 2l0 21 5.6-5 4 9 3.6-1.6-4-8.8 7.6-.2z" fill="#141414" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><g transform="translate(17 19)"><circle cx="11" cy="11" r="10.5" fill="#F4FAFD" stroke="#CAD8DF"/><ellipse cx="8" cy="9.4" rx="1.1" ry="2.7" fill="#1E1E1E"/><ellipse cx="14" cy="9.4" rx="1.1" ry="2.7" fill="#1E1E1E"/></g></svg><span class="rip"></span></div></div>
+          <h3>Act</h3><p>It presses the real button through Windows UI Automation. Your mouse is not taken over.</p>
+        </li>
+        <li class="st" tabindex="0">
+          <div class="vis"><div class="decide" id="decide">
+            <div class="mini-pill ask"><span class="face" data-of="asking"></span><span class="word">Send?<small>Say run or cancel</small></span><button type="button" class="rb run">Run</button><button type="button" class="rb cancel">Cancel</button></div>
+            <div class="mini-pill res res-sent"><span class="face" data-of="done"></span><span class="word">Sent<svg class="gi" width="13" height="10" aria-hidden="true"><use href="#i-check"/></svg></span></div>
+            <div class="mini-pill res res-no"><span class="face" data-of="stopped"></span><span class="word">Not sent</span></div>
+          </div></div>
+          <h3>You decide</h3><p>It asks before it sends. Say "stop" at any time. The line of requests is on screen.</p>
+        </li>
+      </ol>
+      </div>
+    </section>
+
+    <section class="sec wrap" id="live-mode" aria-labelledby="live-title">
+      <h2 id="live-title">Keep talking. It keeps up.</h2>
+      <p class="sub">Turn live mode on and OASIS keeps listening. Requests line up and run in order. Volume, media, "stop", "skip", "wait" and "continue" act at once. Say "first, open Notepad" to put a request at the front.</p>
+      <ul class="faces">
+        <li><span class="face" data-of="listening"></span><b>Listening</b><small>Waiting for you.</small></li>
+        <li><span class="face" data-of="hearing"></span><b>Hearing you</b><small>You are speaking.</small></li>
+        <li><span class="face" data-of="thinking"></span><b>Thinking</b><small>Working out what you meant.</small></li>
+        <li><span class="face" data-of="working"></span><b>Working</b><small>One step at a time.</small></li>
+        <li class="ask"><span class="face" data-of="asking"></span><b>Asking</b><small>"Send?" Say run or cancel.</small></li>
+        <li><span class="face" data-of="done"></span><b>Done</b><small>It did what you asked.</small></li>
+        <li><span class="face" data-of="stopped"></span><b>Stopped</b><small>You said stop.</small></li>
+      </ul>
+      <p class="fine">Live mode ignores your PC's own sound, so a video playing does not give it orders. It works well, not perfectly.</p>
+    </section>
+
+    <section class="sec wrap" id="pad" aria-labelledby="pad-title">
+      <h2 id="pad-title">A pad for it. Optional.</h2>
+      <div class="pad">
+        <div class="pad-stage" id="pad-stage">
+          <img src="assets/oasis-pad.png" alt="The OASIS pad: a small dark box with three buttons and a USB-C plug" width="768" height="768" loading="lazy">
+          <canvas id="pad-canvas" hidden aria-label="Interactive 3D view of the OASIS pad"></canvas>
+          <button type="button" class="btn-quiet" id="pad-3d" aria-pressed="false">View in 3D</button>
+        </div>
+        <div class="pad-copy">
+          <ul>
+            <li><b>Three buttons.</b> Hold one and talk.</li>
+            <li><b>They change with the app in front.</b> A profile for each app.</li>
+            <li><b>Your words are typed</b> or run as a command.</li>
+          </ul>
+          <p class="pad-note">No pad yet? Your keyboard is the three buttons.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="sec wrap" id="privacy" aria-labelledby="priv-title">
+      <h2 id="priv-title">What leaves your PC? Nothing, unless you turn it on.</h2>
+      <div class="leave">
+        <div class="pc">
+          <b>Your PC</b>
+          <span class="pchip">Speech to text</span><span class="pchip">Commands</span><span class="pchip">Settings</span>
+          <p>By default, all of this stays here. No account. Nothing is sent.</p>
+        </div>
+        <ul class="opt">
+          <li><button type="button" class="sw" role="switch" aria-checked="false" aria-label="Online speech"></button><div><b>Online speech.</b> Groq speech-to-text, with your own key.</div></li>
+          <li><button type="button" class="sw" role="switch" aria-checked="false" aria-label="A bigger model for goals"></button><div><b>A bigger model for goals.</b> Your own key. It gets button and field names. Never screenshots.</div></li>
+          <li><button type="button" class="sw" role="switch" aria-checked="false" aria-label="Usage numbers"></button><div><b>Usage numbers.</b> Three a day, opt-in.</div></li>
+        </ul>
+      </div>
+      <p class="fine">Only if you choose. Switch one on to see it leave.</p>
+      <p class="fine"><a href="privacy.html">Read the full privacy page</a></p>
+    </section>
+
+    <section class="sec wrap" id="faq" aria-labelledby="faq-title">
+      <h2 id="faq-title">Before you download.</h2>
+      <div class="faq">
+        <details><summary>Is it free?</summary><p>Yes. OASIS is a free public beta.</p></details>
+        <details><summary>Which PCs does it run on?</summary><p>Windows 10 and 11, 64-bit. Speech runs on the CPU, so you do not need a graphics card.</p></details>
+        <details><summary>Which apps does it work with?</summary><p>It opens any app or site. It clicks by name in most apps that Windows can read through UI Automation. Messages work in WhatsApp desktop. Email works in Gmail and Proton Mail, in your browser. Some custom-drawn apps and games cannot be clicked by name.</p></details>
+        <details><summary>Is it safe?</summary><p>It asks before it sends a message or an email. Say "stop" and it stops. Windows blocks programs from controlling windows that run as administrator, so those may need OASIS to run as administrator too.</p></details>
+        <details><summary>Which languages?</summary><p>English only, for now.</p></details>
+        <details id="smartscreen"><summary>Why does Windows warn me at install?</summary><p>The installer is not code-signed yet, so Windows SmartScreen may show "Windows protected your PC". Choose <b>More info</b>, then <b>Run anyway</b>. We are working on signing.</p></details>
+        <details><summary>Is it open source?</summary><p>Yes, under the Apache-2.0 licence. The code lives on <a href="https://github.com/dhanushscience/PROJECT-OASIS" target="_blank" rel="noopener">GitHub</a>. Releases, issues and updates are there.</p></details>
+        <details><summary>How do I uninstall it?</summary><p>Open Settings, then Apps, then Installed apps. Choose OASIS and select Uninstall.</p></details>
+      </div>
+    </section>
+
+    <section class="close wrap" aria-labelledby="close-title">
+      <h2 id="close-title">Your PC, by voice. Free.</h2>
+      <div class="cta-row">
+        <a class="btn" href="https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe" data-dl>Download for Windows</a>
+        <a class="link" href="https://github.com/dhanushscience/PROJECT-OASIS" target="_blank" rel="noopener">Star on GitHub</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot wrap">
+    <img src="assets/designed-by.png" alt="Designed by Dhanush Science" width="320" height="22">
+    <p>&copy; 2026 PROJECT OASIS &middot; <a href="privacy.html">Privacy</a> &middot; <a href="https://www.linkedin.com/in/dhanushscience" target="_blank" rel="noopener">@dhanushscience</a></p>
+  </footer>
+
+  <template id="desk-tpl">
+            <div class="screen" aria-hidden="true">
+              <div class="wall"><svg viewBox="0 0 960 540" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path d="M-80 420C120 280 300 460 500 330S850 190 1040 270V620H-80Z" fill="#7FB1FF" opacity=".5"/><path d="M-80 470C160 380 330 500 560 400S860 330 1040 380V620H-80Z" fill="#3E83FF" opacity=".28"/><path d="M280-60C420 90 360 250 570 320S840 300 1040 110V-60Z" fill="#A9CBFF" opacity=".6"/><path d="M-60 40C120 120 180 40 340-40H-60Z" fill="#5C9BFF" opacity=".3"/><ellipse cx="740" cy="140" rx="230" ry="130" fill="#fff" opacity=".55"/><ellipse cx="200" cy="230" rx="170" ry="100" fill="#fff" opacity=".35"/></svg></div>
+              <div class="dicon"><svg width="30" height="30"><use href="#a-bin"/></svg><span>Recycle Bin</span></div>
+
+              <div class="mon2"><b>2</b></div>
+
+              <div class="k-w-music win">
+                <div class="tb"><svg class="ico" width="14" height="14"><use href="#a-music"/></svg><span class="tt">Spotify</span><span class="cap"><svg><use href="#i-min"/></svg><svg><use href="#i-max"/></svg><svg><use href="#i-close"/></svg></span></div>
+                <div class="music">
+                  <div class="mside"><b>Home</b><span>Search</span><span>Your Library</span><span>Daily mix</span></div>
+                  <div class="mmain"><div class="mh">Good morning</div><div class="mtiles"><i style="--c:#3b6fd8"></i><i style="--c:#c77b9b"></i><i style="--c:#4fa59a"></i><i style="--c:#d9a441"></i><i style="--c:#7d6bd1"></i><i style="--c:#d46a5a"></i></div></div>
+                </div>
+                <div class="mplay"><span class="mtrk"><b>Night Drive</b><small>Arya Rao</small></span><span class="eq"><i></i><i></i><i></i><i></i></span></div>
+              </div>
+
+              <div class="k-w-mail win">
+                <div class="tb"><svg class="ico" width="14" height="14"><use href="#a-mail"/></svg><span class="tt">New message - Mail</span><span class="cap"><svg><use href="#i-min"/></svg><svg><use href="#i-max"/></svg><svg><use href="#i-close"/></svg></span></div>
+                <div class="mail">
+                  <div class="mrow"><small>To</small><span class="k-mto" data-t></span></div>
+                  <div class="mrow"><small>Subject</small><span class="k-msub" data-t></span></div>
+                  <div class="mbody"><span class="k-mbody" data-t></span></div>
+                  <div class="mbar"><span class="k-msend pbtn">Send</span></div>
+                </div>
+                <span class="toast"><svg class="gi" width="12" height="10"><use href="#i-check"/></svg>Email sent</span>
+              </div>
+
+              <div class="k-w-note win">
+                <div class="tb"><svg class="ico" width="14" height="14"><use href="#a-note"/></svg><span class="tt">Untitled - Notepad</span><span class="cap"><svg><use href="#i-min"/></svg><svg><use href="#i-max"/></svg><svg><use href="#i-close"/></svg></span></div>
+                <div class="menu"><span>File</span><span>Edit</span><span>View</span></div>
+                <div class="k-note-body note-body"><span class="k-notetext" data-t></span><i class="caret"></i></div>
+                <div class="status"><span>Ln 1, Col 1</span><span>100%</span><span>Windows (CRLF)</span><span>UTF-8</span></div>
+              </div>
+
+              <div class="k-w-chat win">
+                <div class="tb"><svg class="ico" width="14" height="14"><use href="#a-chat"/></svg><span class="tt">WhatsApp</span><span class="cap"><svg><use href="#i-min"/></svg><svg><use href="#i-max"/></svg><svg><use href="#i-close"/></svg></span></div>
+                <div class="chat">
+                  <div class="clist">
+                    <div class="chead">Chats</div>
+                    <div class="csearch">Search</div>
+                    <div class="k-row-dh crow"><b class="av" style="--c:#6B9BD2">D</b><span><em>Dhanush</em><small>Where are you?</small></span></div>
+                    <div class="crow"><b class="av" style="--c:#D9A441">K</b><span><em>Kaver</em><small>Invoice is attached</small></span></div>
+                    <div class="crow"><b class="av" style="--c:#7d6bd1">L</b><span><em>Lavin</em><small>Lunch on Friday?</small></span></div>
+                    <div class="crow"><b class="av" style="--c:#C77B9B">A</b><span><em>Anagha</em><small>Sent the slides</small></span></div>
+                    <div class="crow"><b class="av" style="--c:#4FA59A">S</b><span><em>Study group</em><small>Notes are in the folder</small></span></div>
+                  </div>
+                  <div class="cpane">
+                    <div class="cempty"><svg width="40" height="40"><use href="#a-chat"/></svg><span>Select a chat to start</span></div>
+                    <div class="copen">
+                      <div class="ctop"><b class="av" style="--c:#6B9BD2">D</b><span><em>Dhanush</em><small>online</small></span></div>
+                      <div class="cmsgs">
+                        <span class="bub in">Where are you?<small>10:41</small></span>
+                        <span class="k-sent bub out"><span class="k-sentt" data-d="I'm late">I'm late</span><small>10:42 <u><svg class="gi" width="16" height="10"><use href="#i-dcheck"/></svg></u></small></span>
+                      </div>
+                      <div class="cbox"><span class="cplus"><svg class="gi" width="14" height="14"><use href="#i-plus"/></svg></span><span class="cfield"><span class="k-msgbox" data-t></span><span class="cph">Type a message</span></span><span class="k-sendwa csend"><svg viewBox="0 0 16 16" width="14" height="14"><path d="M2 2l12 6-12 6 2-6z" fill="currentColor"/></svg></span></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="k-w-page win">
+                <div class="tb tabs"><span class="tab"><svg class="ico" width="13" height="13"><use href="#a-browser"/></svg>Contact - Northwind<i><svg class="gi" width="9" height="9"><use href="#i-close"/></svg></i></span><span class="plus"><svg class="gi" width="11" height="11"><use href="#i-plus"/></svg></span><span class="cap"><svg><use href="#i-min"/></svg><svg><use href="#i-max"/></svg><svg><use href="#i-close"/></svg></span></div>
+                <div class="nav"><span class="nb"><svg class="gi" width="12" height="12"><use href="#i-back"/></svg></span><span class="nb"><svg class="gi" width="12" height="12"><use href="#i-fwd"/></svg></span><span class="nb"><svg class="gi" width="12" height="12"><use href="#i-reload"/></svg></span><span class="url">northwind.example/contact</span></div>
+                <div class="page">
+                  <div class="h">Get in touch</div>
+                  <p>Tell us what you need. We reply the same day.</p>
+                  <div class="field"><small>Name</small><span>Arya Rao</span></div>
+                  <div class="field"><small>Email</small><span>arya@northwind.example</span></div>
+                  <div class="field tall"><small>Message</small><span>Can we move the demo to Friday?</span></div>
+                  <div class="k-sendbtn pbtn">Send</div>
+                  <span class="toast"><svg class="gi" width="12" height="10"><use href="#i-check"/></svg>Message sent</span>
+                </div>
+              </div>
+
+              <div class="taskbar">
+                <div class="tiles">
+                  <span class="start"><svg viewBox="0 0 14 14"><path d="M1 2.4l5.2-.7v4.7H1zm5.9-.8L13 .8v5.6H6.9zM1 7.2h5.2v4.7L1 11.2zm5.9 0H13v6L6.9 12.4z" fill="#2F7FC1"/></svg></span>
+                  <span class="search"><svg viewBox="0 0 14 14" width="12" height="12"><circle cx="6" cy="6" r="4.2" fill="none" stroke="#5E5E5E" stroke-width="1.4"/><path d="M9.2 9.2L13 13" stroke="#5E5E5E" stroke-width="1.4" stroke-linecap="round"/></svg>Search</span>
+                  <span class="tile"><svg><use href="#a-explorer"/></svg></span>
+                  <span class="k-tb-page tile"><svg><use href="#a-browser"/></svg></span>
+                  <span class="k-tb-wa tile"><svg><use href="#a-chat"/></svg></span>
+                  <span class="k-tb-note tile"><svg><use href="#a-note"/></svg></span>
+                  <span class="k-tb-music tile"><svg><use href="#a-music"/></svg></span>
+                  <span class="k-tb-mail tile"><svg><use href="#a-mail"/></svg></span>
+                  <span class="tile"><svg><use href="#a-settings"/></svg></span>
+                </div>
+                <span class="tray"><i class="tg"><svg viewBox="0 0 16 16" width="13" height="13"><path d="M1.5 6a9 9 0 0113 0M4 8.7a5.5 5.5 0 018 0M6.4 11.3a2 2 0 013.2 0" fill="none" stroke="#333" stroke-width="1.3" stroke-linecap="round"/></svg></i><i class="tg"><svg viewBox="0 0 16 16" width="13" height="13"><path d="M2 6h3l4-3v10l-4-3H2z" fill="#333"/><path d="M11 5.5a3.5 3.5 0 010 5" fill="none" stroke="#333" stroke-width="1.3" stroke-linecap="round"/></svg></i><span class="clock"><b>10:42</b><small>17/12/2026</small></span></span>
+              </div>
+
+
+              <div class="k-ptr ptr"><svg viewBox="0 0 40 44" width="40" height="44"><path d="M2 2l0 21 5.6-5 4 9 3.6-1.6-4-8.8 7.6-.2z" fill="#141414" stroke="#fff" stroke-width="1.6" stroke-linejoin="round"/><g transform="translate(17 19)"><circle cx="11" cy="11" r="10.5" fill="#F4FAFD" stroke="#CAD8DF" stroke-width="1"/><ellipse cx="8" cy="9.4" rx="1.1" ry="2.7" fill="#1E1E1E"/><ellipse cx="14" cy="9.4" rx="1.1" ry="2.7" fill="#1E1E1E"/></g></svg></div>
+            </div>
+            <div class="live">
+              <div class="k-pill pill" data-state="listening">
+                <span class="k-pill-face face" data-of="listening"></span>
+                <span class="k-pill-word word">Listening<small>Live mode is on</small></span>
+                <span class="k-pill-line line"></span>
+                <span class="acts"><b class="run">Run</b><b class="cancel">Cancel</b></span>
+              </div>
+              
+            </div>
+  </template>
+
   <script src="js/main.js"></script>
+  <script src="js/desk.js"></script>
+  <script src="js/steps.js"></script>
 </body>
 </html>
