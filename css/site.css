@@ -504,3 +504,13 @@ summary { position: relative; padding: 14px 32px 14px 0; font-size: 15px; font-w
 
 .screen.s-hot-music .k-tb-music, .screen.s-hot-wa .k-tb-wa, .screen.s-hot-mail .k-tb-mail, .screen.s-hot-note .k-tb-note { background: rgb(255 255 255 / .7); }
 #mcap { margin-top: 12px; }
+
+/* works with: brand marks, monochrome, one row style */
+.ww { margin-top: 48px; display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 9fr); gap: 48px; }
+.ww h3 { font-size: 13px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.logos { margin-top: 20px; display: grid; grid-template-columns: repeat(auto-fill, minmax(112px, 1fr)); gap: 12px; }
+.logos li { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 8px 14px; border: 1px solid var(--hair); border-radius: var(--r-row); background: var(--surface);
+  color: var(--muted); font-size: 13.5px; text-align: center; cursor: default; transition: color .2s var(--ease), border-color .2s var(--ease); }
+.logos li:hover { color: var(--ink); border-color: var(--line); }
+.logos svg { flex: none; }
+@media (max-width: 1000px) { .ww { grid-template-columns: 1fr; gap: 32px; } }
