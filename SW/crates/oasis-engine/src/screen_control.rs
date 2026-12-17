@@ -597,12 +597,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         // still loading gets up to 4 s to show its box (owner test 2026-12-16: "open YouTube and
         // search …" pasted into Chrome's address bar while YouTube loaded). None: the normal web search.
         let Some(text) = search_text(heard) else { return Ok(None) };
-        let boxes = |e: &[Element], address: bool| -> Option<Element> {
-            e.iter()
-                .filter(|e| roles_for("type").contains(&e.role.as_str()) && e.name.to_lowercase().contains("search") && is_address_bar_name(&e.name) == address)
-                .min_by_key(|e| (e.rect.0, e.rect.1))
-                .cloned()
-        };
+        let boxes = search_field;
         if boxes(&elements, false).is_none() && boxes(&elements, true).is_none() {
             line["route"] = serde_json::json!("today");
             return Ok(None);
@@ -850,6 +845,18 @@ fn admin_block() -> Option<String> {
 fn is_address_bar_name(name: &str) -> bool {
     let n = name.to_lowercase();
     ["address", "url", "omnibox", "location"].iter().any(|w| n.contains(w))
+}
+
+/// The left-most search box (`address`: the browser's address bar, else the page's or app's own).
+/// Never a whole page: a browser's page is a `Document` named for its title ("grock - Google
+/// Search", "Search icon"), and clicking it hit the page's middle (owner 2026-12-17).
+fn search_field(elements: &[Element], address: bool) -> Option<Element> {
+    elements
+        .iter()
+        .filter(|e| e.role != "Document" && roles_for("type").contains(&e.role.as_str()))
+        .filter(|e| e.name.to_lowercase().contains("search") && is_address_bar_name(&e.name) == address)
+        .min_by_key(|e| (e.rect.0, e.rect.1))
+        .cloned()
 }
 
 /// Focus a text box for typing and log how; an error when it left the window.
@@ -1139,12 +1146,7 @@ fn run_search(window: isize, text: &str, steps: &mut Vec<String>) -> Result<Task
             oasis_win::focus::activate(window);
         }
     };
-    let find = |e: &[Element], address: bool| -> Option<Element> {
-        e.iter()
-            .filter(|x| roles_for("type").contains(&x.role.as_str()) && x.name.to_lowercase().contains("search") && is_address_bar_name(&x.name) == address)
-            .min_by_key(|x| (x.rect.0, x.rect.1))
-            .cloned()
-    };
+    let find = search_field;
     // 1. The box, steady: the page's own, else (after 5 s) the address bar.
     let started = Instant::now();
     let mut last: Option<Element> = None;
@@ -1801,6 +1803,17 @@ mod tests {
         let p = dir.join("log.jsonl");
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    #[test]
+    fn a_search_box_is_never_the_whole_page() {
+        let el = |name: &str, role: &str, x: i32| Element { name: name.into(), role: role.into(), rect: (x, 0, x + 100, 20), ..Default::default() };
+        let google = [el("grock - Google Search", "Document", 0), el("Search", "ComboBox", 150), el("Address and search bar", "Edit", 50)];
+        assert_eq!(search_field(&google, false).map(|e| e.role), Some("ComboBox".into()));
+        assert_eq!(search_field(&google, true).map(|e| e.role), Some("Edit".into()));
+        // A new tab whose only "search" is the page itself: no page box, so the address bar is used.
+        let new_tab = [el("Search icon", "Document", 0), el("Address and search bar", "Edit", 50)];
+        assert!(search_field(&new_tab, false).is_none());
     }
 
     #[test]
