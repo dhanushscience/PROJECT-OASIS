@@ -307,6 +307,10 @@ fn show_main(app: &AppHandle) {
 
 /// Stop the engine so the pad is released cleanly.
 fn stop_engine(app: &AppHandle) {
+    // An OASIS that ends with no line here and no crash.log entry was ended from outside (Task Manager).
+    if let Some(paths) = oasis_platform::paths::OasisPaths::detect() {
+        oasis_platform::security_log::SecurityLog::at(paths.security_log()).write("OASIS stopping (quit, restart or update).");
+    }
     if let Some(mut engine) = app
         .state::<EngineSlot>()
         .handle

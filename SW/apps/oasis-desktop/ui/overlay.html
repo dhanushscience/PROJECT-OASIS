@@ -14,7 +14,7 @@
     --bubble-opacity: 100%; --text-opacity: 100%; --font-size: 14px;
     --label-gap: 8px; --radius: 22px;
     /* the pressed bar flashes in the app's accent, as the C# overlay did */
-    --accent: #F15025;
+    --accent: #1E6BFF; --ask: #E8500F;
     --ease: cubic-bezier(.2, .8, .3, 1);
   }
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
@@ -76,11 +76,11 @@
   /* A spoken command that needs a yes or no from the pad. */
   /* "Pick the section": OASIS is minimised; this asks for the click and counts down. */
   #pick { position: absolute; width: 230px; box-sizing: border-box; padding: 10px 14px; border-radius: 14px;
-    background: var(--bubble-bg); color: var(--bubble-text); border: 2px solid var(--accent);
+    background: var(--bubble-bg); color: var(--bubble-text); border: 2px solid var(--ask);
     box-shadow: 0 4px 14px rgba(0, 0, 0, .18); font-size: 13px; font-weight: 600; line-height: 1.35; opacity: 0; transition: opacity .15s ease; }
   #pick.on { opacity: 1; }
   #pick .sub { display: block; margin-top: 3px; font-size: 11px; font-weight: 500; opacity: .7; }
-  #pick .n { color: var(--accent); }
+  #pick .n { color: var(--ask); }
   body.dock-right #confirm, body.dock-right #pick { right: 6px; }
   body.dock-left #confirm, body.dock-left #pick { left: 6px; }
   body.dock-right #confirm, body.dock-left #confirm, body.dock-right #pick, body.dock-left #pick { top: 40px; }

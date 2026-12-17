@@ -8,7 +8,9 @@
   --bg: #F4FAFD;  --surface: #F8FCFF;  --sunk: #F0F0F0;
   --ink: #141414;  --muted: #5E5E5E;  --faint: #9A9A9A;
   --line: #C5C5C5;  --hair: #E2E2E2;
-  --signal: #E8500F;  --on-signal: #141414;  --signal-ink: #B23C05;  --signal-deep: #A93A08;  --halo: rgb(232 80 15 / .32);
+  --signal: #1E6BFF;  --on-signal: #FFFFFF;  --signal-ink: #1757D9;  --signal-deep: #1450C2;  --halo: rgb(30 107 255 / .30);
+  /* orange is only for asking: a question waiting for the user's answer */
+  --ask: #E8500F;  --ask-ink: #B23C05;
   --side: #B9B9B9;  --inv: #FFFFFF;  --shadow: rgb(0 0 0 / .22);
   --ok: #1E9A52;  --warn: #955800;  --bad: #B8261A;
 
@@ -32,7 +34,8 @@
   /* faint was #5A5A5A: 2.7:1 on the surface, so hints and placeholders nearly vanished; now 3.9:1 */
   --ink: #EDEDED;  --muted: #9E9E9E;  --faint: #737373;
   --line: #2E2E2E;  --hair: #222222;
-  --signal: #FF5A1F;  --on-signal: #0A0A0A;  --signal-ink: #FF7A45;  --signal-deep: #B8400F;  --halo: rgb(255 90 31 / .38);
+  --signal: #4C8DFF;  --on-signal: #0A0A0A;  --signal-ink: #7AA8FF;  --signal-deep: #2F6FE0;  --halo: rgb(76 141 255 / .38);
+  --ask: #FF5A1F;  --ask-ink: #FF7A45;
   --side: #262626;  --inv: #0A0A0A;  --shadow: rgb(0 0 0 / .7);
   --ok: #3CCB75;  --warn: #E7A23B;  --bad: #F06352;
   color-scheme: dark;

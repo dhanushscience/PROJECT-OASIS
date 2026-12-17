@@ -6,7 +6,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root {
-    --accent: #F15025;
+    --accent: #1E6BFF; --ask: #E8500F;
     --ok: #1f9d55; --no: #d93a3a;
     --ink: #161D1F;
     --ease: cubic-bezier(.2, .8, .3, 1);
@@ -20,7 +20,7 @@
      ring; the orange is kept for what carries meaning (the bars, the 01 key). A faint top light gives
      the edge some depth so the bar does not sink into a dark screen. */
   :root[data-theme='dark'] {
-    --accent: #FF5A1F; --ok: #3CCB75; --no: #F06352;
+    --accent: #4C8DFF; --ask: #FF5A1F; --ok: #3CCB75; --no: #F06352;
     --face: linear-gradient(180deg, #262626, #1A1A1A); --ink: #EDEDED;
     --edge: 1px solid #333;
     --lift: inset 0 1px 0 rgba(255, 255, 255, .07), 0 6px 18px rgba(0, 0, 0, .55), 0 1px 2px rgba(0, 0, 0, .5);
@@ -65,6 +65,8 @@
   /* ---- "Close this app?": the same white bar, in the same place, a little taller. OASIS's face (the
      pointer character; Mr. Science stays in onboarding only) stands outside the bar, at its left, with
      no ring: just the face and the box (owner 2026-12-16). */
+  #close, #mic, #choices, #out[data-s='not_sure'] { --edge: 1.5px solid color-mix(in srgb, var(--ask) 70%, #fff); }
+  :root[data-theme='dark'] #close, :root[data-theme='dark'] #mic, :root[data-theme='dark'] #choices, :root[data-theme='dark'] #out[data-s='not_sure'] { --edge: 1px solid var(--ask); }
   #close { position: relative; box-sizing: border-box; height: 44px; margin-left: 58px; padding: 0 6px 0 18px; border-radius: 999px;
     display: flex; align-items: center; gap: 10px; color: var(--ink); white-space: nowrap;
     background: var(--face); border: var(--edge); box-shadow: var(--lift);
@@ -89,14 +91,77 @@
     display: flex; align-items: center; color: var(--ink); background: var(--face); border: var(--edge); box-shadow: var(--lift);
     animation: rise .2s var(--ease); }
   #note .sci { position: absolute; left: -58px; top: 50%; transform: translateY(-50%); line-height: 0; }
-  /* No ring; a soft shadow keeps the light face visible on a white page. */
-  .face { filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35)); }
-  /* The face: it glances at the words and buttons when it appears, then blinks now and then. */
-  .face .look { animation: look .9s var(--ease) .15s both; }
-  .face .blink { transform-box: fill-box; transform-origin: center; animation: blink 4.5s ease-in-out 1.2s infinite; }
-  @keyframes look { 0% { transform: translateX(-7px); } 60% { transform: translateX(9px); } 100% { transform: translateX(6px); } }
-  @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.12); } }
-  @media (prefers-reduced-motion: reduce) { .face .look, .face .blink { animation: none; } }
+  /* The face is the one drawing from docs/face-expressions-snippet.html: the question bar shows the asking pose. */
+  /*FACE*/
+/* OASIS face: one pose per state (docs/FACE_EXPRESSIONS.md). Set data-s on the svg: listening hearing thinking working asking done stopped.
+   Needs --accent (blue) and --ask (orange) from the page; the fallbacks are the light theme. */
+.of { display: block; overflow: visible; --of-ease: cubic-bezier(.22, 1, .36, 1); --of-acc: var(--accent, #1E6BFF); --of-ask: var(--ask, #E8500F); }
+.of * { transform-box: view-box; transform-origin: 20px 20px; }
+.of-disc { fill: #F4FAFD; filter: drop-shadow(0 .8px 1.6px rgba(0, 0, 0, .35)); }
+.of-edge, .of-ring, .of-arc { fill: none; opacity: 0; }
+.of-edge { stroke: var(--of-ask); stroke-width: 1.6; transition: opacity .3s var(--of-ease); }
+.of-ring { stroke: var(--of-acc); stroke-width: 1.8; }
+.of-arc { stroke: var(--of-acc); stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 26 74; }
+.of-dots circle { fill: var(--of-acc); opacity: 0; transform-box: fill-box; transform-origin: center; }
+.of-hap { fill: none; stroke: #141414; stroke-width: 2.2; stroke-linecap: round; opacity: 0; }
+.of-eye { fill: #141414; transform-box: fill-box; transform-origin: center;
+  transition: cx .4s var(--of-ease), cy .4s var(--of-ease), rx .4s var(--of-ease), ry .4s var(--of-ease), opacity .25s var(--of-ease); }
+/* listening: round dots, centred, relaxed */
+.of-eye.l, .of[data-s=listening] .of-eye.l { cx: 14.5px; cy: 20px; rx: 2.7px; ry: 2.7px; }
+.of-eye.r, .of[data-s=listening] .of-eye.r { cx: 25.5px; cy: 20px; rx: 2.7px; ry: 2.7px; }
+/* hearing: taller ovals, raised */
+.of[data-s=hearing] .of-eye { cy: 17.5px; rx: 2.3px; ry: 5.2px; }
+.of[data-s=hearing] .of-ring { opacity: 1; }
+/* thinking: small dots, up and to the right; three dots rise above right */
+.of[data-s=thinking] .of-eye.l { cx: 17px; cy: 15px; rx: 1.9px; ry: 1.9px; }
+.of[data-s=thinking] .of-eye.r { cx: 28px; cy: 15px; rx: 1.9px; ry: 1.9px; }
+.of[data-s=thinking] .of-dots circle { opacity: .35; }
+/* working: horizontal capsules, down and to the right; an arc turns round the face */
+.of[data-s=working] .of-eye.l { cx: 16.5px; cy: 23.5px; rx: 3.8px; ry: 1.9px; }
+.of[data-s=working] .of-eye.r { cx: 27.5px; cy: 23.5px; rx: 3.8px; ry: 1.9px; }
+.of[data-s=working] .of-arc { opacity: 1; }
+/* asking: head tilted, bigger round eyes (the right a little bigger), an orange edge */
+.of[data-s=asking] .of-head { transform: rotate(10deg); }
+.of[data-s=asking] .of-eye.l { cx: 14px; cy: 19.5px; rx: 3.6px; ry: 3.6px; }
+.of[data-s=asking] .of-eye.r { cx: 26.5px; cy: 19.5px; rx: 4.3px; ry: 4.3px; }
+.of[data-s=asking] .of-edge { opacity: 1; }
+/* done: happy arcs */
+.of[data-s=done] .of-eye { opacity: 0; }
+.of[data-s=done] .of-hap { opacity: 1; }
+/* stopped: short flat lines */
+.of[data-s=stopped] .of-eye { cy: 20px; rx: 2.9px; ry: .8px; }
+
+/* motion (all of it stops under reduced motion; the poses above still differ) */
+.of-head, .of-eyes { transition: transform .4s var(--of-ease); }
+.of[data-s=listening] .of-eyes { animation: of-float 4s ease-in-out infinite; }
+.of[data-s=listening] .of-eye { animation: of-blink 4s ease-in-out infinite; }
+.of[data-s=hearing] .of-eyes { animation: of-bounce .5s ease-in-out infinite alternate; }
+.of[data-s=hearing] .of-ring { animation: of-pulse .9s ease-out infinite; }
+.of[data-s=thinking] .of-eyes { animation: of-glance 1.6s ease-in-out infinite; }
+.of[data-s=thinking] .of-dots circle { animation: of-rise 1.2s ease-in-out infinite; }
+.of[data-s=thinking] .of-dots circle:nth-child(2) { animation-delay: .2s; }
+.of[data-s=thinking] .of-dots circle:nth-child(3) { animation-delay: .4s; }
+.of[data-s=working] .of-eyes { animation: of-scan 1.1s ease-in-out infinite alternate; }
+.of[data-s=working] .of-arc { animation: of-turn .9s linear infinite; }
+.of[data-s=asking] .of-head { animation: of-nod 2.4s ease-in-out infinite; }
+.of[data-s=done] .of-head { animation: of-hop .6s var(--of-ease) 1; }
+@keyframes of-float { 50% { transform: translateY(-1.2px); } }
+@keyframes of-blink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.1); } }
+@keyframes of-bounce { to { transform: translateY(-1.4px); } }
+@keyframes of-pulse { 0% { transform: scale(.94); opacity: 1; } 100% { transform: scale(1.1); opacity: 0; } }
+@keyframes of-glance { 0%, 100% { transform: translate(0, 0); } 45%, 55% { transform: translate(-6px, -.5px); } }
+@keyframes of-rise { 0%, 100% { opacity: .15; transform: translateY(1.5px); } 40% { opacity: 1; transform: translateY(-1.2px); } }
+@keyframes of-scan { from { transform: translateX(-1.5px); } to { transform: translateX(1.5px); } }
+@keyframes of-turn { to { transform: rotate(360deg); } }
+@keyframes of-nod { 0%, 100% { transform: rotate(10deg); } 50% { transform: rotate(4deg); } }
+@keyframes of-hop { 40% { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .of *, .of-eye { animation: none !important; transition: none !important; }
+  .of[data-s=hearing] .of-ring { opacity: .9; }
+  .of[data-s=thinking] .of-dots circle:nth-child(2) { opacity: .65; }
+  .of[data-s=thinking] .of-dots circle:nth-child(3) { opacity: 1; }
+}
+  /*/FACE*/
   #note .q { margin: 0; font-size: 13px; font-weight: 500; line-height: 1.3;
     display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 
@@ -123,10 +188,10 @@
     background: var(--face); border: var(--edge); box-shadow: var(--lift);
     animation: rise .2s var(--ease); }
   #mic .badge { flex: none; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center;
-    color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+    color: var(--ask); background: color-mix(in srgb, var(--ask) 14%, transparent); }
   #mic .badge svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
   #mic .txt { display: flex; flex-direction: column; gap: 2px; min-width: 0; max-width: 210px; }
-  #mic .lab { font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: var(--accent); }
+  #mic .lab { font-size: 9.5px; font-weight: 700; letter-spacing: .12em; color: var(--ask); }
   #mic .name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; }
   #mic .k { display: inline-flex; align-items: center; gap: 5px; height: 34px; padding: 0 12px; border-radius: 999px; border: 0;
     font: inherit; font-size: 12px; font-weight: 700; color: #fff; background: var(--c); cursor: pointer;
@@ -156,6 +221,7 @@
     box-shadow: var(--lift); animation: rise .2s var(--ease); --o: var(--accent); }
   #out .cap { font-size: 12px; font-weight: 600; max-width: 380px; overflow: hidden; text-overflow: ellipsis; }
   #out .g { display: none; align-items: center; color: var(--o); font: 700 14px/1 ui-monospace, Consolas, monospace; }
+  #out[data-s='not_sure'] { --o: var(--ask); }
   #out[data-s='typing'] .g-typing, #out[data-s='command'] .g-cmd, #out[data-s='not_sure'] .g-q,
   #out[data-s='typed'] .g-ok, #out[data-s='done'] .g-ok { display: flex; }
   /* Finished (typed, or a command done): a green disc pops in, the tick draws itself, one ring spreads out. */
@@ -284,12 +350,9 @@
   // Windows. A change there reaches this window as a storage event; a Windows switch as a media change.
   // OASIS's face, the same character as the screen-control pointer (owner's Cursor.svg): a light face
   // with two dark eyes, outside the bar and with no ring. Mr. Science stays in onboarding only.
-  const FACE = '<svg class="face" viewBox="0 0 104 104" width="48" height="48" role="img" aria-label="OASIS">'
-    + '<circle cx="52" cy="52" r="50" fill="#F4FAFD"/>'
-    + '<g class="look"><g class="blink"><ellipse cx="31" cy="42" rx="5.1" ry="12.5" fill="#1E1E1E"/>'
-    + '<ellipse cx="64" cy="42" rx="5.1" ry="12.5" fill="#1E1E1E"/></g></g></svg>';
+  const FACE = '<svg class="of face" width="48" height="48" role="img" aria-label="OASIS" viewBox="0 0 40 40" data-s="listening" aria-hidden="true"><circle class="of-disc" cx="20" cy="20" r="19"/><circle class="of-edge" cx="20" cy="20" r="19"/><circle class="of-ring" cx="20" cy="20" r="21.5"/><circle class="of-arc" cx="20" cy="20" r="21.5" pathLength="100"/><g class="of-head"><g class="of-eyes"><ellipse class="of-eye l"/><ellipse class="of-eye r"/><path class="of-hap" d="M11.5 22.5Q14.5 17.5 17.5 22.5M22.5 22.5Q25.5 17.5 28.5 22.5"/></g></g><g class="of-dots"><circle cx="32.5" cy="3.5" r="1.2"/><circle cx="35.5" cy="1" r="1.2"/><circle cx="38.5" cy="-1.5" r="1.2"/></g></svg>';
   // Drawn again each time a bar shows, so the glance plays for each question.
-  const face = (bar) => { bar.querySelector('.sci').innerHTML = FACE; };
+  const face = (bar, pose = 'listening') => { const sci = bar.querySelector('.sci'); sci.innerHTML = FACE; sci.firstChild.dataset.s = pose; };
   function theme() {
     let t = null;
     try { t = localStorage.getItem('oasis-theme'); } catch (_) { /* blocked storage: follow Windows */ }
@@ -412,7 +475,7 @@
       const [a, b] = close.querySelectorAll('.k u');
       a.textContent = e.close != null ? 'Close' : 'Run';
       b.textContent = e.close != null ? 'Keep' : 'Cancel';
-      face(close);
+      face(close, 'asking');
       close.hidden = false;
       pill.hidden = true;
       note.hidden = true;

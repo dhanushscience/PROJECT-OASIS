@@ -25,14 +25,14 @@ pub fn learn_answer(
     })
 }
 
-/// Look for newly plugged-in microphones twice a second and offer each one (HUD and pad buttons).
+/// Look for newly plugged-in microphones every 2 s (one scan costs ~12 ms of CPU: 2.5 % of a core at 500 ms) and offer each one (HUD and pad buttons).
 /// shortcut: polling, not Windows device notifications; swap if a scan ever shows up in the CPU use.
 pub fn watch_microphones(app: &AppHandle) {
     let app = app.clone();
     let _ = std::thread::Builder::new().name("oasis-mic-watch".into()).spawn(move || {
         let mut seen = oasis_voice::device_names();
         loop {
-            std::thread::sleep(std::time::Duration::from_millis(500));
+            std::thread::sleep(std::time::Duration::from_millis(2000));
             let now = oasis_voice::device_names();
             if let Some(engine) = app.state::<EngineSlot>().handle.lock().ok().as_ref().and_then(|h| h.as_ref()) {
                 let saved = oasis_settings::voice::VoiceSettings::from(&engine.settings()).microphone.to_lowercase();

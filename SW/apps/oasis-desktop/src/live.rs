@@ -32,7 +32,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 
 /// Show it at the top middle while live mode is on, hide it when it goes off.
 pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::EngineEvent) {
-    let oasis_engine::EngineEvent::Live { phase } = event else { return };
+    let oasis_engine::EngineEvent::Live { phase, .. } = event else { return };
     let Some(window) = app.get_webview_window(LABEL) else { return };
     if phase == "off" {
         let _ = window.hide();

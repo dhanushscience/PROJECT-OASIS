@@ -29,6 +29,8 @@
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
+  ; The extension popup's fonts were dropped after 0.2.7: an update over an older copy removes them.
+  RMDir /r "$INSTDIR\extensions\oasis-youtube\fonts"
   ReadRegStr $0 HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "ProjectOASIS"
   StrCmp $0 '"$INSTDIR\${MAINBINARYNAME}.exe" --tray' oasis_skip_autostart
   StrCmp $0 "" oasis_new_autostart oasis_other_autostart

@@ -8,7 +8,7 @@
   /* Live mode's character, at the top middle of the screen (live.rs places the window). Same face,
      colours and edge as the HUD at the bottom, so it reads as the same OASIS. */
   :root {
-    --accent: #F15025;
+    --accent: #1E6BFF; --ask: #E8500F;
     --ink: #161D1F; --muted: #5d676b;
     --ease: cubic-bezier(.2, .8, .3, 1);
     --face: #fff;
@@ -16,7 +16,7 @@
     --lift: 0 3px 10px rgba(15, 20, 40, .22), 0 1px 2px rgba(15, 20, 40, .14);
   }
   :root[data-theme='dark'] {
-    --accent: #FF5A1F; --ink: #EDEDED; --muted: #a3a3a3;
+    --accent: #4C8DFF; --ask: #FF5A1F; --ink: #EDEDED; --muted: #a3a3a3;
     --face: linear-gradient(180deg, #262626, #1A1A1A);
     --edge: 1px solid #333;
     --lift: inset 0 1px 0 rgba(255, 255, 255, .07), 0 6px 18px rgba(0, 0, 0, .55), 0 1px 2px rgba(0, 0, 0, .5);
@@ -31,56 +31,101 @@
   @keyframes drop { from { opacity: 0; transform: translateY(-8px) scale(.96); } }
   #word { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
   #word small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
-  .dots i { display: inline-block; width: 3px; height: 3px; margin-left: 2px; border-radius: 50%; background: currentColor; vertical-align: middle; opacity: .25; }
+  /* the line: "2 in line" / "held", a small pill beside the word */
+  #line { font-size: 10.5px; font-weight: 600; color: var(--accent); white-space: nowrap; padding: 2px 7px; border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
+  #line:empty { display: none; }
 
-  /* the face: a light disc with two eyes, and a ring that only some phases use */
+  /* the face (the one drawing from docs/face-expressions-snippet.html): a pose and a mark for each phase */
   #me { position: relative; width: 40px; height: 40px; flex: none; }
-  #me svg { display: block; width: 40px; height: 40px; filter: drop-shadow(0 1px 3px rgba(0, 0, 0, .35)); }
-  #ring { position: absolute; inset: -3px; border-radius: 50%; border: 2.5px solid transparent; }
-  .eyes, .blink { transform-box: fill-box; transform-origin: center; }
-  .blink { animation: blink 4.5s ease-in-out 1.2s infinite; }
-  @keyframes blink { 0%, 94%, 100% { transform: scaleY(1); } 97% { transform: scaleY(.12); } }
-
-  /* listening: breathing slowly, blinking now and then */
-  .listening #me svg { animation: breathe 3s ease-in-out infinite; }
-  @keyframes breathe { 50% { transform: scale(1.04); } }
-
-  /* hearing: the ring pulses with the voice and the eyes look straight at you */
-  .hearing #ring { border-color: var(--accent); animation: pulse .9s ease-out infinite; }
-  .hearing .eyes { transform: translateY(1px) scaleY(1.08); }
-  @keyframes pulse { 0% { transform: scale(.92); opacity: 1; } 100% { transform: scale(1.18); opacity: 0; } }
-
-  /* thinking: the eyes look up and about, the dots fill in turn */
-  .thinking .eyes { animation: ponder 1.6s ease-in-out infinite; }
-  @keyframes ponder { 0%, 100% { transform: translate(-5px, -4px); } 50% { transform: translate(6px, -5px); } }
+  #me .of { width: 40px; height: 40px; }
+  .dots i { display: inline-block; width: 3px; height: 3px; margin-left: 2px; border-radius: 50%; background: currentColor; vertical-align: middle; opacity: .25; }
   .thinking .dots i { animation: dot 1.2s ease-in-out infinite; }
   .thinking .dots i:nth-child(2) { animation-delay: .2s; }
   .thinking .dots i:nth-child(3) { animation-delay: .4s; }
   @keyframes dot { 30% { opacity: 1; } 60%, 100% { opacity: .25; } }
+  .asking #bar { border-color: var(--ask); }
+  @media (prefers-reduced-motion: reduce) { #bar, .dots i { animation: none !important; } }
+  /*FACE*/
+/* OASIS face: one pose per state (docs/FACE_EXPRESSIONS.md). Set data-s on the svg: listening hearing thinking working asking done stopped.
+   Needs --accent (blue) and --ask (orange) from the page; the fallbacks are the light theme. */
+.of { display: block; overflow: visible; --of-ease: cubic-bezier(.22, 1, .36, 1); --of-acc: var(--accent, #1E6BFF); --of-ask: var(--ask, #E8500F); }
+.of * { transform-box: view-box; transform-origin: 20px 20px; }
+.of-disc { fill: #F4FAFD; filter: drop-shadow(0 .8px 1.6px rgba(0, 0, 0, .35)); }
+.of-edge, .of-ring, .of-arc { fill: none; opacity: 0; }
+.of-edge { stroke: var(--of-ask); stroke-width: 1.6; transition: opacity .3s var(--of-ease); }
+.of-ring { stroke: var(--of-acc); stroke-width: 1.8; }
+.of-arc { stroke: var(--of-acc); stroke-width: 2.2; stroke-linecap: round; stroke-dasharray: 26 74; }
+.of-dots circle { fill: var(--of-acc); opacity: 0; transform-box: fill-box; transform-origin: center; }
+.of-hap { fill: none; stroke: #141414; stroke-width: 2.2; stroke-linecap: round; opacity: 0; }
+.of-eye { fill: #141414; transform-box: fill-box; transform-origin: center;
+  transition: cx .4s var(--of-ease), cy .4s var(--of-ease), rx .4s var(--of-ease), ry .4s var(--of-ease), opacity .25s var(--of-ease); }
+/* listening: round dots, centred, relaxed */
+.of-eye.l, .of[data-s=listening] .of-eye.l { cx: 14.5px; cy: 20px; rx: 2.7px; ry: 2.7px; }
+.of-eye.r, .of[data-s=listening] .of-eye.r { cx: 25.5px; cy: 20px; rx: 2.7px; ry: 2.7px; }
+/* hearing: taller ovals, raised */
+.of[data-s=hearing] .of-eye { cy: 17.5px; rx: 2.3px; ry: 5.2px; }
+.of[data-s=hearing] .of-ring { opacity: 1; }
+/* thinking: small dots, up and to the right; three dots rise above right */
+.of[data-s=thinking] .of-eye.l { cx: 17px; cy: 15px; rx: 1.9px; ry: 1.9px; }
+.of[data-s=thinking] .of-eye.r { cx: 28px; cy: 15px; rx: 1.9px; ry: 1.9px; }
+.of[data-s=thinking] .of-dots circle { opacity: .35; }
+/* working: horizontal capsules, down and to the right; an arc turns round the face */
+.of[data-s=working] .of-eye.l { cx: 16.5px; cy: 23.5px; rx: 3.8px; ry: 1.9px; }
+.of[data-s=working] .of-eye.r { cx: 27.5px; cy: 23.5px; rx: 3.8px; ry: 1.9px; }
+.of[data-s=working] .of-arc { opacity: 1; }
+/* asking: head tilted, bigger round eyes (the right a little bigger), an orange edge */
+.of[data-s=asking] .of-head { transform: rotate(10deg); }
+.of[data-s=asking] .of-eye.l { cx: 14px; cy: 19.5px; rx: 3.6px; ry: 3.6px; }
+.of[data-s=asking] .of-eye.r { cx: 26.5px; cy: 19.5px; rx: 4.3px; ry: 4.3px; }
+.of[data-s=asking] .of-edge { opacity: 1; }
+/* done: happy arcs */
+.of[data-s=done] .of-eye { opacity: 0; }
+.of[data-s=done] .of-hap { opacity: 1; }
+/* stopped: short flat lines */
+.of[data-s=stopped] .of-eye { cy: 20px; rx: 2.9px; ry: .8px; }
 
-  /* working: a ring turns round the face, the eyes look down at the work */
-  .working #ring { border-color: var(--accent) transparent transparent transparent; animation: turn .9s linear infinite; }
-  .working .eyes { transform: translateY(5px); }
-  @keyframes turn { to { transform: rotate(360deg); } }
-
-  /* asking: eyes wide, a small nod, the edge in the accent colour */
-  .asking #bar { border-color: var(--accent); }
-  .asking .eyes { transform: scaleY(1.25); }
-  .asking #me svg { animation: nod 1.4s ease-in-out infinite; }
-  @keyframes nod { 0%, 100% { transform: rotate(0); } 25% { transform: rotate(-7deg); } 75% { transform: rotate(7deg); } }
-
-  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; } }
+/* motion (all of it stops under reduced motion; the poses above still differ) */
+.of-head, .of-eyes { transition: transform .4s var(--of-ease); }
+.of[data-s=listening] .of-eyes { animation: of-float 4s ease-in-out infinite; }
+.of[data-s=listening] .of-eye { animation: of-blink 4s ease-in-out infinite; }
+.of[data-s=hearing] .of-eyes { animation: of-bounce .5s ease-in-out infinite alternate; }
+.of[data-s=hearing] .of-ring { animation: of-pulse .9s ease-out infinite; }
+.of[data-s=thinking] .of-eyes { animation: of-glance 1.6s ease-in-out infinite; }
+.of[data-s=thinking] .of-dots circle { animation: of-rise 1.2s ease-in-out infinite; }
+.of[data-s=thinking] .of-dots circle:nth-child(2) { animation-delay: .2s; }
+.of[data-s=thinking] .of-dots circle:nth-child(3) { animation-delay: .4s; }
+.of[data-s=working] .of-eyes { animation: of-scan 1.1s ease-in-out infinite alternate; }
+.of[data-s=working] .of-arc { animation: of-turn .9s linear infinite; }
+.of[data-s=asking] .of-head { animation: of-nod 2.4s ease-in-out infinite; }
+.of[data-s=done] .of-head { animation: of-hop .6s var(--of-ease) 1; }
+@keyframes of-float { 50% { transform: translateY(-1.2px); } }
+@keyframes of-blink { 0%, 90%, 100% { transform: scaleY(1); } 94% { transform: scaleY(.1); } }
+@keyframes of-bounce { to { transform: translateY(-1.4px); } }
+@keyframes of-pulse { 0% { transform: scale(.94); opacity: 1; } 100% { transform: scale(1.1); opacity: 0; } }
+@keyframes of-glance { 0%, 100% { transform: translate(0, 0); } 45%, 55% { transform: translate(-6px, -.5px); } }
+@keyframes of-rise { 0%, 100% { opacity: .15; transform: translateY(1.5px); } 40% { opacity: 1; transform: translateY(-1.2px); } }
+@keyframes of-scan { from { transform: translateX(-1.5px); } to { transform: translateX(1.5px); } }
+@keyframes of-turn { to { transform: rotate(360deg); } }
+@keyframes of-nod { 0%, 100% { transform: rotate(10deg); } 50% { transform: rotate(4deg); } }
+@keyframes of-hop { 40% { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) {
+  .of *, .of-eye { animation: none !important; transition: none !important; }
+  .of[data-s=hearing] .of-ring { opacity: .9; }
+  .of[data-s=thinking] .of-dots circle:nth-child(2) { opacity: .65; }
+  .of[data-s=thinking] .of-dots circle:nth-child(3) { opacity: 1; }
+}
+  /*/FACE*/
 </style>
 </head>
 <body class="listening">
   <div id="bar" role="status" aria-live="polite">
     <div id="me" aria-hidden="true">
-      <svg viewBox="0 0 104 104"><circle cx="52" cy="52" r="50" fill="#F4FAFD"/>
-        <g class="eyes"><g class="blink"><ellipse cx="38" cy="44" rx="5.1" ry="12.5" fill="#1E1E1E"/><ellipse cx="66" cy="44" rx="5.1" ry="12.5" fill="#1E1E1E"/></g></g>
-      </svg>
-      <span id="ring"></span>
+      <svg class="of" viewBox="0 0 40 40" data-s="listening" aria-hidden="true"><circle class="of-disc" cx="20" cy="20" r="19"/><circle class="of-edge" cx="20" cy="20" r="19"/><circle class="of-ring" cx="20" cy="20" r="21.5"/><circle class="of-arc" cx="20" cy="20" r="21.5" pathLength="100"/><g class="of-head"><g class="of-eyes"><ellipse class="of-eye l"/><ellipse class="of-eye r"/><path class="of-hap" d="M11.5 22.5Q14.5 17.5 17.5 22.5M22.5 22.5Q25.5 17.5 28.5 22.5"/></g></g><g class="of-dots"><circle cx="32.5" cy="3.5" r="1.2"/><circle cx="35.5" cy="1" r="1.2"/><circle cx="38.5" cy="-1.5" r="1.2"/></g></svg>
+      
     </div>
     <div id="word">Listening<small>Live mode is on</small></div>
+    <div id="line"></div>
   </div>
 <script>
   const { listen } = window.__TAURI__.event;
@@ -93,9 +138,12 @@
     asking: ['Your answer?', 'Say run or cancel'],
   };
   const word = document.getElementById('word');
+  const face = document.querySelector('#me .of');
   function show(phase) {
     const [big, small] = WORDS[phase] || WORDS.listening;
-    document.body.className = phase in WORDS ? phase : 'listening';
+    const p = phase in WORDS ? phase : 'listening';
+    document.body.className = p;
+    face.dataset.s = p;
     word.innerHTML = '';
     word.append(big);
     if (phase === 'thinking') {
@@ -115,7 +163,12 @@
   theme();
   window.addEventListener('storage', (e) => { if (e.key === 'oasis-theme' || e.key === null) theme(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
-  listen('engine-event', ({ payload: e }) => { if (e.type === 'live' && e.phase !== 'off') show(e.phase); });
+  const line = document.getElementById('line');
+  listen('engine-event', ({ payload: e }) => {
+    if (e.type !== 'live' || e.phase === 'off') return;
+    show(e.phase);
+    line.textContent = e.held ? (e.waiting ? `held, ${e.waiting} in line` : 'held') : e.waiting ? `${e.waiting} in line` : '';
+  });
 </script>
 </body>
 </html>

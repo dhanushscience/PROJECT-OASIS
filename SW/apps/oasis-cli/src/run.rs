@@ -76,7 +76,7 @@ pub fn run(args: &[String]) -> ExitCode {
         EngineEvent::Transcript { text, typed } => {
             println!("heard: \"{text}\"{}", if typed { "  (typed)" } else { "  (not typed)" });
         }
-        EngineEvent::PadButton { .. } | EngineEvent::HideLabels | EngineEvent::VoiceLevel { .. } => {}
+        EngineEvent::PadButton { .. } | EngineEvent::HideLabels | EngineEvent::VoiceLevel { .. } | EngineEvent::Live { .. } | EngineEvent::SpeechBlocked { .. } => {}
         EngineEvent::SettingsChanged | EngineEvent::Stopped | EngineEvent::MicOffer { .. } | EngineEvent::VoiceOutcome { .. } => {}
     }) {
         Ok(engine) => engine,
