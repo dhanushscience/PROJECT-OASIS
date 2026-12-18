@@ -16,6 +16,8 @@ Free, open-source voice control for Windows: an alternative to OpenAI Skydive th
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-B7410E?logo=rust)](SW/)
 
+<a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+
 [Website](https://dhanushscience.github.io/PROJECT-OASIS/) · [Compare](#oasis-and-other-voice-agents) · [Help build Mac and Linux](#help-wanted-mac-and-linux) · [Install guide](beta/INSTALL.md) · [User guide](beta/USING.md) · [Report a bug](beta/FEEDBACK.md) · [Changelog](CHANGELOG.md)
 
 <img alt="Animated demo: you say a request and OASIS opens Notepad and moves it, sends a WhatsApp message after asking, clicks Send, and stops when told" src="assets/demo.gif" width="760">
