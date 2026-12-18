@@ -342,6 +342,8 @@ pub struct View {
     keyboard: bool,
     /// The keyboard shortcut for button 2, to show beside "press button 2".
     chord: String,
+    /// How far the guide is, 0 to 100 (Settings > Getting started).
+    percent: u8,
 }
 
 fn view(app: &AppHandle, p: &Progress) -> View {
@@ -363,6 +365,7 @@ fn view(app: &AppHandle, p: &Progress) -> View {
         button_used,
         keyboard,
         chord,
+        percent: guide::percent(p),
     }
 }
 

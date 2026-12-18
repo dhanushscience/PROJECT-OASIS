@@ -161,6 +161,25 @@ fn open_app_control() -> Result<(), String> {
     Err("Only on Windows.".into())
 }
 
+/// Settings > Getting started's links, by name. Fixed addresses: the page never passes one in.
+fn link_url(which: &str) -> Option<&'static str> {
+    match which {
+        "discord" => Some("https://discord.gg/H6YgKQDJt8"),
+        "github" => Some("https://github.com/dhanushscience/PROJECT-OASIS"),
+        "website" => Some("https://dhanushscience.github.io/PROJECT-OASIS/"),
+        _ => None,
+    }
+}
+
+#[tauri::command]
+fn open_link(which: String) -> Result<(), String> {
+    let url = link_url(&which).ok_or("No such link.")?;
+    #[cfg(windows)]
+    return oasis_win::shell::open(url, None).map_err(|code| format!("Windows could not open the page (code {code}). It is at {url}"));
+    #[cfg(not(windows))]
+    Err(format!("Only on Windows. The page is at {url}"))
+}
+
 /// Run `f` on the engine, or say why there is none.
 fn with_engine<R>(
     slot: &EngineSlot,
@@ -457,6 +476,7 @@ fn main() {
             rescan_pad,
             allow_speech_engine,
             open_app_control,
+            open_link,
             update::update_status,
             restart::restart_pending,
             restart::engine_busy,

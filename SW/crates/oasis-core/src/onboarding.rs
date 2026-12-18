@@ -209,6 +209,16 @@ pub fn fresh() -> Progress {
     }
 }
 
+/// How far the guide is, 0 to 100, for Settings > Getting started: the step reached out of all of them.
+/// Finished is 100; anything short of the end stays under it.
+pub fn percent(p: &Progress) -> u8 {
+    match p.status {
+        Status::Complete => 100,
+        Status::New => 0,
+        _ => (u32::from(p.step as u8) * 100 / u32::from(StepId::Done as u8)).min(99) as u8,
+    }
+}
+
 /// No guide: what an unreadable progress file is taken as, so the keys are never held by mistake.
 pub fn dismissed() -> Progress {
     Progress { status: Status::Dismissed, ..fresh() }
@@ -411,6 +421,16 @@ mod tests {
     use super::*;
 
     const READY: Facts = Facts { browsers_installed: 2, below_floor: false, voice_ready: true, groq_key_set: false, voice_steps: true };
+
+    #[test]
+    fn the_percent_grows_with_the_step_and_only_the_end_is_whole() {
+        assert_eq!(percent(&fresh()), 0);
+        let at = |step, status| percent(&Progress { step, status, ..fresh() });
+        assert!(at(StepId::FirstPress, Status::Running) > at(StepId::Layout, Status::Running));
+        assert!(at(StepId::TryCommands, Status::Running) < 100);
+        assert_eq!(at(StepId::Done, Status::Complete), 100);
+        assert!(at(StepId::VoiceKey, Status::Dismissed) > 0, "skipped part-way: what was done still counts");
+    }
 
     fn run(start: Progress, facts: &Facts, events: &[Event]) -> Progress {
         events.iter().fold(start, |p, e| step(&p, *e, facts))

@@ -17,11 +17,11 @@
   import AccountsCards from './AccountsCards.svelte';
   import SystemCard from './SystemCard.svelte';
   import ScreenControlScreen from './ScreenControlScreen.svelte';
+  import StartCard from './StartCard.svelte';
   import { fields, loadFields } from '../fields.svelte.js';
   import { activity, describe } from '../activity.svelte.js';
   import { status } from '../status.svelte.js';
   import { sure } from '../confirm.svelte.js';
-  import { send as guideSend } from '../guide/onboarding.svelte.js';
   import '../settings.css';
 
   const wipe = $state({ msg: '', ok: true });
@@ -46,6 +46,7 @@
 
   // Most used first (DESIGN.md: order by frequency); rare and technical ones at the bottom.
   const SECTIONS = [
+    { id: 'start', join: true, name: 'Getting started', about: 'How far the guide is, and the beta testers on Discord: get help and give feedback.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z' },
     { id: 'general', name: 'General', about: 'Starting with Windows, button labels and scripts.', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' },
     { id: 'input', name: 'Pad & keys', about: 'How you press the three buttons: the OASIS interface, keyboard keys, or other ways. At least one stays on.', icon: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8h.01M12 12h.01M12 16h.01' },
     { id: 'screen', name: 'Screen control', about: 'What OASIS may do in the window in front when you speak, and how it shows where it acts.', icon: 'M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5' },
@@ -222,6 +223,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d={s.icon} /></svg>
             <span class="w">{s.name}</span>
             {#if s.soon}<span class="soon">Coming soon</span>{/if}
+            {#if s.join}<span class="joinTag">Join</span>{/if}
             {#if query && counts[s.id]}<span class="n">{counts[s.id]}</span>{/if}
           </button>
         {/each}
@@ -274,17 +276,13 @@
 
 
 
+          <div class="pane legacy" bind:this={panes.start} hidden={current.id !== 'start'}>
+            <StartCard />
+          </div>
+
           <div class="pane legacy" bind:this={panes.general} hidden={current.id !== 'general'}>
             <SystemCard />
             <FieldCards host="general" />
-            <section class="card">
-              <Head title="Guide" />
-              <div class="srow">
-                <Ico n="compass" />
-                <div class="rtext"><div class="rname">Getting Started</div><div class="hint">Mr. Science shows you around again. Nothing is reset.</div></div>
-                <div class="ctl"><button class="action quiet" onclick={() => { closeSettings(); guideSend('replay'); }}>Show me again</button></div>
-              </div>
-            </section>
           </div>
 
           <div class="pane legacy" bind:this={panes.updates} hidden={current.id !== 'updates'}>
@@ -354,6 +352,8 @@
   nav button:hover { background: var(--hair); color: var(--ink); }
   nav button.cur { background: var(--ink); color: var(--inv); font-weight: 600; }
   nav button.dim { opacity: .38; }
+  /* Getting started stands out in the list: it is where the beta testers join. */
+  nav .joinTag { margin-left: auto; padding: 2px 7px; border-radius: var(--r-pill); background: var(--signal); color: var(--on-signal); font: 600 10.5px/1.3 var(--sans); }
   nav .soon { margin-left: auto; font: 500 10px/1 var(--mono); color: var(--faint); white-space: nowrap; }
   .soonnote { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--r-row); background: var(--sunk); color: var(--muted); font-size: 13px; }
   .soonbody { opacity: .42; filter: grayscale(1); pointer-events: none; user-select: none; }
