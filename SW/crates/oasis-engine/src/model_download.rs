@@ -111,6 +111,13 @@ fn write_record(models_dir: &Path, record: &[Installed]) {
     }
 }
 
+/// Drop `paths` from the record: those files are gone on purpose.
+pub fn forget(models_dir: &Path, paths: &[&str]) {
+    let mut record = read_record(models_dir);
+    record.retain(|r| !paths.contains(&r.path.as_str()));
+    write_record(models_dir, &record);
+}
+
 /// Note the files of `set` that are in place. Called when a set is complete, so a PC that got its
 /// files before this record existed is covered the first time its set is found complete.
 pub fn record_set(set: ModelSet, models_dir: &Path) {
@@ -194,6 +201,30 @@ pub fn clear_partials(models_dir: &Path) {
             let _ = fs::remove_file(entry.path());
         }
     }
+}
+
+/// Download the files screen control needs (D1-Omni and the llama.cpp runtime) that are not in place yet.
+pub fn download_screen(
+    models_dir: &Path,
+    base_url: Option<&str>,
+    pause: &AtomicBool,
+    on_progress: &mut dyn FnMut(Progress),
+) -> Result<(), DownloadError> {
+    let files = models::screen_files().collect::<Vec<_>>();
+    download_files(&files, models_dir, base_url, REQUEST_WINDOW, pause, on_progress)?;
+    // Recorded like a set, so a later app version that names other files clears these ones.
+    let mut record = read_record(models_dir);
+    for file in files.iter().filter(|f| in_place(f, models_dir)) {
+        record.retain(|r| r.path != file.path);
+        record.push(Installed { path: file.path.to_string(), sha256: file.sha256.to_string(), unzip: file.unzip });
+    }
+    write_record(models_dir, &record);
+    Ok(())
+}
+
+/// Total bytes `download_screen` still has to fetch (0 when screen control's files are all there).
+pub fn screen_bytes_missing(models_dir: &Path) -> u64 {
+    models::screen_files().filter(|f| !in_place(f, models_dir)).map(|f| f.bytes).sum()
 }
 
 /// Whether every file of `set` is in place.
@@ -408,6 +439,24 @@ mod tests {
 
     fn sha(bytes: &[u8]) -> String {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Screen control's files, fetched from the real release into an empty folder (about 450 MB): the
+    /// asset names and SHA-256s in the manifest must match what is published. Run before a release:
+    /// `cargo test -p oasis-engine --lib screen_files_download -- --ignored`.
+    #[test]
+    #[ignore = "downloads about 450 MB from GitHub"]
+    fn screen_files_download_from_the_release_and_pass_their_checks() {
+        let dir = std::env::temp_dir().join(format!("oasis-screen-dl-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pause = AtomicBool::new(false);
+        download_screen(&dir, None, &pause, &mut |_| {}).expect("download");
+        assert_eq!(screen_bytes_missing(&dir), 0);
+        assert!(dir.join("llm/d1-omni/d1-omni-600M-Q8_0.gguf").is_file());
+        assert!(dir.join("runtime/llama-vulkan/llama-server.exe").is_file());
+        // Only this test's own folder, made above, is removed.
+        let _ = fs::remove_dir_all(&dir);
     }
 
     fn leak(s: String) -> &'static str {

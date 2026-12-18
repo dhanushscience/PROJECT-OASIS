@@ -63,8 +63,8 @@ None of this reaches me.
 
 None of these carry the three numbers, and none involve me receiving anything from you.
 
-- **Updates and speech models.** OASIS checks GitHub for a newer version and downloads speech models
-  from there. GitHub sees a normal download request, like any website visit, under its own policy.
+- **Updates and speech models.** OASIS checks GitHub for a newer version and downloads speech models, and the screen control
+  model if you turn screen control on, from there. GitHub sees a normal download request, like any website visit, under its own policy.
 - **Optional cloud cleanup (Groq).** Only if you add your own Groq key. Then the text of a
   dictation goes from your PC straight to Groq to be tidied, under Groq's policy and not mine. Leave
   it out and your dictation never leaves your PC.

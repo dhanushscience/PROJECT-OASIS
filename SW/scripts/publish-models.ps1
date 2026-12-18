@@ -38,8 +38,12 @@ $files = @(
     @("$PSScriptRoot\..\..\.work\finetune\oasis_cleanup\gguf\oasis-cleanup-padded.gguf", "s1-mini-oasis.q4_k_m.gguf", "llm/s1-mini/s1-mini-q4_k_m.gguf", "Polish", $false),
     @("$s1\LICENSE", "s1-mini.LICENSE", "llm/s1-mini/LICENSE", "Polish", $false),
     @("$PSScriptRoot\models\s1-mini-oasis.NOTICE", "s1-mini-oasis.NOTICE", "llm/s1-mini/NOTICE", "Polish", $false),
-    @($LlamaZip, "llama-vulkan-b12304.zip", "runtime/llama-vulkan", "Polish", $true),
-    @($LlamaLicense, "llama.cpp.LICENSE.txt", "runtime/llama-vulkan/LICENSE-llama.cpp.txt", "Polish", $false)
+    @($LlamaZip, "llama-vulkan-b12304.zip", "runtime/llama-vulkan", "Runtime", $true),
+    @($LlamaLicense, "llama.cpp.LICENSE.txt", "runtime/llama-vulkan/LICENSE-llama.cpp.txt", "Runtime", $false),
+    # D1-Omni by Liquid AI (LFM Open License v1.0), unmodified, for screen control; the licence travels with it.
+    @("$models\llm\d1-omni\d1-omni-600M-Q8_0.gguf", "d1-omni-600M-Q8_0.gguf", "llm/d1-omni/d1-omni-600M-Q8_0.gguf", "Screen", $false),
+    @("$PSScriptRoot\models\d1-omni.LICENSE", "d1-omni.LICENSE", "llm/d1-omni/LICENSE", "Screen", $false),
+    @("$PSScriptRoot\models\d1-omni.NOTICE", "d1-omni.NOTICE", "llm/d1-omni/NOTICE", "Screen", $false)
 )
 
 New-Item -ItemType Directory -Force $Stage | Out-Null

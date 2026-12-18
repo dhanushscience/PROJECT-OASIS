@@ -281,6 +281,102 @@ pub fn screen_control_status() -> &'static str {
     oasis_engine::screen_control::status()
 }
 
+/// How far the screen-control model download is, for its screen (`screen_model_status`).
+#[derive(Clone, Default, serde::Serialize)]
+pub struct ScreenModel {
+    /// "idle", "downloading" or "failed".
+    state: &'static str,
+    percent: u8,
+    done_mb: u64,
+    total_mb: u64,
+    error: Option<String>,
+    /// The model file is on this computer (so "Delete model" has something to delete).
+    on_disk: bool,
+}
+
+static SCREEN_DOWNLOAD: std::sync::Mutex<ScreenModel> = std::sync::Mutex::new(ScreenModel { state: "idle", percent: 0, done_mb: 0, total_mb: 0, error: None, on_disk: false });
+
+fn screen_download() -> std::sync::MutexGuard<'static, ScreenModel> {
+    SCREEN_DOWNLOAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[tauri::command]
+pub fn screen_model_status(slot: State<'_, EngineSlot>) -> ScreenModel {
+    let mut now = screen_download().clone();
+    now.on_disk = with_engine(&slot, |engine| Ok(engine.paths().models_folder().join("llm").join("d1-omni").join("d1-omni-600M-Q8_0.gguf").is_file())).unwrap_or(false);
+    now
+}
+
+/// Delete the screen-control model (to download it again). Not while it downloads. The engine stops
+/// the server first, then looks again, so a switched-on screen control shows "missing".
+#[tauri::command]
+pub fn screen_model_remove(slot: State<'_, EngineSlot>) -> Result<(), String> {
+    let dir = with_engine(&slot, |engine| Ok(engine.paths().models_folder()))?;
+    if screen_download().state == "downloading" {
+        return Err("The model is downloading. Wait until it is done.".into());
+    }
+    oasis_engine::screen_control::remove_model(&dir)?;
+    *screen_download() = ScreenModel { state: "idle", ..Default::default() };
+    // A setting changes, so the engine looks again (a stamp, as at the end of the download).
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    with_engine(&slot, |engine| {
+        engine
+            .change(|s| {
+                if let Some(map) = s.extra.entry("Voice").or_insert_with(|| serde_json::json!({})).as_object_mut() {
+                    map.insert("ScreenModelInstalledAt".into(), serde_json::json!(stamp));
+                }
+                Ok(())
+            })
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Download D1-Omni and the llama.cpp runtime (screen control's files) in the background, the way the
+/// voice models are: one file at a time, resumed after a break, each checked against the built-in
+/// SHA-256. Then the engine is told, so it starts the model without a restart.
+#[tauri::command]
+pub fn screen_model_download(app: AppHandle, slot: State<'_, EngineSlot>) -> Result<(), String> {
+    let dir = with_engine(&slot, |engine| Ok(engine.paths().models_folder()))?;
+    {
+        let mut now = screen_download();
+        if now.state == "downloading" {
+            return Ok(());
+        }
+        *now = ScreenModel { state: "downloading", total_mb: oasis_engine::model_download::screen_bytes_missing(&dir) >> 20, ..Default::default() };
+    }
+    std::thread::Builder::new()
+        .name("oasis-screen-model".into())
+        .spawn(move || {
+            let pause = std::sync::atomic::AtomicBool::new(false);
+            let result = oasis_engine::model_download::download_screen(&dir, None, &pause, &mut |p| {
+                let mut now = screen_download();
+                now.done_mb = p.done_bytes >> 20;
+                now.total_mb = p.total_bytes >> 20;
+                now.percent = (p.done_bytes.saturating_mul(100) / p.total_bytes.max(1)).min(100) as u8;
+            });
+            match result {
+                Ok(()) => {
+                    // A setting changes, so the engine looks again and starts the model (a stamp, nothing else).
+                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+                    let _ = with_engine(&app.state::<EngineSlot>(), |engine| {
+                        engine
+                            .change(|s| {
+                                if let Some(map) = s.extra.entry("Voice").or_insert_with(|| serde_json::json!({})).as_object_mut() {
+                                    map.insert("ScreenModelInstalledAt".into(), serde_json::json!(stamp));
+                                }
+                                Ok(())
+                            })
+                            .map_err(|e| e.to_string())
+                    });
+                    *screen_download() = ScreenModel { state: "idle", ..Default::default() };
+                }
+                Err(e) => *screen_download() = ScreenModel { state: "failed", error: Some(e.to_string()), ..Default::default() },
+            }
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Whether a key for the goal provider `provider` is stored. The key itself never reaches the window.
 #[tauri::command]
 pub fn planner_key_status(provider: String) -> bool {

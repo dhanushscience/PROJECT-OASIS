@@ -21,7 +21,7 @@
     <p id="confirm-body">{confirmUi.body}</p>
     <div class="btns">
       <button bind:this={keepBtn} class="keep" onclick={() => answer(false)}>{confirmUi.keep}</button>
-      <button class="yes" onclick={() => answer(true)}>{confirmUi.yes}</button>
+      <button class="yes" class:go={confirmUi.tone === 'go'} onclick={() => answer(true)}>{confirmUi.yes}</button>
     </div>
   </div>
 </div>
@@ -40,5 +40,6 @@
   button { height: 38px; padding: 0 18px; border-radius: var(--r-pill); font-size: 13px; font-weight: 600; }
   .keep { border: 1px solid var(--line); background: transparent; color: var(--ink); }
   .yes { border: 0; background: var(--bad); color: var(--surface); }
+  .yes.go { background: var(--ink); color: var(--inv); }
   button:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
 </style>

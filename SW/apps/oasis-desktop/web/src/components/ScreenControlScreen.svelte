@@ -8,7 +8,7 @@
   import Select from './Select.svelte';
   import { status } from '../status.svelte.js';
   import { openSettings, settingsUi } from '../settings.svelte.js';
-  import { screen, on, setScreen, markRun, watchScreen } from '../screen.svelte.js';
+  import { screen, on, setScreen, markRun, watchScreen, downloadScreenModel, deleteScreenModel } from '../screen.svelte.js';
 
   /** @type {{ part?: 'status' | 'home' | 'settings', active?: boolean }} */
   let { part = 'home', active = true } = $props();
@@ -21,7 +21,7 @@
 
   const PHASE = /** @type {Record<string, [string, string]>} */ ({
     off: ['Off', 'Turn it on to act in the window in front by voice.'],
-    missing: ['Model missing', 'The D1-Omni model is not on this computer: put d1-omni-600M-Q8_0.gguf in Models\\llm\\d1-omni.'],
+    missing: ['Model missing', 'The D1-Omni model is not on this computer yet. Download it once (about 450 MB); it then runs on this computer.'],
     loading: ['Starting', 'The model is starting on this computer. It takes a few seconds.'],
     ready: ['Ready', 'Say what to do. OASIS acts in the window in front.'],
   });
@@ -96,6 +96,14 @@
   {/if}
 {/snippet}
 
+{#snippet download()}
+  {#if screen.model.state === 'downloading'}
+    <span class="fixed mono">{screen.model.percent}% · {screen.model.done_mb} of {screen.model.total_mb} MB</span>
+  {:else}
+    <button type="button" class="dark" onclick={downloadScreenModel}>{screen.model.state === 'failed' ? 'Try again' : 'Download model'}</button>
+  {/if}
+{/snippet}
+
 {#snippet rule(/** @type {string} */ ico, /** @type {string} */ name, /** @type {string} */ hint)}
   <div class="srow">
     <Ico n={ico} />
@@ -128,6 +136,11 @@
       <div class="offcard">
         <div class="rtext"><div class="rname">Screen control is off</div><div class="hint">Turn it on, then hold your talk button and say what to do, like “click on Performance”.</div></div>
         <button type="button" class="dark" onclick={() => setScreen('voice.screen_control', true)}>Turn on</button>
+      </div>
+    {:else if screen.phase === 'missing'}
+      <div class="offcard">
+        <div class="rtext"><div class="rname">{screen.model.state === 'downloading' ? 'Downloading the model' : 'The model is not on this computer yet'}</div><div class="hint">{screen.model.error ?? 'About 450 MB, downloaded once from GitHub. It then runs on this computer.'}</div></div>
+        {@render download()}
       </div>
     {/if}
     <div class="cols">
@@ -185,8 +198,19 @@
       <div class="srow">
         <Ico n="chip" />
         <div class="rtext"><div class="rname">Model</div><div class="hint">D1-Omni 600M, on this computer. It helps choose what to click when the words alone do not decide. Nothing is sent anywhere.</div></div>
-        <span class="fixed mono"><span class="sdot" class:ok={screen.phase === 'ready'} class:off={screen.phase === 'off'}></span>{phase[0]}</span>
+        <!-- One cell: the row's grid has a column for the control, so the state and the button share it. -->
+        <div class="ctl">
+          {#if screen.phase === 'missing'}
+            {@render download()}
+          {:else}
+            <span class="fixed mono"><span class="sdot" class:ok={screen.phase === 'ready'} class:off={screen.phase === 'off'}></span>{phase[0]}</span>
+          {/if}
+          {#if screen.model.on_disk && screen.model.state !== 'downloading'}
+            <button type="button" class="quiet" onclick={deleteScreenModel}>Delete model</button>
+          {/if}
+        </div>
       </div>
+      {#if screen.model.error}<p class="problem" role="alert">{screen.model.error}</p>{/if}
     </section>
 
     <section class="group" class:dim={!isOn} aria-label="How it acts">

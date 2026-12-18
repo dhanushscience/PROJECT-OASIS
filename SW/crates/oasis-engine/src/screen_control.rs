@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
 use oasis_core::voice::mail::{mail_parts, MailParts};
-use oasis_core::voice::screen::{box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{refers_to_clipboard, box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -150,6 +150,39 @@ fn stop_locked(server: &mut Option<Running>) {
     if let Some(mut running) = server.take() {
         let _ = running.child.kill();
         let _ = running.child.wait();
+    }
+}
+
+/// Delete screen control's model (the owner's "Delete model"): stop the server first, since Windows
+/// will not delete a file that is open, then remove the manifest's D1-Omni files and forget them in
+/// the install record. The runtime goes only when the polish model is not there to share it. Files
+/// the app did not put in `llm/d1-omni/` stay, and so does their folder. The server lock is held
+/// throughout, so a `sync` cannot start the model again half way. Afterwards a switched-on screen
+/// control reports "missing" and stays stopped.
+pub fn remove_model(models_dir: &Path) -> Result<(), String> {
+    use oasis_core::voice::models::{screen_files, Group};
+    let mut server = lock(&SERVER);
+    stop_locked(&mut server);
+    let keep_runtime = models_dir.join("llm").join("s1-mini").is_dir();
+    let mut gone: Vec<&str> = Vec::new();
+    let mut stuck: Vec<String> = Vec::new();
+    for file in screen_files().filter(|f| f.group == Group::Screen || !keep_runtime) {
+        let path = models_dir.join(file.path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        // A file inside the runtime folder goes with the folder (an unzipped entry is a folder).
+        let result = if file.unzip { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        match result {
+            Ok(()) => gone.push(file.path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => gone.push(file.path),
+            Err(e) => stuck.push(format!("{} ({e})", file.path)),
+        }
+    }
+    crate::model_download::forget(models_dir, &gone);
+    let _ = std::fs::remove_dir(models_dir.join("llm").join("d1-omni")); // fails, harmlessly, unless empty
+    MISSING.store(ENABLED.load(Ordering::SeqCst), Ordering::SeqCst);
+    if stuck.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Some files could not be deleted: {}. Close whatever uses them and try again.", stuck.join(", ")))
     }
 }
 
@@ -474,6 +507,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
                 let open = first_read().0;
                 if oasis_core::voice::mail::composer(&open).is_none() && oasis_core::voice::mail::subject_field(&open).is_none() {
                     if let Some((name, text)) = message_parts(heard) {
+                        let text = message_text(text)?;
                         line["did"] = serde_json::json!(format!("message {name}"));
                         return Ok(Some(Outcome::Message { name, text, launch: !window.to_lowercase().contains("(whatsapp") }));
                     }
@@ -545,6 +579,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     }
     if kind == "send_message" {
         let (name, text) = message_parts(heard).ok_or("say who the message is for: write a message to … saying …")?;
+        let text = message_text(text)?;
         line["did"] = serde_json::json!(format!("message {name}"));
         return Ok(Some(Outcome::Message { name, text, launch: !window.to_lowercase().contains("(whatsapp") }));
     }
@@ -857,6 +892,19 @@ fn search_field(elements: &[Element], address: bool) -> Option<Element> {
         .filter(|e| e.name.to_lowercase().contains("search") && is_address_bar_name(&e.name) == address)
         .min_by_key(|e| (e.rect.0, e.rect.1))
         .cloned()
+}
+
+/// The message to send: what was said, or the clipboard when the words only point at it ("the message
+/// I copied", owner 2026-12-17). Read now, so a later copy does not change what was asked for.
+fn message_text(said: String) -> Result<String, String> {
+    if !refers_to_clipboard(&said) {
+        return Ok(said);
+    }
+    #[cfg(windows)]
+    let copied = oasis_win::wispr::clipboard_text_settled();
+    #[cfg(not(windows))]
+    let copied: Option<String> = None;
+    copied.map(|t| t.trim_end().to_string()).filter(|t| !t.is_empty()).ok_or_else(|| "nothing to send: the clipboard holds no text.".into())
 }
 
 /// Focus a text box for typing and log how; an error when it left the window.
@@ -1630,7 +1678,16 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
     // 9. Type, and the box must read the words.
     alive()?;
     to_front();
-    send_text(&text).map_err(|e| format!("could not type the message: {e:?}"))?;
+    // The clipboard still holds it (a copied message): paste, which is instant and keeps its line
+    // breaks. Typing a line break would press Enter and send half of it, so it never types one.
+    if oasis_win::clipboard::get_text().is_some_and(|c| c.trim_end() == text) {
+        tap(0x56, true)?;
+        steps.push("9 pasted from the clipboard".into());
+    } else if text.lines().count() > 1 {
+        return Err("the clipboard changed before it could be pasted; nothing typed.".into());
+    } else {
+        send_text(&text).map_err(|e| format!("could not type the message: {e:?}"))?;
+    }
     let want = box_text(&text);
     let after = until(Duration::from_millis(1500), &|e| message_box(e, &chat).is_some_and(|i| draft(&e[i]).is_none_or(|t| t == want)));
     match after.as_ref().and_then(|e| message_box(e, &chat).and_then(|i| draft(&e[i]))) {
@@ -1803,6 +1860,45 @@ mod tests {
         let p = dir.join("log.jsonl");
         std::fs::write(&p, text).unwrap();
         p
+    }
+
+    /// A models folder of this test only: D1-Omni, the runtime, a record, and a note of the owner's.
+    fn models_dir_with_d1(name: &str, polish: bool) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("oasis-sc-remove-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir); // only this test's own folder, named with its process id
+        for sub in ["llm/d1-omni", "runtime/llama-vulkan"] {
+            std::fs::create_dir_all(dir.join(sub)).unwrap();
+        }
+        for file in ["llm/d1-omni/d1-omni-600M-Q8_0.gguf", "llm/d1-omni/LICENSE", "llm/d1-omni/NOTICE", "llm/d1-omni/my-own-note.txt", "runtime/llama-vulkan/llama-server.exe"] {
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        if polish {
+            std::fs::create_dir_all(dir.join("llm/s1-mini")).unwrap();
+        }
+        let record = oasis_core::voice::models::screen_files().map(|f| format!(r#"{{"path":"{}","sha256":"{}","unzip":{}}}"#, f.path, f.sha256, f.unzip)).collect::<Vec<_>>();
+        std::fs::write(dir.join("installed.json"), format!("[{}]", record.join(","))).unwrap();
+        dir
+    }
+
+    #[test]
+    fn deleting_the_model_keeps_the_runtime_only_for_the_polish_model_and_the_owners_own_files() {
+        let with_polish = models_dir_with_d1("polish", true);
+        remove_model(&with_polish).unwrap();
+        assert!(!with_polish.join("llm/d1-omni/d1-omni-600M-Q8_0.gguf").exists());
+        assert!(!with_polish.join("llm/d1-omni/LICENSE").exists());
+        assert!(with_polish.join("llm/d1-omni/my-own-note.txt").is_file(), "not the app's file: stays, and so does its folder");
+        assert!(with_polish.join("runtime/llama-vulkan/llama-server.exe").is_file(), "the polish model shares the runtime");
+        assert!(!std::fs::read_to_string(with_polish.join("installed.json")).unwrap().contains("d1-omni"), "forgotten in the record");
+        remove_model(&with_polish).unwrap(); // nothing left to delete is not an error
+        let _ = std::fs::remove_dir_all(&with_polish);
+
+        let alone = models_dir_with_d1("alone", false);
+        std::fs::remove_file(alone.join("llm/d1-omni/my-own-note.txt")).unwrap();
+        remove_model(&alone).unwrap();
+        assert!(!alone.join("llm/d1-omni").exists(), "an empty folder goes");
+        assert!(!alone.join("runtime/llama-vulkan").exists(), "nothing else uses the runtime");
+        assert_eq!(std::fs::read_to_string(alone.join("installed.json")).unwrap().trim_matches(['[', ']', '\n', ' ']), "");
+        let _ = std::fs::remove_dir_all(&alone);
     }
 
     #[test]

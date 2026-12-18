@@ -29,8 +29,13 @@ pub enum Group {
     SpeechLight,
     /// Parakeet TDT 0.6b v2 (BALANCED, QUALITY).
     SpeechBalanced,
-    /// S1-mini and the llama.cpp Vulkan runtime (QUALITY).
+    /// S1-mini (QUALITY).
     Polish,
+    /// The llama.cpp Vulkan runtime: polish (QUALITY) and screen control both run on it.
+    Runtime,
+    /// D1-Omni, for screen control. Not part of a voice set: downloaded when the user turns screen
+    /// control on ([`screen_files`]).
+    Screen,
     /// Silero VAD (every set); downloaded from the k2-fsa release, see [`VAD_URL`] (owner 2026-12-17).
     Vad,
 }
@@ -45,7 +50,7 @@ impl Group {
         self == Group::Vad
             || matches!(
             (self, set),
-            (Group::SpeechLight, ModelSet::Light) | (Group::SpeechBalanced, ModelSet::Balanced | ModelSet::Quality) | (Group::Polish, ModelSet::Quality)
+            (Group::SpeechLight, ModelSet::Light) | (Group::SpeechBalanced, ModelSet::Balanced | ModelSet::Quality) | (Group::Polish | Group::Runtime, ModelSet::Quality)
         )
     }
 }
@@ -53,6 +58,11 @@ impl Group {
 /// The files `set` needs, in download order.
 pub fn files_for(set: ModelSet) -> impl Iterator<Item = &'static ModelFile> {
     FILES.iter().filter(move |f| f.group.in_set(set))
+}
+
+/// The files screen control needs: D1-Omni and the runtime it runs on.
+pub fn screen_files() -> impl Iterator<Item = &'static ModelFile> {
+    FILES.iter().filter(|f| matches!(f.group, Group::Screen | Group::Runtime))
 }
 
 /// Where `file` is downloaded from.
@@ -99,5 +109,15 @@ mod tests {
             assert_eq!(files_for(set).any(|f| f.group == Group::Polish), set == ModelSet::Quality, "{set:?}");
         }
         assert!(files_for(ModelSet::Quality).any(|f| f.unzip), "the runtime is a zip");
+    }
+
+    #[test]
+    fn screen_control_has_its_model_and_the_runtime_but_no_voice_set_carries_the_model() {
+        assert!(screen_files().any(|f| f.path == "llm/d1-omni/d1-omni-600M-Q8_0.gguf"));
+        assert!(screen_files().any(|f| f.path == "runtime/llama-vulkan" && f.unzip), "the runtime server");
+        assert!(screen_files().any(|f| f.path.ends_with("/LICENSE") && f.path.starts_with("llm/d1-omni/")), "the licence goes with the model");
+        for set in [ModelSet::Light, ModelSet::Balanced, ModelSet::Quality] {
+            assert!(!files_for(set).any(|f| f.group == Group::Screen), "{set:?}");
+        }
     }
 }
