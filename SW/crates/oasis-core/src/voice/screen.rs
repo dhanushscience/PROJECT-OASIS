@@ -341,6 +341,165 @@ pub fn position(phrase: &str) -> Option<i32> {
         .then_some(place)
 }
 
+/// What an ordinal request counts: "first link", "option 3", "the last button".
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Link,
+    Option,
+    Button,
+    Tab,
+    Any,
+}
+
+const NUMBER_WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
+const ORDINAL_WORDS: [&str; 10] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
+
+/// One word as a place, counted from 0 (last = -1): "third", "3rd", "3", "three", "last".
+fn place_of(w: &str) -> Option<i32> {
+    if w == "last" {
+        return Some(-1);
+    }
+    let n = ORDINAL_WORDS.iter().position(|o| *o == w).or_else(|| NUMBER_WORDS.iter().position(|o| *o == w)).map(|i| i + 1).or_else(|| {
+        let digits = w.trim_end_matches(|c: char| c.is_alphabetic());
+        let tail = &w[digits.len()..];
+        (["", "st", "nd", "rd", "th"].contains(&tail)).then(|| digits.parse::<usize>().ok()).flatten()
+    })?;
+    (1..=99).contains(&n).then(|| n as i32 - 1)
+}
+
+/// A spoken place and kind ("click on the first link", "open the third result", "select option 3",
+/// "click the last button", "click link number 2"). The whole phrase must be the verb, the place and
+/// the kind, so a name that holds "first" ("go to First Source") is left to the name match. A cheap
+/// word check, run before the name match.
+pub fn ordinal_request(phrase: &str) -> Option<(i32, Kind)> {
+    let all = words(phrase);
+    let start = all.iter().take_while(|w| FILLERS.contains(&w.as_str())).count();
+    let rest = all[start..].join(" ");
+    let lead = VERBS.iter().filter(|l| rest == **l || rest.starts_with(&format!("{l} "))).map(|l| l.split(' ').count()).max()?;
+    let (mut place, mut kind, mut one, mut marked) = (None, None, false, false);
+    for w in &all[start + lead..] {
+        let k = match w.as_str() {
+            "on" | "the" | "a" | "an" | "to" | "of" | "this" | "that" | "please" => continue,
+            "number" | "no" | "num" => {
+                marked = true;
+                continue;
+            }
+            "link" | "links" | "hyperlink" | "result" | "results" => Kind::Link,
+            "option" | "options" | "choice" => Kind::Option,
+            "button" => Kind::Button,
+            "tab" => Kind::Tab,
+            "item" | "entry" | "row" => Kind::Any,
+            "one" => {
+                one = true;
+                continue;
+            }
+            other => {
+                if place.replace(place_of(other)?).is_some() {
+                    return None;
+                }
+                continue;
+            }
+        };
+        if kind.replace(k).is_some() {
+            return None;
+        }
+        // "the first link on the home screen", "… when the search appears": the rest only says where.
+        if place.is_some() {
+            break;
+        }
+    }
+    // "one" is the place only when nothing else is ("link number one"); else it is "the first one".
+    if one {
+        if place.is_none() && (kind.is_some() || marked) {
+            place = Some(0);
+        } else {
+            kind.get_or_insert(Kind::Any);
+        }
+    }
+    Some((place?, kind.unwrap_or(Kind::Any)))
+}
+
+/// A link that reads as a page's or result's title, not a menu word or a logo.
+fn title_like(name: &str) -> bool {
+    let n = name.trim();
+    let lower = n.to_lowercase();
+    // Page furniture, not content: the hidden "Skip to main content" link for keyboards (owner
+    // 2026-12-18: "first link" pressed it on a Google results page), the logo, help links.
+    const FURNITURE: [&str; 7] = ["go to ", "skip to ", "skip navigation", "jump to ", "accessibility", "learn more about", "send feedback"];
+    n.split_whitespace().count() >= 3 && n.chars().count() >= 20 && !FURNITURE.iter().any(|f| lower.starts_with(f))
+}
+
+/// The element for an ordinal request, in reading order (top to bottom, then left to right; rows
+/// within 10 px are one row). Only named, on-screen controls; links also need a real size. In a page
+/// (a Document in the window) only controls inside the page count, not the toolbar above it. `Err`:
+/// the words to tell the user.
+pub fn pick_ordinal(elements: &[Element], pos: i32, kind: Kind) -> Result<usize, String> {
+    const OPTION: &[&str] = &["ListItem", "DataItem", "TreeItem", "RadioButton", "MenuItem", "TabItem"];
+    let page = elements.iter().filter(|e| e.role == "Document" && e.visible()).max_by_key(|e| (e.rect.2 - e.rect.0) * (e.rect.3 - e.rect.1)).map(|e| e.rect);
+    let choose = |roles: &[&str]| -> Vec<usize> {
+        let mut found: Vec<usize> = (0..elements.len())
+            .filter(|&i| {
+                let e = &elements[i];
+                let (w, h) = (e.rect.2 - e.rect.0, e.rect.3 - e.rect.1);
+                roles.contains(&e.role.as_str())
+                    && e.visible()
+                    && !e.name.trim().is_empty()
+                    && (kind != Kind::Link || (w >= 8 && h >= 8))
+                    && (kind == Kind::Tab || page.is_none_or(|p| e.rect.1 >= p.1 && e.rect.1 < p.3))
+            })
+            .collect();
+        found.sort_by_key(|&i| (elements[i].rect.1, elements[i].rect.0));
+        // Rows: each element joins the row of the first one within 10 px above it.
+        let mut rows: Vec<(i32, Vec<usize>)> = Vec::new();
+        for i in found {
+            let top = elements[i].rect.1;
+            match rows.last_mut().filter(|(t, _)| top - *t <= 10) {
+                Some((_, row)) => row.push(i),
+                None => rows.push((top, vec![i])),
+            }
+        }
+        rows.into_iter().flat_map(|(_, mut row)| {
+            row.sort_by_key(|&i| elements[i].rect.0);
+            row
+        }).collect()
+    };
+    let mut list = match kind {
+        // A result's title before the logo and short menu links ("Go to Google Home", "Images"):
+        // owner 2026-12-18, "open the first link" on a Google results page.
+        Kind::Link => {
+            let all = choose(&["Hyperlink"]);
+            let titles: Vec<usize> = all.iter().copied().filter(|&i| title_like(&elements[i].name)).collect();
+            if titles.is_empty() { all } else { titles }
+        }
+        Kind::Option => choose(OPTION),
+        Kind::Button => choose(&["Button", "SplitButton"]),
+        Kind::Tab => choose(&["TabItem"]),
+        Kind::Any => choose(LIST_ROLES),
+    };
+    // A mail or file list has no links; a plain "one" with no list takes any control.
+    if list.is_empty() && matches!(kind, Kind::Link | Kind::Any) {
+        list = choose(LIST_ROLES);
+        if list.is_empty() {
+            list = choose(&["Hyperlink", "Button", "ListItem", "MenuItem", "TabItem", "RadioButton", "CheckBox", "SplitButton"]);
+        }
+    }
+    let at = if pos < 0 { list.len().checked_sub(1) } else { Some(pos as usize) };
+    at.and_then(|a| list.get(a).copied()).ok_or_else(|| {
+        let noun = match kind {
+            Kind::Link => "link",
+            Kind::Option => "option",
+            Kind::Button => "button",
+            Kind::Tab => "tab",
+            Kind::Any => "item",
+        };
+        match ORDINAL_WORDS.get(pos.max(0) as usize).filter(|_| pos >= 0) {
+            Some(o) => format!("There is no {o} {noun} here."),
+            None if pos < 0 => format!("There is no {noun} here."),
+            None => format!("There is no {noun} number {} here.", pos + 1),
+        }
+    })
+}
+
 /// The words to search for: what follows "search", "search for" or "find".
 pub fn search_text(phrase: &str) -> Option<String> {
     let lower = phrase.to_lowercase();
@@ -555,7 +714,9 @@ pub fn message_box(elements: &[Element], chat: &str) -> Option<usize> {
         let name = e.name.trim();
         roles_for("type").contains(&e.role.as_str())
             && name.to_lowercase().starts_with(LEAD)
-            && name.get(LEAD.len()..).is_some_and(|open| same_chat(open, chat))
+            // A group's box says "Type a message to group NAME" (owner 2026-12-18: the group chat
+            // opened, but was taken as not open, and nothing was typed).
+            && name.get(LEAD.len()..).is_some_and(|open| same_chat(open, chat) || open.get(..6).is_some_and(|g| g.eq_ignore_ascii_case("group ")) && same_chat(&open[6..], chat))
     })
 }
 
@@ -693,7 +854,15 @@ fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
     {
         who = who[lead.len()..].trim();
     }
-    (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who.to_string(), text.to_string()))
+    // "the WhatsApp group Whatif", "Kaver on WhatsApp": the app's name is not part of the chat's
+    // (owner 2026-12-18: WhatsApp was searched for "WhatsApp Whatif").
+    let kept: Vec<&str> = who.split_whitespace().filter(|w| !w.trim_matches(|c: char| !c.is_alphanumeric()).eq_ignore_ascii_case("whatsapp")).collect();
+    let kept = match kept.as_slice() {
+        [rest @ .., last] if !rest.is_empty() && matches!(last.to_lowercase().as_str(), "on" | "in" | "via") => rest.join(" "),
+        all => all.join(" "),
+    };
+    let who = if kept.is_empty() { who.to_string() } else { kept };
+    (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who, text.to_string()))
 }
 
 /// A click on this asks first (design §7).
@@ -880,6 +1049,81 @@ mod tests {
         assert_eq!(nth_item(&e, 7), None);
     }
 
+    fn at(name: &str, role: &str, l: i32, t: i32, r: i32, b: i32) -> Element {
+        Element { name: name.into(), role: role.into(), rect: (l, t, r, b), ..Default::default() }
+    }
+
+    fn browser() -> Vec<Element> {
+        vec![
+            at("Back", "Button", 10, 10, 40, 40),
+            at("Reload", "Button", 50, 10, 80, 40),
+            at("Search tab", "TabItem", 100, 0, 300, 30),
+            at("Address bar", "Edit", 100, 45, 700, 70),
+            at("Bookmarks", "Hyperlink", 710, 45, 800, 70),
+            at("Page", "Document", 0, 100, 1000, 900),
+            at("", "Hyperlink", 10, 120, 100, 140),
+            at("Tiny", "Hyperlink", 10, 125, 12, 127),
+            at("Second result", "Hyperlink", 10, 300, 300, 330),
+            at("First result", "Hyperlink", 10, 200, 300, 230),
+            at("Third result", "Hyperlink", 10, 400, 300, 430),
+            at("Sign in", "Button", 900, 200, 980, 230),
+        ]
+    }
+
+    #[test]
+    fn ordinal_phrases_as_speech_to_text_gives_them() {
+        assert_eq!(ordinal_request("Click on the first link."), Some((0, Kind::Link)));
+        assert_eq!(ordinal_request("Click on the first link on the home screen."), Some((0, Kind::Link)));
+        assert_eq!(ordinal_request("click the first link when the Google search appears"), Some((0, Kind::Link)));
+        assert_eq!(ordinal_request("click the first option"), Some((0, Kind::Option)));
+        assert_eq!(ordinal_request("Click on the second result."), Some((1, Kind::Link)));
+        assert_eq!(ordinal_request("Open the third link"), Some((2, Kind::Link)));
+        assert_eq!(ordinal_request("click the last button"), Some((-1, Kind::Button)));
+        assert_eq!(ordinal_request("click on link number 2"), Some((1, Kind::Link)));
+        assert_eq!(ordinal_request("click option 3"), Some((2, Kind::Option)));
+        assert_eq!(ordinal_request("select the first one"), Some((0, Kind::Any)));
+        assert_eq!(ordinal_request("click the 2nd tab"), Some((1, Kind::Tab)));
+        assert_eq!(ordinal_request("click link number one"), Some((0, Kind::Link)));
+        assert_eq!(ordinal_request("please click on number two"), Some((1, Kind::Any)));
+        assert_eq!(ordinal_request("go to First Source via Superset"), None);
+        assert_eq!(ordinal_request("click on the first name"), None);
+        assert_eq!(ordinal_request("click on the invoice"), None);
+        assert_eq!(ordinal_request("the first link"), None);
+    }
+
+    #[test]
+    fn first_link_skips_the_toolbar_and_empty_or_tiny_links() {
+        let e = browser();
+        assert_eq!(e[pick_ordinal(&e, 0, Kind::Link).unwrap()].name, "First result");
+        // Chrome on a screen left of the main one (negative x), Google's logo link before the results.
+        let at = |name: &str, role: &str, x: i32, y: i32, w: i32, h: i32| Element { name: name.into(), role: role.into(), rect: (x, y, x + w, y + h), ..Default::default() };
+        let g = vec![
+            at("free fall github - Google Search", "Document", -1366, 87, 1366, 633),
+            at("Skip to main content", "Hyperlink", -1355, 145, 110, 44),
+            at("Go to Google Home", "Hyperlink", -1348, 124, 27, 29),
+            at("GitHub", "Hyperlink", -1192, 126, 83, 20),
+            at("A 100% FREE Open Source Alternative to OpenAI Skydive", "Hyperlink", -1073, 502, 485, 83),
+            at("$0 OpenAI Skydive Clone Runs 736ms Two-Brain AI", "Hyperlink", -1073, 662, 485, 66),
+        ];
+        assert_eq!(g[pick_ordinal(&g, 0, Kind::Link).unwrap()].name, "A 100% FREE Open Source Alternative to OpenAI Skydive");
+        assert_eq!(g[pick_ordinal(&g, 1, Kind::Link).unwrap()].name, "$0 OpenAI Skydive Clone Runs 736ms Two-Brain AI");
+        assert_eq!(e[pick_ordinal(&e, 1, Kind::Link).unwrap()].name, "Second result");
+        assert_eq!(e[pick_ordinal(&e, -1, Kind::Link).unwrap()].name, "Third result");
+        assert_eq!(pick_ordinal(&e, 3, Kind::Link).unwrap_err(), "There is no fourth link here.");
+        assert_eq!(e[pick_ordinal(&e, 0, Kind::Button).unwrap()].name, "Sign in");
+        assert_eq!(e[pick_ordinal(&e, 0, Kind::Tab).unwrap()].name, "Search tab");
+        assert_eq!(pick_ordinal(&e, 0, Kind::Option).unwrap_err(), "There is no first option here.");
+    }
+
+    #[test]
+    fn rows_read_left_to_right_and_a_list_answers_to_result() {
+        let e = vec![at("B", "Hyperlink", 200, 104, 300, 130), at("A", "Hyperlink", 10, 100, 100, 126), at("C", "Hyperlink", 10, 200, 100, 226)];
+        assert_eq!(e[pick_ordinal(&e, 0, Kind::Link).unwrap()].name, "A");
+        assert_eq!(e[pick_ordinal(&e, 1, Kind::Link).unwrap()].name, "B");
+        let m = inbox();
+        assert_eq!(m[pick_ordinal(&m, 1, Kind::Link).unwrap()].name, "Lunch on Friday? - Sarah Chen");
+    }
+
     #[test]
     fn next_and_previous_move_from_the_last_click_or_the_selection() {
         let mut e = inbox();
@@ -922,6 +1166,8 @@ mod tests {
         let e = vec![el("Type a message to 24k GOLD 🪙", "Edit", 690)];
         assert_eq!(message_box(&e, "24k GOLD"), Some(0));
         assert_eq!(message_box(&e, "Mahesh"), None);
+        let g = [Element { name: "Type a message to group WHAT IF ?".into(), role: "Edit".into(), rect: (0, 0, 10, 10), ..Default::default() }];
+        assert_eq!(message_box(&g, "WHAT IF ?"), Some(0));
         let mut b = e[0].clone();
         assert_eq!(draft(&b), None);
         b.value = Some(" 
@@ -972,6 +1218,9 @@ mod tests {
         assert_eq!(message_parts("write a message to my friend Kaver saying I will be late."), Some(("Kaver".into(), "I will be late".into())));
         assert_eq!(message_parts("Send a message to Mahesh Sir that I am on the way"), Some(("Mahesh Sir".into(), "I am on the way".into())));
         assert_eq!(message_parts("message Danush"), Some(("Danush".into(), String::new())));
+        assert_eq!(message_parts("Send a message to the WhatsApp group Whatif, saying, \"Hey guys, OASIS is ready.\""), Some(("group Whatif".into(), "Hey guys, OASIS is ready".into())));
+        assert_eq!(message_parts("Send a message to Kaver on WhatsApp saying hi"), Some(("Kaver".into(), "hi".into())));
+        assert_eq!(message_parts("Send a WhatsApp message to Kaver saying hi"), Some(("Kaver".into(), "hi".into())));
         assert_eq!(message_parts("write a message to"), None);
         assert_eq!(message_parts("Send a message to Danos saying, Hey, I guess Project OSIS is working well."), Some(("Danos".into(), "Hey, I guess Project OSIS is working well".into())));
         assert_eq!(message_parts("Send a message to Danos, saying hi"), Some(("Danos".into(), "hi".into())));

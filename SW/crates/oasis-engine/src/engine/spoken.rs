@@ -129,11 +129,22 @@ pub(super) fn handle_heard(
             return None;
         }
     }
+    #[cfg(windows)]
+    if let Some(c) = crate::screen_control::planner::control(&heard.text) {
+        if c == oasis_core::voice::planner::Control::Stop {
+            ctx.shared.emit(EngineEvent::GoalStep { text: String::new(), state: "done".into() });
+        }
+        return None;
+    }
     // "Achieve …", "goal …": always a goal for the bigger model.
     if let Some(goal) = oasis_core::voice::planner::said_goal(&heard.text) {
         if !start_goal(ctx, &heard.text, &goal) {
             ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: "Goals need a bigger model: Settings › Screen control › Goals.".into() });
         }
+        return None;
+    }
+    // Without a bigger model this falls through to the normal way.
+    if oasis_core::voice::planner::errand(&heard.text) && start_goal(ctx, &heard.text, &heard.text) {
         return None;
     }
     let voice = VoiceSettings::from(ctx.settings);
@@ -523,8 +534,10 @@ fn start_goal(ctx: &SpokenContext<'_>, heard: &str, goal: &str) -> bool {
         let asker: crate::screen_control::Asker = Box::new(move |id, question| {
             let _ = inbox.send(crate::inbox::Input::ScreenAsk { id, question });
         });
+        let shared = Arc::clone(ctx.shared);
+        let show: crate::screen_control::planner::Show = Box::new(move |text: String, state: &'static str| shared.emit(EngineEvent::GoalStep { text, state: state.into() }));
         let model = setup.model.clone();
-        if !crate::screen_control::planner::start(ctx.shared.paths.screen_control_log(), goal.to_string(), setup, act, say, asker) {
+        if !crate::screen_control::planner::start(ctx.shared.paths.screen_control_log(), goal.to_string(), setup, act, say, show, asker) {
             return false;
         }
         ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.to_string(), label: format!("Goal · {model}"), outcome: "ran".into(), detail: String::new() });

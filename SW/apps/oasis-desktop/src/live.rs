@@ -1,20 +1,37 @@
 //! Live mode's character (owner 2026-12-16): a small OASIS face at the top middle of the screen the
-//! pointer is on, shown while live mode is on, with an animation for each phase (listening, hearing,
-//! thinking, working, asking). The page is `ui/live.html`; it draws itself from the `engine-event`
-//! broadcast. It never takes focus and lets every click through. At the top, so it never covers the
-//! questions and notes at the bottom middle.
+//! pointer is on, shown while live mode is on or a goal runs, with an animation for each phase
+//! (listening, hearing, thinking, working, asking). The page is `ui/live.html`; it draws itself from
+//! the `engine-event` broadcast. It never takes focus. At the top, so it never covers the questions
+//! and notes at the bottom middle. Owner 2026-12-18: it can be dragged anywhere (a double-click puts
+//! it back in the middle), and while a goal runs it has Pause / Continue and Stop.
 
-use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WebviewWindowBuilder};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Runtime, WebviewUrl, WebviewWindowBuilder};
 
 pub const LABEL: &str = "live";
-/// The window in logical units: the face, the word beside it, and room for the shadow.
-const SIZE: (f64, f64) = (210.0, 72.0);
+/// The window's first size in logical units; the page then fits it to the pill (`live_fit`), so the
+/// clear area around the pill covers as little of the screen as can be.
+const SIZE: (f64, f64) = (240.0, 72.0);
 /// Gap between the top of the work area and the window.
 const TOP: f64 = 6.0;
 
+static LIVE: AtomicBool = AtomicBool::new(false);
+static GOAL: AtomicBool = AtomicBool::new(false);
+/// The window's size now, logical.
+static FIT: Mutex<(f64, f64)> = Mutex::new(SIZE);
+/// Where OASIS last put it, and where the user dragged it (kept until a double-click).
+static PLACED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+static DRAGGED: Mutex<Option<(i32, i32)>> = Mutex::new(None);
+
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Create the window, hidden.
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    let window = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("live.html".into()))
+    WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("live.html".into()))
         .title("OASIS Live")
         .inner_size(SIZE.0, SIZE.1)
         .decorations(false)
@@ -27,35 +44,106 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         .focused(false)
         .visible(false)
         .build()?;
-    window.set_ignore_cursor_events(true)
+    Ok(())
 }
 
-/// Show it at the top middle while live mode is on, hide it when it goes off.
+/// Show it while live mode is on or a goal runs, hide it otherwise.
 pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::EngineEvent) {
-    let oasis_engine::EngineEvent::Live { phase, .. } = event else { return };
+    match event {
+        oasis_engine::EngineEvent::Live { phase, .. } => LIVE.store(phase != "off", Ordering::Relaxed),
+        oasis_engine::EngineEvent::GoalStep { text, .. } => GOAL.store(!text.is_empty(), Ordering::Relaxed),
+        _ => return,
+    }
     let Some(window) = app.get_webview_window(LABEL) else { return };
-    if phase == "off" {
+    // Its changing words must not count as a screen change, nor be in the pictures a goal sends.
+    let _ = window.set_content_protected(GOAL.load(Ordering::Relaxed));
+    if !LIVE.load(Ordering::Relaxed) && !GOAL.load(Ordering::Relaxed) {
         let _ = window.hide();
         return;
     }
-    let _ = place(app, &window);
+    if !window.is_visible().unwrap_or(false) {
+        let _ = place(app, &window);
+    }
     let _ = crate::hud::show_quiet(&window);
+}
+
+/// The window moved: by OASIS, or dragged by the user (then it stays there).
+pub fn on_moved(at: PhysicalPosition<i32>) {
+    if *lock(&PLACED) != Some((at.x, at.y)) {
+        *lock(&DRAGGED) = Some((at.x, at.y));
+    }
+}
+
+/// The page's pill changed size: fit the window to it (logical units).
+#[tauri::command]
+pub fn live_fit(app: AppHandle, width: f64, height: f64) {
+    *lock(&FIT) = (width.clamp(80.0, 900.0), height.clamp(40.0, 200.0));
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = place(&app, &window);
+    }
+}
+
+/// Double-click: back to the top middle.
+#[tauri::command]
+pub fn live_center(app: AppHandle) {
+    *lock(&DRAGGED) = None;
+    if let Some(window) = app.get_webview_window(LABEL) {
+        let _ = place(&app, &window);
+    }
+}
+
+/// The pill's buttons: `stop`, `pause` or `continue` the running goal.
+#[tauri::command]
+pub fn goal_control(app: AppHandle, what: String) {
+    #[cfg(windows)]
+    {
+        use oasis_engine::screen_control::planner;
+        match what.as_str() {
+            "stop" => {
+                planner::stop();
+                let done = oasis_engine::EngineEvent::GoalStep { text: String::new(), state: "done".into() };
+                on_engine_event(&app, &done);
+                let _ = app.emit("engine-event", &done);
+            }
+            "pause" => planner::pause(),
+            _ => planner::resume(),
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (app, what);
 }
 
 fn place<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     #[cfg(windows)]
     {
+        let (w, h) = *lock(&FIT);
         let monitors = oasis_win::desktop::monitors();
-        let at = oasis_win::desktop::cursor_monitor();
+        let dragged = *lock(&DRAGGED);
+        // A dragged pill stays on its screen; otherwise the screen the pointer is on.
+        let at = match dragged {
+            Some((x, y)) => monitors.iter().find(|m| x >= m.bounds.left && x < m.bounds.right && y >= m.bounds.top && y < m.bounds.bottom).map(|m| m.handle),
+            None => oasis_win::desktop::cursor_monitor(),
+        };
         let Some(screen) = monitors.iter().find(|m| Some(m.handle) == at).or_else(|| monitors.iter().find(|m| m.primary)) else { return Ok(()) };
         let scale = app
             .available_monitors()?
             .iter()
             .find(|m| (m.position().x, m.position().y) == (screen.bounds.left, screen.bounds.top))
             .map_or(1.0, |m| m.scale_factor());
-        let (pw, ph) = ((SIZE.0 * scale).round() as i32, (SIZE.1 * scale).round() as i32);
+        let (pw, ph) = ((w * scale).round() as i32, (h * scale).round() as i32);
         let work = screen.work;
-        let (x, y) = (work.left + (work.right - work.left - pw) / 2, work.top + (TOP * scale).round() as i32);
+        let (x, y) = match dragged {
+            // Kept centred on where it was dragged, as its width changes.
+            Some((x, y)) => {
+                let old = window.outer_size().map_or(pw, |s| s.width as i32);
+                (x + (old - pw) / 2, y)
+            }
+            None => (work.left + (work.right - work.left - pw) / 2, work.top + (TOP * scale).round() as i32),
+        };
+        *lock(&PLACED) = Some((x, y));
+        if dragged.is_some() {
+            *lock(&DRAGGED) = Some((x, y));
+        }
         // Position, size, position: a window that crosses to a screen with another scale is resized by Windows.
         window.set_position(PhysicalPosition::new(x, y))?;
         window.set_size(PhysicalSize::new(pw as u32, ph as u32))?;

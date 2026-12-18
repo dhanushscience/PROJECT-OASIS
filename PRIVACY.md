@@ -78,7 +78,8 @@ None of these carry the three numbers, and none involve me receiving anything fr
 - **Optional bigger model for goals.** Only if you add your own key for a provider (for example
   Anthropic, OpenAI, Google Gemini, Mistral AI, xAI, Groq, OpenRouter or Together AI). Then the goal
   you said, and the names of the buttons and fields in the window in front, go from your PC straight
-  to that provider, under its policy and not mine. Never a screenshot. With Ollama or LM Studio the
+  to that provider, under its policy and not mine. While "Screen pictures" is on (you can turn it
+  off), a picture of the window in front goes with it when the screen changed. With Ollama or LM Studio the
   model runs on your own PC and nothing leaves it.
 
 Names and logos of these services, here and on the OASIS website, belong to their owners. They are

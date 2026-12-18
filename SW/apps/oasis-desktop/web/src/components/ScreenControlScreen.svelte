@@ -1,4 +1,5 @@
 <script>
+  import { sure } from '../confirm.svelte.js';
   // Screen control. `status`: the state and the switch, beside the section title. `home`: what to say and
   // what it did lately, in the main window. `settings`: every switch, the safety rules and the model, in
   // Settings › Screen control.
@@ -48,6 +49,16 @@
   const { invoke } = window.__TAURI__?.core ?? { invoke: async () => { throw new Error('Not running inside OASIS.'); } };
   const f = (/** @type {string} */ id) => screen.fields[id];
   const goals = $derived(f('screen.planner')?.value === 'provider');
+
+  // Pictures leave the PC, so turning them on is asked first.
+  const askPictures = () => sure({ title: 'Send screen pictures?', body: 'While a goal runs, pictures of the window in front go from this PC to your provider. They can show private data. A new picture is sent only when the screen changed.', yes: 'Send pictures', keep: 'Do not send', tone: 'go' });
+  async function setPictures(/** @type {boolean} */ on) {
+    setScreen('screen.provider_images', on && (await askPictures()));
+  }
+  async function setPlanner(/** @type {string} */ v) {
+    await setScreen('screen.planner', v);
+    if (v === 'provider' && f('screen.provider_images')?.value && !(await askPictures())) setScreen('screen.provider_images', false);
+  }
   const provider = $derived(String(f('screen.provider')?.value ?? 'openai'));
   const local = $derived(provider === 'ollama' || provider === 'lmstudio');
   let keySaved = $state(false);
@@ -224,7 +235,7 @@
         <div class="srow">
           <Ico n="sparkle" />
           <div class="rtext"><div class="rname">{f('screen.planner').label}</div><div class="hint">{f('screen.planner').hint}</div></div>
-          <div class="ctl sel"><Select value={f('screen.planner').value} options={f('screen.planner').options ?? []} label="Goals" onchange={(v) => setScreen('screen.planner', v)} /></div>
+          <div class="ctl sel"><Select value={f('screen.planner').value} options={f('screen.planner').options ?? []} label="Goals" onchange={setPlanner} /></div>
         </div>
       {/if}
       {#if goals}
@@ -233,6 +244,13 @@
           <div class="rtext"><div class="rname">Provider</div><div class="hint">{f('screen.provider')?.hint}</div></div>
           <div class="ctl sel"><Select value={provider} options={f('screen.provider')?.options ?? []} label="Provider" onchange={(v) => setScreen('screen.provider', v)} /></div>
         </div>
+        {#if f('screen.provider_images')}
+          <div class="srow">
+            <Ico n="eye" />
+            <div class="rtext"><div class="rname">{f('screen.provider_images').label}</div><div class="hint">{f('screen.provider_images').hint}</div></div>
+            <Switch checked={!!f('screen.provider_images').value} label="Screen pictures" onchange={setPictures} />
+          </div>
+        {/if}
         {#if provider === 'custom'}
           <div class="srow">
             <Ico n="link" />

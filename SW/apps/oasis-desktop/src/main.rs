@@ -386,6 +386,9 @@ fn main() {
             status,
             started_after_crash,
             profiles::settings_view,
+            live::live_fit,
+            live::live_center,
+            live::goal_control,
             profiles::save_button,
             profiles::set_typing,
             profiles::press_button,
@@ -607,6 +610,7 @@ fn main() {
                 api.prevent_close();
                 let _ = window.hide();
             }
+            WindowEvent::Moved(at) if window.label() == live::LABEL => live::on_moved(*at),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
                 fit_zoom(window.app_handle())
             }

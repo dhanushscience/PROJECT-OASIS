@@ -171,6 +171,16 @@ pub fn monitors() -> Vec<Monitor> {
 /// Where a window is, or `None` if it has gone. `visible` is the frame the user sees (outer minus
 /// the invisible resize border); it falls back to `outer` when DWM cannot say.
 #[allow(unsafe_code)]
+pub fn window_rect(window: WindowId) -> Option<(i32, i32, i32, i32)> {
+    per_monitor(|| {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        // SAFETY: a valid out-pointer; a handle that has gone makes the call fail.
+        (unsafe { GetWindowRect(window.0 as HWND, &mut r) } != 0).then_some((r.left, r.top, r.right, r.bottom))
+    })
+}
+
+/// Where the window is, for saving a layout.
+#[allow(unsafe_code)]
 pub fn read(handle: i64) -> Option<Placement> {
     let hwnd = handle as HWND;
     per_monitor(|| {

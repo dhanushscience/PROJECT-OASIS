@@ -24,17 +24,27 @@
   html, body { margin: 0; height: 100%; background: transparent; overflow: hidden;
     font-family: "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
   body { display: flex; align-items: flex-start; justify-content: center; padding-top: 4px; box-sizing: border-box; }
+  #bar { cursor: grab; }
+  #bar:active { cursor: grabbing; }
 
   #bar { box-sizing: border-box; height: 52px; padding: 0 16px 0 6px; border-radius: 999px;
     display: flex; align-items: center; gap: 10px; background: var(--face); border: var(--edge); box-shadow: var(--lift);
     animation: drop .25s var(--ease); transition: border-color .2s var(--ease); }
   @keyframes drop { from { opacity: 0; transform: translateY(-8px) scale(.96); } }
   #word { font-size: 13px; font-weight: 600; color: var(--ink); white-space: nowrap; }
-  #word small { display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
+  #word small { max-width: 340px; overflow: hidden; text-overflow: ellipsis; display: block; font-size: 10.5px; font-weight: 500; color: var(--muted); }
   /* the line: "2 in line" / "held", a small pill beside the word */
   #line { font-size: 10.5px; font-weight: 600; color: var(--accent); white-space: nowrap; padding: 2px 7px; border-radius: 999px;
     border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
   #line:empty { display: none; }
+  /* a goal's buttons: Pause / Continue and Stop */
+  #acts { display: flex; gap: 6px; margin-left: 4px; }
+  #acts[hidden] { display: none; }
+  #acts button { height: 30px; padding: 0 12px; border-radius: 999px; font: 600 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+    border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); background: transparent; color: var(--ink); }
+  #acts button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+  #acts button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  #acts #stop { border-color: color-mix(in srgb, var(--ask) 60%, transparent); color: var(--ask); }
 
   /* the face (the one drawing from docs/face-expressions-snippet.html): a pose and a mark for each phase */
   #me { position: relative; width: 40px; height: 40px; flex: none; }
@@ -126,6 +136,10 @@
     </div>
     <div id="word">Listening<small>Live mode is on</small></div>
     <div id="line"></div>
+    <div id="acts" hidden>
+      <button type="button" id="hold">Pause</button>
+      <button type="button" id="stop">Stop</button>
+    </div>
   </div>
 <script>
   const { listen } = window.__TAURI__.event;
@@ -164,9 +178,46 @@
   window.addEventListener('storage', (e) => { if (e.key === 'oasis-theme' || e.key === null) theme(); });
   matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
   const line = document.getElementById('line');
+  // A goal's step takes the place of the phase words until it is over.
+  let goal = null;
+  let phase = 'listening';
+  const { invoke } = window.__TAURI__.core;
+  const acts = document.getElementById('acts');
+  const hold = document.getElementById('hold');
+  const TITLE = { working: 'Goal', yours: 'Your turn', paused: 'Paused', done: 'Goal' };
+  function showGoal() {
+    const p = goal.state === 'working' ? 'working' : goal.state === 'done' ? 'listening' : 'asking';
+    document.body.className = p;
+    face.dataset.s = p;
+    const s = document.createElement('small');
+    s.textContent = goal.text;
+    word.replaceChildren(TITLE[goal.state] || 'Goal', s);
+    acts.hidden = goal.state === 'done';
+    hold.textContent = goal.state === 'working' ? 'Pause' : 'Continue';
+  }
+  hold.addEventListener('click', () => invoke('goal_control', { what: goal && goal.state === 'working' ? 'pause' : 'continue' }));
+  document.getElementById('stop').addEventListener('click', () => {
+    goal = null; acts.hidden = true; show(phase);
+    invoke('goal_control', { what: 'stop' });
+  });
+  // Drag it anywhere; a double-click puts it back at the top middle.
+  const bar = document.getElementById('bar');
+  bar.addEventListener('mousedown', (e) => {
+    if (e.button === 0 && !e.target.closest('button') && e.detail === 1) window.__TAURI__.window.getCurrentWindow().startDragging();
+  });
+  bar.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) invoke('live_center'); });
+  // The window fits the pill, so the clear area around it covers as little of the screen as can be.
+  new ResizeObserver(() => invoke('live_fit', { width: Math.ceil(bar.offsetWidth) + 24, height: 72 })).observe(bar);
   listen('engine-event', ({ payload: e }) => {
-    if (e.type !== 'live' || e.phase === 'off') return;
-    show(e.phase);
+    if (e.type === 'goal_step') {
+      goal = e.text ? e : null;
+      if (goal) showGoal(); else { acts.hidden = true; show(phase); }
+      return;
+    }
+    if (e.type !== 'live') return;
+    phase = e.phase === 'off' ? 'listening' : e.phase;
+    if (goal && phase !== 'asking' && phase !== 'hearing') showGoal();
+    else if (e.phase !== 'off') show(phase);
     line.textContent = e.held ? (e.waiting ? `held, ${e.waiting} in line` : 'held') : e.waiting ? `${e.waiting} in line` : '';
   });
 </script>

@@ -707,7 +707,9 @@ fn run_loop<T: PadTransport + 'static>(
         if effects.iter().any(|e| matches!(e, ArbiterEffect::CancelVoiceCapture)) {
             pieces.retain(|p| !p.live);
             #[cfg(windows)]
-            crate::screen_control::planner::stop();
+            if crate::screen_control::planner::stop() {
+                shared.emit(EngineEvent::GoalStep { text: String::new(), state: "done".into() });
+            }
         }
         effects.retain(|effect| match effect {
             ArbiterEffect::StartVoiceCapture => {
@@ -830,7 +832,9 @@ fn run_loop<T: PadTransport + 'static>(
                             acted = true;
                             crate::screen_control::stop_task();
                             #[cfg(windows)]
-                            crate::screen_control::planner::stop();
+                            if crate::screen_control::planner::stop() {
+                                shared.emit(EngineEvent::GoalStep { text: String::new(), state: "done".into() });
+                            }
                             if *lane == Lane::Stop {
                                 pieces.retain(|p| !p.live);
                                 line_held = false;
@@ -840,6 +844,12 @@ fn run_loop<T: PadTransport + 'static>(
                         Lane::Hold | Lane::Release => {
                             acted = true;
                             line_held = *lane == Lane::Hold;
+                            #[cfg(windows)]
+                            if *lane == Lane::Release {
+                                crate::screen_control::planner::resume();
+                            } else {
+                                crate::screen_control::planner::pause();
+                            }
                             log.write(if line_held { "live hold" } else { "live release" });
                         }
                         _ => {}
@@ -862,10 +872,10 @@ fn run_loop<T: PadTransport + 'static>(
                     // reaches the model's next turn), as OpenSky does.
                     #[cfg(windows)]
                     if crate::screen_control::planner::running() {
-                        if oasis_core::voice::answer::answer(&heard.text) == Some(oasis_core::voice::answer::Answer::No) {
-                            crate::screen_control::planner::stop();
-                        } else {
-                            crate::screen_control::planner::steer(&heard.text);
+                        match crate::screen_control::planner::control(&heard.text) {
+                            Some(oasis_core::voice::planner::Control::Stop) => shared.emit(EngineEvent::GoalStep { text: String::new(), state: "done".into() }),
+                            Some(_) => {}
+                            None => crate::screen_control::planner::steer(&heard.text),
                         }
                         SecurityLog::at(shared.paths.voice_timing_log()).write("live phrase to the running goal");
                         continue;

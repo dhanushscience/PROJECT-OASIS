@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
 use oasis_core::voice::mail::{mail_parts, MailParts};
-use oasis_core::voice::screen::{refers_to_clipboard, box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{refers_to_clipboard, box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, ordinal_request, pick_ordinal, Kind as OrdKind, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -540,7 +540,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     let opening = kind == "open";
     let words = target_words(heard).join(" ");
     // The Desktop and File Explorer already open their items by name ("open anything", O11).
-    if opening && (words.is_empty() || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) {
+    if opening && (words.is_empty() || window.ends_with("(oasis-desktop)") || window.ends_with("(explorer)")) && ordinal_request(heard).is_none() {
         return Ok(None);
     }
     // An app or a website of that name opens as it is, unless the window in front has an item named
@@ -646,9 +646,11 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         let front = 0;
         return Ok(Some(Outcome::Search { text, window: front }));
     }
+    // "the first link", "option 3": a place, not a name; no other window or OCR is searched for it.
+    let ordinal = if exact.is_none() && matches!(kind.as_str(), "click" | "open") { ordinal_request(heard) } else { None };
     // Nothing by that name in the window in front: the other windows on screen, front to back (owner
     // 2026-12-16: Udemy was on Chrome's page beside Brave, which was in front).
-    let elements = if in_app.is_none() && exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
+    let elements = if in_app.is_none() && exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && ordinal.is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
         match other_window_with(&|e| !scored_shortlist(&kind, e, heard).is_empty()) {
             Some(found) => {
                 line["other_window"] = serde_json::json!(true);
@@ -659,9 +661,21 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     } else {
         elements
     };
+    // "the first link" with nothing like it in front (the taskbar or desktop took the focus): the
+    // windows behind, front to back (owner 2026-12-18: Chrome's results were behind).
+    let elements = match ordinal {
+        Some((pos, what)) if pick_ordinal(&elements, pos, what).is_err() => match other_window_with(&|e| pick_ordinal(e, pos, what).is_ok()) {
+            Some(found) => {
+                line["other_window"] = serde_json::json!(true);
+                found
+            }
+            None => elements,
+        },
+        _ => elements,
+    };
     // Still nothing by that name in any control: the words on screen, by OCR of the window (the last
     // fallback; one screenshot, read on this computer).
-    let elements = if exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
+    let elements = if exact.is_none() && matches!(kind.as_str(), "click" | "open") && position(heard).is_none() && ordinal.is_none() && mail_target(heard, &elements).is_none() && scored_shortlist(&kind, &elements, heard).is_empty() {
         let read = ocr_elements(in_app.as_ref().map(|(_, app)| *app));
         line["ocr"] = serde_json::json!(read.len());
         if scored_shortlist(&kind, &read, heard).is_empty() { elements } else { read }
@@ -690,6 +704,11 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         "next_item" | "previous_item" => {
             let anchor = lock(&LAST).as_ref().filter(|(w, _)| w == window).map(|(_, name)| name.clone());
             (neighbour(&elements, anchor.as_deref(), if kind == "next_item" { 1 } else { -1 }).ok_or("no next or previous item in a list here.")?, 1.0)
+        }
+        _ if ordinal.is_some() => {
+            let (pos, what) = ordinal.unwrap_or((0, OrdKind::Any));
+            line["ordinal"] = serde_json::json!(pos);
+            (pick_ordinal(&elements, pos, what)?, 1.0)
         }
         _ => match exact.or_else(|| mail_target(heard, &elements)).or_else(|| position(heard).and_then(|p| nth_item(&elements, p))) {
             Some(i) => (i, 1.0),

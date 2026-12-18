@@ -62,6 +62,9 @@ pub enum EngineEvent {
     /// (a request or goal is running, or waits in line) or `asking` (a question waits for an answer).
     /// `waiting`: live requests in line; `held`: the line is held ("wait"), until "continue".
     Live { phase: String, waiting: usize, held: bool },
+    /// What a goal is doing now, for the top pill. `state`: `working`, `yours` (the user's turn:
+    /// sign-in, payment), `paused` or `done`. Empty text: take it down.
+    GoalStep { text: String, state: String },
     /// While recording, about 20 times a second: how loud the microphone is, 0 to 100 (the pill's bars).
     VoiceLevel { level: u8 },
     /// A recording that produced nothing: `too_short`, `no_speech` (only quiet), or `no_microphone`
