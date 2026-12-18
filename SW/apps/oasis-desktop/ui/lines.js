@@ -16,7 +16,12 @@ export const LINES = {
   groq: ['This PC is a little light for the voice model. Groq can do the listening online.'],
   exit: ["That's the setup done. Now let's press a button."],
   device: ['Switch your pad on. I am looking for it.', 'Found it!'],
-  first_press: ['Press button 2 and watch what happens.', 'Press it once more.'],
+  // 0 on arriving, 1 while the labels show (the first press only shows them), 2 when they closed with no second press.
+  first_press: [
+    'Press button 2 once to see what each button does. Press it again to run it.',
+    'Good. Now press button 2 again. Do this before the labels close.',
+    'The labels closed. Press button 2 once, then again while the labels show.',
+  ],
   return: ['That was button 2 opening a website. Click OASIS to carry on.'],
   voice_key: ['Button 1 is your talk key. Hold it down while you speak.'],
   voice_open: [
@@ -79,7 +84,27 @@ export const REFUSED = {
   other: 'That press did not run. Try once more, or skip this part.',
 };
 
-export const NOTICE = 'Voice is ready. Shall I show you how to talk to your PC?';
+/** The two parts of the first press, shown as two small stages under the line. */
+export const PRESS_STAGES = ['See the labels', 'Run it'];
+
+/** Why the main button waits, said in small words beside it. */
+export const WAITS = {
+  choose: 'Choose an answer to go on.',
+  test: 'Test your key first.',
+  device: 'Waiting for your pad.',
+  press: 'Press button 2 to go on.',
+  blocked: 'This waits for the problem above.',
+};
+
+/** The opening demo: what it shows, for a screen reader, and the words that say it is only a demo. */
+export const DEMO = {
+  label: 'Demo',
+  caption: 'A demo. Nothing here is clickable.',
+  dictate: 'Demo: a person holds button 1 and talks. OASIS types "My name is Dhanush." in Notepad and corrects the spelling.',
+  open: 'Demo: a person holds button 2 and says "open Notes". The Notes app opens.',
+};
+
+export const NOTICE ='Voice is ready. Shall I show you how to talk to your PC?';
 
 /** The caption for a step, by its place in that step's lines. */
 export const line = (/** @type {string} */ step, i = 0) => /** @type {Record<string, string[]>} */ (LINES)[step]?.[i] ?? '';

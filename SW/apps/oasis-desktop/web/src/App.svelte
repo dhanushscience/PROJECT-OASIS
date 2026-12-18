@@ -26,12 +26,12 @@
   import { startActivity } from './activity.svelte.js';
   import Notices from './components/Notices.svelte';
 
-  // Order is by use; Settings sits apart (DESIGN.md section 0) and opens as a pop-up over the window.
+  // Order is the owner's (2026-12-18); Settings sits apart (DESIGN.md section 0) and opens as a pop-up over the window.
   const sections = [
     { id: 'profiles', name: 'Profiles' },
-    { id: 'quick-launch', name: 'Quick Launch' },
-    { id: 'voice', name: 'Voice' },
     { id: 'screen', name: 'Screen control' },
+    { id: 'voice', name: 'Voice' },
+    { id: 'quick-launch', name: 'Quick Launch' },
     { id: 'insights', name: 'Insights' },
     { id: '' },
     { id: 'settings', name: 'Settings' },
