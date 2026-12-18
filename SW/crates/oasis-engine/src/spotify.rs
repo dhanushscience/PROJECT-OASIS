@@ -764,12 +764,19 @@ pub struct Hub {
 
 impl Runner for Hub {
     fn run(&self, kind: &str, value: &str) -> Result<String, String> {
+        let by_window = ActionKind::of(kind) == ActionKind::SpotifyPlay && !value.starts_with("queue ");
+        // A row of the list on screen, or no Web API set up: Spotify's window (owner 2026-12-18).
+        if by_window && (oasis_core::voice::command::spotify::parse_pick(value).is_some() || self.auth.config.is_none()) {
+            return crate::screen_control::spotify_play(value);
+        }
         if self.auth.config.is_none() {
             return Err(SETUP_HINT.into());
         }
         let playback = Playback { api: &UreqApi, tokens: self.auth.as_ref(), host: self.host.as_ref(), timing: Timing::REAL };
         match ActionKind::of(kind) {
             ActionKind::SpotifyControl => playback.control(value),
+            // Not connected, or Spotify Free ("Premium is needed"): its window instead.
+            ActionKind::SpotifyPlay if by_window => playback.play(value).or_else(|api| crate::screen_control::spotify_play(value).map_err(|w| format!("{api} By Spotify's window: {w}"))),
             ActionKind::SpotifyPlay => playback.play(value),
             _ => Err(format!("Unknown Spotify action: {kind}")),
         }

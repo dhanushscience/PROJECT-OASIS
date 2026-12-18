@@ -120,6 +120,13 @@ fn parse_control(normalized: &str, spotify_running: bool) -> Option<(String, Str
 }
 
 fn parse_play(normalized: &str, spotify_running: bool) -> Option<String> {
+    // "play the first song", "play the second one in the list": a row of the list on screen.
+    if let Some(rest) = normalized.strip_prefix("play ") {
+        let (body, named) = split_spotify_tail(rest);
+        if let Some((place, kind)) = list_place(&body).filter(|_| named || spotify_running) {
+            return Some(format!("{PICK}{place}:{}", kind.unwrap_or("")));
+        }
+    }
     // "queue yellow", "add yellow to spotify".
     if let Some(rest) = normalized.strip_prefix("queue ") {
         let query = normalize_query(&strip_spotify_tail(rest));
@@ -168,6 +175,78 @@ fn parse_play(normalized: &str, spotify_running: bool) -> Option<String> {
         }
     }
     None
+}
+
+/// A play value that names a row of Spotify's list on screen, not a search: `pick:<place>:<kind>`.
+pub const PICK: &str = "pick:";
+
+/// The place (from 0, last = -1) and kind of row in "the first song", "second one in the list",
+/// "the last album". Every word must be one of these, so "first class" stays a song name.
+pub fn list_place(text: &str) -> Option<(i32, Option<&'static str>)> {
+    const KINDS: [(&str, &str); 8] = [("song", "Song"), ("songs", "Song"), ("track", "Song"), ("album", "Album"), ("playlist", "Playlist"), ("artist", "Artist"), ("podcast", "Podcast"), ("episode", "Episode")];
+    const SMALL: [&str; 12] = ["the", "one", "in", "on", "of", "from", "this", "list", "result", "results", "option", "item"];
+    let (mut place, mut kind) = (None, None);
+    for w in text.split_whitespace() {
+        if let Some((_, k)) = KINDS.iter().find(|(said, _)| *said == w) {
+            kind = Some(*k);
+        } else if !SMALL.contains(&w) {
+            if place.replace(crate::voice::screen::place_of(w)?).is_some() {
+                return None;
+            }
+        }
+    }
+    place.map(|p| (p, kind))
+}
+
+/// The place and kind of a [`PICK`] play value.
+pub fn parse_pick(value: &str) -> Option<(i32, Option<&str>)> {
+    let (place, kind) = value.strip_prefix(PICK)?.split_once(':')?;
+    Some((place.parse().ok()?, Some(kind).filter(|k| !k.is_empty())))
+}
+
+/// Spotify's play (or pause, for the row playing) buttons in its main list, top to bottom, each with its row's kind ("Song",
+/// "Album", …; empty when the row does not say). Read from the window on 2026-12-18: the search
+/// page's top result has a button named "Play" and each row one named "Play <title>"; the player
+/// bar's "Play" and the library on the left are not in the list.
+pub fn play_buttons(elements: &[crate::voice::screen::Element]) -> Vec<(usize, String)> {
+    let area = |name: &str| elements.iter().find(|e| e.role == "DataGrid" && e.name == name).map(|e| e.rect);
+    let Some(list) = area("Search results").or_else(|| {
+        elements.iter().filter(|e| e.role == "DataGrid" && e.name != "Your Library").max_by_key(|e| (e.rect.2 - e.rect.0) * (e.rect.3 - e.rect.1)).map(|e| e.rect)
+    }) else {
+        return Vec::new();
+    };
+    // The list runs on under the player bar, whose own "Play" is not a row.
+    let bottom = elements.iter().filter(|e| e.name == "Now playing bar" || e.name == "Player controls").map(|e| e.rect.1).min().unwrap_or(i32::MAX).min(list.3);
+    const KINDS: [&str; 7] = ["Song", "Album", "Playlist", "Artist", "Podcast", "Episode", "Profile"];
+    let mut found: Vec<(usize, String)> = elements
+        .iter()
+        .enumerate()
+        // The row already playing shows "Pause" in place of "Play": it still counts as a row.
+        .filter(|(_, e)| e.role == "Button" && ["Play", "Pause"].iter().any(|p| e.name == *p || e.name.starts_with(&format!("{p} "))))
+        .filter(|(_, e)| {
+            let (x, y) = e.centre();
+            x >= list.0 && x < list.2 && y >= list.1 && y < bottom
+        })
+        .map(|(i, b)| {
+            // The row's text beside the button (the top result's "Song • AC/DC" sits lower than its centre).
+            let kind = elements
+                .iter()
+                .filter(|e| e.rect.1 < b.rect.3 && b.rect.1 < e.rect.3 && e.rect.3 - e.rect.1 < 120 && e.rect.0 >= list.0)
+                .find_map(|e| e.name.split_whitespace().next().filter(|w| KINDS.contains(w)))
+                .unwrap_or("");
+            (i, kind.to_string())
+        })
+        .collect();
+    found.sort_by_key(|(i, _)| (elements[*i].rect.1, elements[*i].rect.0));
+    found.dedup_by_key(|(i, _)| elements[*i].rect);
+    found
+}
+
+/// The button for a [`PICK`]: the `place`th play button, counting only rows of `kind` when given.
+pub fn pick_play(buttons: &[(usize, String)], place: i32, kind: Option<&str>) -> Option<usize> {
+    let rows: Vec<usize> = buttons.iter().filter(|(_, k)| kind.is_none_or(|want| k == want)).map(|(i, _)| *i).collect();
+    let at = if place < 0 { rows.len().checked_sub(place.unsigned_abs() as usize)? } else { place as usize };
+    rows.get(at).copied()
 }
 
 fn non_empty(query: String) -> Option<String> {
@@ -423,6 +502,44 @@ pub fn seek_ms(raw: &str) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_song_is_a_row_of_the_list_not_a_search() {
+        assert_eq!(parse("play the first song", true), Some(Phrase::Play { query: "pick:0:Song".into() }));
+        assert_eq!(parse("play the second one in the list", true), Some(Phrase::Play { query: "pick:1:".into() }));
+        assert_eq!(parse("play the last album on spotify", false), Some(Phrase::Play { query: "pick:-1:Album".into() }));
+        assert_eq!(parse("play first class on spotify", false), Some(Phrase::Play { query: "first class".into() }));
+        assert_eq!(parse("play the first song", false), None, "Spotify is neither named nor running");
+        assert_eq!(parse_pick("pick:0:Song"), Some((0, Some("Song"))));
+        assert_eq!(parse_pick("pick:2:"), Some((2, None)));
+        assert_eq!(parse_pick("back in black"), None);
+    }
+
+    #[test]
+    fn play_buttons_are_read_from_the_search_list_only() {
+        use crate::voice::screen::Element;
+        let el = |role: &str, name: &str, rect: (i32, i32, i32, i32)| Element { role: role.into(), name: name.into(), rect, ..Default::default() };
+        // As read from Spotify Free's search page, 2026-12-18.
+        let e = vec![
+            el("DataGrid", "Your Library", (8, 178, 72, 728)),
+            el("Group", "Now playing bar", (8, 940, 1900, 1000)),
+            el("Button", "Play", (900, 948, 932, 981)),
+            el("DataGrid", "Search results", (272, 127, 1424, 1000)),
+            el("DataItem", "Song • AC/DC", (384, 184, 471, 205)),
+            el("Button", "Play", (1360, 155, 1408, 203)),
+            el("Button", "Play Back In Black", (284, 255, 348, 319)),
+            el("DataItem", "Album More options for Back In Black Save Back In", (1130, 271, 1412, 303)),
+            el("Button", "Pause Thunderstruck", (284, 335, 348, 399)),
+            el("DataItem", "Song More options for Thunderstruck Add to playlist", (1130, 351, 1412, 383)),
+        ];
+        let b = play_buttons(&e);
+        assert_eq!(b, vec![(5, "Song".into()), (6, "Album".into()), (8, "Song".into())]);
+        assert_eq!(pick_play(&b, 0, None), Some(5));
+        assert_eq!(pick_play(&b, 1, Some("Song")), Some(8));
+        assert_eq!(pick_play(&b, 0, Some("Album")), Some(6));
+        assert_eq!(pick_play(&b, -1, None), Some(8));
+        assert_eq!(pick_play(&b, 5, None), None);
+    }
 
     fn control(text: &str, running: bool) -> Option<String> {
         match parse(text, running) {

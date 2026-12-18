@@ -32,6 +32,9 @@ const LEADS: [&str; 36] = [
     // Email requests (owner 2026-12-16).
     "write an email", "write a mail", "compose", "draft an email", "email", "mail",
 ];
+/// How a message request starts. "send message to this" has no "a" (owner 2026-12-18); "send the
+/// message" alone stays the Enter key.
+const MESSAGE_LEADS: [&str; 6] = ["write a message", "send a message", "message", "send message to", "send the message to", "send message here"];
 const FILLERS: [&str; 5] = ["please", "ok", "okay", "now", "and"];
 /// Longer phrases are dictation, not a screen command.
 const MAX_WORDS: usize = 12;
@@ -47,7 +50,7 @@ pub fn worth_asking(text: &str) -> bool {
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
     let rest = words[start..].join(" ");
     // A message carries its own text, so it may run longer.
-    let message = ["write a message", "send a message", "message"].iter().any(|l| rest.starts_with(&format!("{l} "))) || open_and_message(&rest).is_some() || crate::voice::mail::mail_parts(&rest).is_some();
+    let message = MESSAGE_LEADS.iter().any(|l| rest.starts_with(&format!("{l} "))) || open_and_message(&rest).is_some() || crate::voice::mail::mail_parts(&rest).is_some();
     // An email whose start was misheard still has its subject part (the engine then needs a
     // composer open to take it as one).
     if words.len() <= 30 && crate::voice::mail::mail_parts_loose(&rest).is_some() {
@@ -312,7 +315,7 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
     let starts = |l: &str| rest == l || rest.starts_with(&format!("{l} "));
     if crate::voice::mail::mail_parts_loose(&rest).is_some() {
         Some("compose_mail")
-    } else if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) || open_and_message(&rest).is_some() || copied_message(&rest).is_some() {
+    } else if MESSAGE_LEADS.iter().any(|l| starts(l)) || open_and_message(&rest).is_some() || copied_message(&rest).is_some() {
         Some("send_message")
     } else if starts("type") {
         Some("type")
@@ -359,7 +362,7 @@ const NUMBER_WORDS: [&str; 10] = ["one", "two", "three", "four", "five", "six", 
 const ORDINAL_WORDS: [&str; 10] = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"];
 
 /// One word as a place, counted from 0 (last = -1): "third", "3rd", "3", "three", "last".
-fn place_of(w: &str) -> Option<i32> {
+pub(crate) fn place_of(w: &str) -> Option<i32> {
     if w == "last" {
         return Some(-1);
     }
@@ -544,6 +547,32 @@ pub fn typed_text(phrase: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_string())
 }
 
+/// Words that join "open X" to the words to type in it.
+pub const TYPE_LINKS: [&str; 3] = [" and then type", " and type", " then type"];
+
+/// "Open Notepad and type hello, this is Dhanush": the open request and the words to type, as said
+/// (owner 2026-12-18). Kept as one request, so the words wait until the app is open.
+pub fn open_and_type(phrase: &str) -> Option<(String, String)> {
+    // ASCII lower case keeps every byte where it was, so places in it are places in `phrase`.
+    let lower = phrase.to_ascii_lowercase();
+    let mut from = lower.len() - lower.trim_start().len();
+    while let Some(f) = ["please ", "ok ", "okay ", "now ", "can you ", "could you "].iter().find(|f| lower[from..].starts_with(**f)) {
+        from += f.len();
+    }
+    if !["open ", "launch ", "start "].iter().any(|v| lower[from..].starts_with(v)) {
+        return None;
+    }
+    // The link ends a word: "type: hi", "type hi", not "typewriter".
+    let ends = |i: usize, l: &str| !lower[i + l.len()..].starts_with(|c: char| c.is_alphanumeric());
+    let (at, link) = TYPE_LINKS.iter().filter_map(|l| lower.find(l).filter(|&i| ends(i, l)).map(|i| (i, *l))).min_by_key(|(i, _)| *i)?;
+    let open = phrase[from..at].trim().trim_end_matches(',').trim();
+    let text = phrase[at + link.len()..].trim_start_matches(|c: char| c == ':' || c == ',' || c.is_whitespace()).trim();
+    let text = unquote(text.strip_suffix('.').unwrap_or(text).trim());
+    // "open WhatsApp and type a message to Kaver …" is a message request.
+    let message = ["a message", "message", "an email", "a mail", "email"].iter().any(|m| text.to_lowercase().starts_with(m));
+    (!text.is_empty() && open.split_whitespace().count() >= 2 && !message).then(|| (open.to_string(), text.to_string()))
+}
+
 /// A spoken request to type ("type see you at five", "try to type this hello", "please type: ok"):
 /// the words to type, as spoken. Only at the start of the phrase, after fillers; "type of steel" is
 /// no request. In live mode these words are always typed where the cursor is (owner 2026-12-16).
@@ -602,6 +631,12 @@ fn open_and_message(phrase: &str) -> Option<(String, String)> {
     ];
     let (end, start) = LINKS.iter().find_map(|l| lower[body..].find(l).map(|i| (body + i, body + i + l.len())))?;
     let mut who = phrase[body..end].trim();
+    // "Open WhatsApp and send a message to X": WhatsApp is the app, not the chat; the rest names it
+    // (a tester 2026-12-18: WhatsApp was searched for "WhatsApp").
+    if who.trim_end_matches(['.', ',']).eq_ignore_ascii_case("whatsapp") {
+        // Skip " and ": the request after it ("send a message to X …") names the chat.
+        return message_parts_quoted(&phrase[end + 5..]);
+    }
     for tail in ["'s chat", "’s chat", " chat"] {
         if who.to_lowercase().ends_with(tail) {
             who = who[..who.len() - tail.len()].trim();
@@ -721,6 +756,20 @@ pub fn message_box(elements: &[Element], chat: &str) -> Option<usize> {
             // A group's box says "Type a message to group NAME" (owner 2026-12-18: the group chat
             // opened, but was taken as not open, and nothing was typed).
             && name.get(LEAD.len()..).is_some_and(|open| same_chat(open, chat) || open.get(..6).is_some_and(|g| g.eq_ignore_ascii_case("group ")) && same_chat(&open[6..], chat))
+    })
+}
+
+/// The name [`message_parts`] gives for "this chat": the chat open in WhatsApp, see [`open_chat`].
+pub const OPEN_CHAT: &str = "this chat";
+
+/// The chat open in WhatsApp, read from its message box ("Type a message to NAME", "… to group NAME").
+pub fn open_chat(elements: &[Element]) -> Option<String> {
+    const LEAD: &str = "type a message to ";
+    elements.iter().filter(|e| roles_for("type").contains(&e.role.as_str())).find_map(|e| {
+        let name = e.name.trim();
+        let open = name.get(..LEAD.len()).filter(|p| p.eq_ignore_ascii_case(LEAD)).map(|_| name[LEAD.len()..].trim())?;
+        let open = open.get(..6).filter(|g| g.eq_ignore_ascii_case("group ")).map_or(open, |_| open[6..].trim());
+        (!open.is_empty()).then(|| open.to_string())
     })
 }
 
@@ -866,6 +915,9 @@ fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
         all => all.join(" "),
     };
     let who = if kept.is_empty() { who.to_string() } else { kept };
+    // "send a message to this chat": the chat already open, no search (owner 2026-12-18).
+    const HERE: [&str; 12] = ["this", "this chat", "this person", "this group", "this one", "here", "him", "her", "them", "open chat", "current chat", "same chat"];
+    let who = if HERE.contains(&who.to_lowercase().as_str()) { OPEN_CHAT.to_string() } else { who };
     (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who, text.to_string()))
 }
 
@@ -1336,6 +1388,9 @@ mod tests {
         assert_eq!(message_box(&e, "Mahesh"), None);
         let g = [Element { name: "Type a message to group WHAT IF ?".into(), role: "Edit".into(), rect: (0, 0, 10, 10), ..Default::default() }];
         assert_eq!(message_box(&g, "WHAT IF ?"), Some(0));
+        assert_eq!(open_chat(&e), Some("24k GOLD 🪙".into()));
+        assert_eq!(open_chat(&g), Some("WHAT IF ?".into()));
+        assert_eq!(open_chat(&[el("Search", "Edit", 50)]), None);
         let mut b = e[0].clone();
         assert_eq!(draft(&b), None);
         b.value = Some(" 
@@ -1390,6 +1445,17 @@ mod tests {
         assert_eq!(message_parts("Send a message to Kaver on WhatsApp saying hi"), Some(("Kaver".into(), "hi".into())));
         assert_eq!(message_parts("Send a WhatsApp message to Kaver saying hi"), Some(("Kaver".into(), "hi".into())));
         assert_eq!(message_parts("write a message to"), None);
+        // WhatsApp is the app to open, not the chat (tester 2026-12-18).
+        assert_eq!(message_parts("Open WhatsApp and send a message to Dhanush Science saying hi"), Some(("Dhanush Science".into(), "hi".into())));
+        assert_eq!(message_parts("Open WhatsApp and message Dhanush Science saying hi"), Some(("Dhanush Science".into(), "hi".into())));
+        assert_eq!(rule_kind("Open WhatsApp and send a message to Dhanush Science saying hi"), Some("send_message"));
+        assert_eq!(message_parts("Open Kaver's chat and send hi"), Some(("Kaver".into(), "hi".into())));
+        // The chat already open.
+        assert_eq!(message_parts("Send message to this saying hello"), Some((OPEN_CHAT.into(), "hello".into())));
+        assert_eq!(message_parts("send a message to this chat saying I am on the way"), Some((OPEN_CHAT.into(), "I am on the way".into())));
+        assert_eq!(message_parts("send a message here saying hi"), Some((OPEN_CHAT.into(), "hi".into())));
+        assert_eq!(rule_kind("Send message to this saying hello"), Some("send_message"));
+        assert_ne!(rule_kind("send the message"), Some("send_message"));
         assert_eq!(message_parts("Send a message to Danos saying, Hey, I guess Project OSIS is working well."), Some(("Danos".into(), "Hey, I guess Project OSIS is working well".into())));
         assert_eq!(message_parts("Send a message to Danos, saying hi"), Some(("Danos".into(), "hi".into())));
         assert_eq!(message_parts("Open Danush and send a message Hi."), Some(("Danush".into(), "Hi".into())));

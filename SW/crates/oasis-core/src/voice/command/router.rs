@@ -107,6 +107,9 @@ pub fn route(transcript: &str, lexicon: &[LexiconEntry], settings: &RouterSettin
     if let Some(search) = site_search(&normalized) {
         return route_one(&search, lexicon, settings);
     }
+    if let Some(result) = open_then_type(transcript, lexicon, settings) {
+        return result;
+    }
     let spaced = format!(" {normalized} ");
     if !spaced.contains(" then ") || try_type(&normalized, transcript, settings).is_some() || try_search(&normalized, transcript, settings).is_some() {
         return route_one(transcript, lexicon, settings);
@@ -149,6 +152,26 @@ pub fn route(transcript: &str, lexicon: &[LexiconEntry], settings: &RouterSettin
     let label = results.iter().map(|r| r.label.as_str()).collect::<Vec<_>>().join(" THEN ");
     let score = results.iter().map(|r| r.score).fold(1.0, f64::min);
     RouteResult::ran(transcript, ButtonAction { kind: ActionKind::Automation.as_str().into(), value: String::new(), steps }, label, score)
+}
+
+/// "open notepad and type hello, this is Dhanush" (owner 2026-12-18): open, then type the words as
+/// said, capitals and commas kept. The step runner waits until the opened app is ready.
+fn open_then_type(transcript: &str, lexicon: &[LexiconEntry], settings: &RouterSettings) -> Option<RouteResult> {
+    let (open, text) = crate::voice::screen::open_and_type(transcript)?;
+    let opened = route_one(&open, lexicon, settings);
+    let first = opened.action.as_ref().filter(|_| opened.success)?;
+    if !settings.allow_type_text {
+        return Some(RouteResult::failed(transcript, "Type/paste is disabled for voice."));
+    }
+    let mut steps: Vec<crate::actions::ActionStep> = super::safety::steps_of(first).into_iter().map(|(kind, value)| crate::actions::ActionStep { kind, value, ..Default::default() }).collect();
+    // Notepad already open only comes to the front, on whatever tab is open: the user's own file
+    // (test 2026-12-18). A new tab first; the delay lets it take the keys.
+    if steps.iter().any(|s| ActionKind::of(&s.kind) == ActionKind::LaunchApp && ["notepad", "notepad.exe"].contains(&s.value.to_lowercase().rsplit(['\\', '/']).next().unwrap_or(""))) {
+        steps.push(crate::actions::ActionStep { kind: ActionKind::Shortcut.as_str().into(), value: "Ctrl+N".into(), ..Default::default() });
+        steps.push(crate::actions::ActionStep { kind: ActionKind::Delay.as_str().into(), value: "300".into(), ..Default::default() });
+    }
+    steps.push(crate::actions::ActionStep { kind: ActionKind::PasteText.as_str().into(), value: text, ..Default::default() });
+    Some(RouteResult::ran(transcript, ButtonAction { kind: ActionKind::Automation.as_str().into(), value: String::new(), steps }, format!("{} THEN TYPE", opened.label), opened.score))
 }
 
 fn route_one(transcript: &str, lexicon: &[LexiconEntry], settings: &RouterSettings) -> RouteResult {
@@ -743,6 +766,19 @@ mod tests {
 
     fn run(text: &str) -> RouteResult {
         route(text, &lexicon(), &RouterSettings::default())
+    }
+
+    #[test]
+    fn open_and_type_is_one_automation_with_the_words_as_said() {
+        let steps = |said: &str| run(said).action.map(|a| a.steps.iter().map(|s| format!("{}:{}", s.kind, s.value)).collect::<Vec<_>>());
+        let want = Some(vec!["LaunchApp:notepad".to_string(), "Shortcut:Ctrl+N".into(), "Delay:300".into(), "PasteText:hello, this is Dhanush".into()]);
+        assert_eq!(steps("Open Notepad and type hello, this is Dhanush."), want);
+        assert_eq!(steps("please open notepad and then type: hello, this is Dhanush"), want);
+        assert_eq!(steps("Open notepad then type hello, this is Dhanush"), want);
+        // Not a type request: the normal open.
+        assert_eq!(run("open notepad").action.map(|a| a.kind), Some("LaunchApp".into()));
+        let off = RouterSettings { allow_type_text: false, ..Default::default() };
+        assert!(!route("open notepad and type hi", &lexicon(), &off).success);
     }
 
     #[test]

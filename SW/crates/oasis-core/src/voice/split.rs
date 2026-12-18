@@ -141,6 +141,10 @@ pub fn split_requests(text: &str) -> Vec<String> {
             continue;
         }
         let start = *cuts.last().unwrap_or(&0);
+        // "open Notepad and type hi" is one request: the words wait for the app (owner 2026-12-18).
+        if words[i] == "type" && super::screen::open_and_type(&raw[start..].join(" ")).is_some() {
+            continue;
+        }
         let piece = words[start..i].join(" ");
         let in_body = BODY.iter().any(|b| format!(" {piece} ").contains(&format!(" {b} ")));
         // Inside a message only a whole email or message request with its recipient starts anew.
@@ -177,6 +181,7 @@ pub fn clear_request(piece: &str) -> bool {
 pub fn ends_quickly(so_far: &str) -> bool {
     let lower = so_far.trim().to_lowercase();
     let carries_text = super::screen::typing_request(so_far).is_some()
+        || super::screen::TYPE_LINKS.iter().any(|l| format!("{lower} ").contains(&format!("{l} ")))
         || ["send", "write", "email", "e-mail", "mail", "message", "reply", "compose", "draft"].iter().any(|l| lower.split_whitespace().next() == Some(l));
     command_like(so_far) && !carries_text
 }
@@ -192,6 +197,13 @@ pub fn command_like(piece: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_and_type_stays_one_request() {
+        assert_eq!(split_requests("Open Notepad and type hello, this is Dhanush"), ["Open Notepad and type hello, this is Dhanush"]);
+        assert!(!ends_quickly("open notepad and type"));
+        assert_eq!(split_requests("Open Chrome and open WhatsApp").len(), 2);
+    }
 
     #[test]
     fn two_requests_in_one_phrase_are_cut_apart() {

@@ -2,6 +2,12 @@
 
 All notable changes to OASIS. The format follows [Keep a Changelog](https://keepachangelog.com). Full notes: [beta/RELEASE-NOTES.md](beta/RELEASE-NOTES.md).
 
+## [0.3.2]
+
+- Spotify Free: "Play Back in Black on Spotify" opens the search and plays the top result. "Play the second song" or "play the last album" plays that row.
+- "Open Notepad and type hello" opens Notepad, makes a new tab and types the words, in one request.
+- WhatsApp: "message Dhanush on WhatsApp" finds the name, and "send a message to this chat" types in the chat that is open.
+
 ## [0.3.1]
 
 - Ask to book, order or buy something with Goals off, and OASIS says how to turn Goals on.

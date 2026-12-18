@@ -492,6 +492,10 @@ pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bo
 }
 
 fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
+    // "open Notepad and type hi": the router opens it and types once it is ready.
+    if oasis_core::voice::screen::open_and_type(heard).is_some() {
+        return Ok(None);
+    }
     let Some(base) = ready_base() else {
         line["error"] = serde_json::json!("model not ready");
         return Ok(None);
@@ -1626,12 +1630,91 @@ fn send_mail_checked(_r: &Ready) -> String {
     "not on this system".into()
 }
 
+/// Spotify by its window (Spotify Free cannot play through the Web API, owner 2026-12-18): a song
+/// name opens Spotify's search page for it and plays the top result; a pick value
+/// (`oasis_core::voice::command::spotify::PICK`, "play the first song") plays that row of the list
+/// on screen. The flow was read from Spotify's window on 2026-12-18.
+pub fn spotify_play(value: &str) -> Result<String, String> {
+    #[cfg(windows)]
+    return run_spotify_play(value);
+    #[cfg(not(windows))]
+    {
+        let _ = value;
+        Err("not on this system".into())
+    }
+}
+
+#[cfg(windows)]
+fn run_spotify_play(value: &str) -> Result<String, String> {
+    use oasis_core::voice::command::spotify::{parse_pick, pick_play, play_buttons};
+    let pick = parse_pick(value);
+    let compact = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let want = compact(value);
+    // The search box's text ("seven+nation+army"; the page title is the song playing, not the search).
+    let searched = |e: &[Element]| e.iter().find(|x| x.role == "ComboBox").and_then(|x| x.value.as_deref()).is_some_and(|v| compact(v) == want);
+    let rows = |e: &[Element]| play_buttons(e).iter().map(|(i, _)| e[*i].name.clone()).collect::<Vec<_>>();
+    let playing = |e: &[Element]| e.iter().find_map(|x| x.name.strip_prefix("Now playing: ").map(str::to_string));
+    // What was on screen before: rows of an older search are not this search's.
+    let before = oasis_win::focus::main_windows_of("Spotify").into_iter().next().map(read_window).unwrap_or_default();
+    let (was_searched, old_rows) = (searched(&before), rows(&before));
+    if pick.is_none() {
+        // The same page as clicking the search box and typing, without the clicks.
+        oasis_win::shell::open(&format!("spotify:search:{}", crate::spotify::percent_encode(value)), None).map_err(|e| format!("could not open Spotify: {e:?}"))?;
+    }
+    // Spotify may be starting: up to 15 s for its window and, for a search, its box holding the
+    // words and new rows (the same rows only when that search was already shown).
+    let started = Instant::now();
+    let (window, elements) = loop {
+        if let Some(w) = oasis_win::focus::main_windows_of("Spotify").into_iter().next() {
+            let e = read_window(w);
+            let page = pick.is_some() || (searched(&e) && (was_searched || rows(&e) != old_rows));
+            if page && !play_buttons(&e).is_empty() {
+                // Rows can still be drawing: one more read a moment later.
+                std::thread::sleep(Duration::from_millis(300));
+                break (w, read_window(w));
+            }
+        }
+        if started.elapsed() > Duration::from_secs(15) {
+            return Err(if pick.is_some() { "Spotify shows no list to play from." } else { "Spotify's search showed no results." }.into());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    };
+    let (place, kind) = pick.unwrap_or((0, None));
+    let i = pick_play(&play_buttons(&elements), place, kind).ok_or_else(|| format!("Spotify's list has no row {} {}.", place + 1, kind.unwrap_or("")).trim_end().to_string() + ".")?;
+    alive()?;
+    oasis_win::focus::activate(window);
+    let was_playing = playing(&elements);
+    // That row is the one playing: pressing it would pause it.
+    if elements[i].name.starts_with("Pause") {
+        return Ok(format!("{} is already playing.", was_playing.unwrap_or_else(|| elements[i].name["Pause".len()..].trim().to_string())));
+    }
+    let title = elements[i].name.strip_prefix("Play ").map(str::to_lowercase);
+    let (did, _) = press(&elements[i]);
+    if did != "pressed" && did != "clicked" {
+        return Err(format!("could not press Play in Spotify ({did})."));
+    }
+    // Playing: the player bar names another song ("Now playing: Back In Black by AC/DC"), or the
+    // row's own title, and shows Pause.
+    let waited = Instant::now();
+    while waited.elapsed() < Duration::from_secs(4) {
+        let now = read_window(window);
+        let song = playing(&now);
+        let new = song != was_playing || title.as_ref().is_some_and(|t| song.as_ref().is_some_and(|s| s.to_lowercase().starts_with(t.as_str())));
+        if new && now.iter().any(|e| e.role == "Button" && e.name == "Pause") {
+            let row = elements[i].name.strip_prefix("Play ").map(str::to_string);
+            return Ok(format!("Playing {} on Spotify.", song.or(row).unwrap_or_else(|| "it".into())));
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    Ok("Pressed Play in Spotify; it did not show that it plays.".into())
+}
+
 /// The message steps, each checked on a fresh read of WhatsApp before the next one (owner 2026-12-16:
 /// "make it deterministic"). Any step that cannot be confirmed stops the task with its reason;
 /// nothing is typed into a chat that is not confirmed open, and a draft already there is left alone.
 #[cfg(windows)]
 fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDone, String> {
-    use oasis_core::voice::screen::{draft, message_box, pick_chat, search_box, search_queries};
+    use oasis_core::voice::screen::{draft, message_box, open_chat, pick_chat, search_box, search_queries};
     use oasis_win::input::{send_key, send_text, KeyEvent};
     // 1. WhatsApp's main window in front: that window only. Its page window (msedgewebview2) can be
     // in front too, but keys sent then reach nothing (measured 2026-12-16: Ctrl+A, Backspace "Ok",
@@ -1726,92 +1809,101 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
         }
         Err(format!("the search box did not take “{query}”; nothing typed."))
     };
-    // 2-3. The search box is there, and empty: text left from before filters the chat list.
-    let first = until(Duration::from_secs(3), &|e| search_box(e).is_some()).ok_or("WhatsApp's search box is not on screen.")?;
-    if let Some(old) = search_value(&first).filter(|v| !v.is_empty()) {
-        steps.push(format!("2 old search “{old}” in the box: clear it"));
-        set_search("", steps)?;
-    }
-    // "… to the VVCE group": a group is wanted, and "group" is not part of its name to match.
-    let wants_group = name.split_whitespace().any(|w| w.eq_ignore_ascii_case("group"));
-    let match_name = if wants_group && name.split_whitespace().count() > 1 {
-        name.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("group")).collect::<Vec<_>>().join(" ")
+    // "this chat": the chat already open, named by its message box; no search.
+    let (chat, rest) = if name == oasis_core::voice::screen::OPEN_CHAT {
+        let now = until(Duration::from_secs(2), &|e| open_chat(e).is_some()).ok_or("no chat is open in WhatsApp; say who the message is for.")?;
+        let chat = open_chat(&now).ok_or("no chat is open in WhatsApp")?;
+        steps.push(format!("4 the open chat: {chat}"));
+        (chat, String::new())
     } else {
-        name.to_string()
-    };
-    // 4-5. The chat: in the list as it is when it is a sure match; else by search too (whole name,
-    // each word's start, sound-alikes), keeping the best (owner's log 2026-12-16: "Kaver" took the
-    // visible "KAVYA ATTE" at 0.68 and never searched).
-    use oasis_core::voice::screen::SURE;
-    let mut searched: Option<String> = None;
-    let list = stable();
-    let mut chosen = pick_chat(&list, &match_name, wants_group).map(|p| (list, p, None::<String>));
-    if let Some((now, (i, s, _), _)) = &chosen {
-        steps.push(format!("4 in the chat list: {} ({s:.2})", chat_title(&now[*i].name)));
-    }
-    if !chosen.as_ref().is_some_and(|(_, (_, s, _), _)| *s >= SURE) {
-        for query in search_queries(&match_name) {
-            set_search(&query, steps)?;
-            searched = Some(query.clone());
-            // Results come a moment later: look for a match up to 3 s, then choose on a stable read.
-            let found = until(Duration::from_secs(3), &|e| pick_chat(e, &match_name, wants_group).is_some())
-                .map(|_| stable())
-                .and_then(|now| pick_chat(&now, &match_name, wants_group).map(|p| (now, p)));
-            match found {
-                Some((now, p)) => {
-                    steps.push(format!("5 searched “{query}”: {} ({:.2})", chat_title(&now[p.0].name), p.1));
-                    let sure = p.1 >= SURE;
-                    if chosen.as_ref().is_none_or(|(_, (_, best, _), _)| p.1 > *best) {
-                        chosen = Some((now, p, Some(query.clone())));
+        // 2-3. The search box is there, and empty: text left from before filters the chat list.
+        let first = until(Duration::from_secs(3), &|e| search_box(e).is_some()).ok_or("WhatsApp's search box is not on screen.")?;
+        if let Some(old) = search_value(&first).filter(|v| !v.is_empty()) {
+            steps.push(format!("2 old search “{old}” in the box: clear it"));
+            set_search("", steps)?;
+        }
+        // "… to the VVCE group": a group is wanted, and "group" is not part of its name to match.
+        let wants_group = name.split_whitespace().any(|w| w.eq_ignore_ascii_case("group"));
+        let match_name = if wants_group && name.split_whitespace().count() > 1 {
+            name.split_whitespace().filter(|w| !w.eq_ignore_ascii_case("group")).collect::<Vec<_>>().join(" ")
+        } else {
+            name.to_string()
+        };
+        // 4-5. The chat: in the list as it is when it is a sure match; else by search too (whole name,
+        // each word's start, sound-alikes), keeping the best (owner's log 2026-12-16: "Kaver" took the
+        // visible "KAVYA ATTE" at 0.68 and never searched).
+        use oasis_core::voice::screen::SURE;
+        let mut searched: Option<String> = None;
+        let list = stable();
+        let mut chosen = pick_chat(&list, &match_name, wants_group).map(|p| (list, p, None::<String>));
+        if let Some((now, (i, s, _), _)) = &chosen {
+            steps.push(format!("4 in the chat list: {} ({s:.2})", chat_title(&now[*i].name)));
+        }
+        if !chosen.as_ref().is_some_and(|(_, (_, s, _), _)| *s >= SURE) {
+            for query in search_queries(&match_name) {
+                set_search(&query, steps)?;
+                searched = Some(query.clone());
+                // Results come a moment later: look for a match up to 3 s, then choose on a stable read.
+                let found = until(Duration::from_secs(3), &|e| pick_chat(e, &match_name, wants_group).is_some())
+                    .map(|_| stable())
+                    .and_then(|now| pick_chat(&now, &match_name, wants_group).map(|p| (now, p)));
+                match found {
+                    Some((now, p)) => {
+                        steps.push(format!("5 searched “{query}”: {} ({:.2})", chat_title(&now[p.0].name), p.1));
+                        let sure = p.1 >= SURE;
+                        if chosen.as_ref().is_none_or(|(_, (_, best, _), _)| p.1 > *best) {
+                            chosen = Some((now, p, Some(query.clone())));
+                        }
+                        if sure {
+                            break;
+                        }
                     }
-                    if sure {
-                        break;
-                    }
+                    None => steps.push(format!("5 searched “{query}”: no chat matches")),
                 }
-                None => steps.push(format!("5 searched “{query}”: no chat matches")),
+            }
+            // The best came from another search, or from the plain list: show that list again.
+            if let Some((_, _, from)) = &chosen {
+                if searched.is_some() && *from != searched {
+                    set_search(from.as_deref().unwrap_or(""), steps)?;
+                }
             }
         }
-        // The best came from another search, or from the plain list: show that list again.
-        if let Some((_, _, from)) = &chosen {
-            if searched.is_some() && *from != searched {
-                set_search(from.as_deref().unwrap_or(""), steps)?;
+        let searched = searched.is_some();
+        let Some((rows, (row, _, rest), _)) = chosen else {
+            if searched {
+                let _ = set_search("", steps);
+            }
+            return Err(format!("no chat matches {name}; nothing typed."));
+        };
+        let chat = chat_title(&rows[row].name).to_string();
+        // 6. Open it: click the row (found again by its title on a fresh read), then the message box
+        // must be the one of this chat. One more click when not.
+        let mut opened = None;
+        for attempt in 1..=2 {
+            let now = read_window(window);
+            let target = now
+                .iter()
+                .find(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && same_chat(chat_title(&e.name), &chat))
+                .cloned()
+                .unwrap_or_else(|| rows[row].clone());
+            alive()?;
+            to_front();
+            let how = press(&target).1;
+            opened = until(Duration::from_millis(2500), &|e| message_box(e, &chat).is_some());
+            steps.push(format!("6 click {chat} ({how}), try {attempt}: {}", if opened.is_some() { "open" } else { "not open" }));
+            if opened.is_some() {
+                break;
             }
         }
-    }
-    let searched = searched.is_some();
-    let Some((rows, (row, _, rest), _)) = chosen else {
+        if opened.is_none() {
+            return Err(format!("clicked {chat} but its chat did not open; nothing typed."));
+        }
+        // 7. Leave the search empty, so the next message starts from the plain chat list.
         if searched {
-            let _ = set_search("", steps);
+            set_search("", steps)?;
         }
-        return Err(format!("no chat matches {name}; nothing typed."));
+        (chat, rest)
     };
-    let chat = chat_title(&rows[row].name).to_string();
-    // 6. Open it: click the row (found again by its title on a fresh read), then the message box
-    // must be the one of this chat. One more click when not.
-    let mut opened = None;
-    for attempt in 1..=2 {
-        let now = read_window(window);
-        let target = now
-            .iter()
-            .find(|e| matches!(e.role.as_str(), "DataItem" | "ListItem") && same_chat(chat_title(&e.name), &chat))
-            .cloned()
-            .unwrap_or_else(|| rows[row].clone());
-        alive()?;
-        to_front();
-        let how = press(&target).1;
-        opened = until(Duration::from_millis(2500), &|e| message_box(e, &chat).is_some());
-        steps.push(format!("6 click {chat} ({how}), try {attempt}: {}", if opened.is_some() { "open" } else { "not open" }));
-        if opened.is_some() {
-            break;
-        }
-    }
-    if opened.is_none() {
-        return Err(format!("clicked {chat} but its chat did not open; nothing typed."));
-    }
-    // 7. Leave the search empty, so the next message starts from the plain chat list.
-    if searched {
-        set_search("", steps)?;
-    }
     // 8. The message box: reached, and holding no draft of the user's.
     let now = until(Duration::from_secs(2), &|e| message_box(e, &chat).is_some()).ok_or_else(|| format!("{chat}'s message box went away; nothing typed."))?;
     let boxed = now[message_box(&now, &chat).ok_or("no message box")?].clone();
