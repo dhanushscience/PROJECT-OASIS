@@ -60,6 +60,7 @@ Join us on Discord. Tell us what you tried and what happened. We read every mess
 Open Settings, then Apps, then Installed apps. Choose OASIS and select Uninstall.
 
 ## Links
+- [Free OpenAI Skydive alternative for Windows](https://dhanushscience.github.io/PROJECT-OASIS/skydive-alternative.html)
 - [Website](https://dhanushscience.github.io/PROJECT-OASIS/)
 - [Source and releases](https://github.com/dhanushscience/PROJECT-OASIS)
 - [Privacy](https://dhanushscience.github.io/PROJECT-OASIS/privacy.html)
