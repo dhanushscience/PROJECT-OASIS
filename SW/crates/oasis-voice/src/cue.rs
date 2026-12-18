@@ -51,8 +51,10 @@ pub fn play(wav: &'static [u8], device: &str, fallback: fn(&'static [u8])) {
                         while let Ok(newer) = rx.try_recv() {
                             job = newer;
                         }
-                        if open.as_ref().is_none_or(|o| o.name != job.1 || o.dead.load(Ordering::Relaxed)) {
-                            open = open_stream(&job.1);
+                        // No speaker chosen: the default one, by name, so a switch of speakers reopens.
+                        let wanted = if job.1.trim().is_empty() { default_name().unwrap_or_default() } else { job.1.clone() };
+                        if open.as_ref().is_none_or(|o| o.name != wanted || o.dead.load(Ordering::Relaxed)) {
+                            open = open_stream(&wanted);
                         }
                         match (&open, decode(job.0)) {
                             (Some(o), Some((samples, channels, rate))) => {
@@ -82,6 +84,11 @@ fn find(name: &str) -> Option<cpal::Device> {
         return None;
     }
     cpal::default_host().output_devices().ok()?.find(|d| d.name().is_ok_and(|n| n.to_lowercase() == wanted))
+}
+
+/// The name of the speaker Windows plays to by default.
+fn default_name() -> Option<String> {
+    cpal::default_host().default_output_device().and_then(|d| d.name().ok())
 }
 
 /// Interleaved samples, channels and rate of a 16-bit PCM WAV.

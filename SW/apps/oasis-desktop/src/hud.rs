@@ -222,6 +222,24 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
     let _ = apply(app, wanted);
 }
 
+/// Show a pop-up without keeping the focus. `show()` activates the window (Windows' `SW_SHOW`); with an
+/// OASIS window in front, the only time Windows lets OASIS take focus, that ended a talk key held in the
+/// window at once and made the pill "the app in front" for the command (owner 2026-12-18: "open notepad"
+/// said with OASIS open did nothing). The window that had the focus gets it back.
+pub fn show_quiet<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    #[cfg(windows)]
+    let before = oasis_win::window::foreground_window();
+    window.show()?;
+    #[cfg(windows)]
+    if let (Some(before), Ok(hwnd)) = (before, window.hwnd()) {
+        let popup = oasis_win::window::WindowId(hwnd.0 as isize);
+        if before != popup && oasis_win::window::foreground_window() == Some(popup) {
+            oasis_win::focus::activate(before);
+        }
+    }
+    Ok(())
+}
+
 fn apply<R: Runtime>(app: &AppHandle<R>, mode: Mode) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(LABEL) else {
         return Ok(());
@@ -282,5 +300,5 @@ fn apply<R: Runtime>(app: &AppHandle<R>, mode: Mode) -> tauri::Result<()> {
             *shown = Some(placed);
         }
     }
-    window.show()
+    show_quiet(&window)
 }

@@ -54,6 +54,10 @@ pub struct Microphone {
     commands: Sender<Command>,
     level: Arc<Mutex<f32>>,
     thread: Option<JoinHandle<()>>,
+    /// The answer of an open still going on its thread.
+    opening: Mutex<Option<Receiver<Result<(), String>>>>,
+    /// Why the last open failed, until [`Microphone::failure`] hands it over.
+    failed: Mutex<Option<String>>,
 }
 
 impl Microphone {
@@ -68,15 +72,40 @@ impl Microphone {
             .name("oasis-microphone".into())
             .spawn(move || audio_thread(&name, &inbox, &shared_level))
             .ok();
-        Microphone { commands, level, thread }
+        Microphone { commands, level, thread, opening: Mutex::new(None), failed: Mutex::new(None) }
     }
 
-    /// Start recording. Fails with a sentence for the user if there is no microphone or it cannot
-    /// be opened.
+    /// Start recording. Returns at once: opening the device takes 100 ms to well over a second on its
+    /// own thread, and the start click and the talk pill used to wait for it (the timing log,
+    /// 2026-12-18: 350 to 1,700 ms after the press). A device that cannot be opened is reported by
+    /// [`Microphone::failure`].
     pub fn start(&self) -> Result<(), String> {
         let (reply, answer) = mpsc::channel();
         self.commands.send(Command::Start(reply)).map_err(|_| "The microphone is not available.".to_string())?;
-        answer.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| Err("The microphone did not start in time.".into()))
+        *self.opening.lock().unwrap_or_else(|e| e.into_inner()) = Some(answer);
+        Ok(())
+    }
+
+    /// Whether the last open has finished (well or not); notes a failure for [`Microphone::failure`].
+    fn opened(&self) -> bool {
+        let mut opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(answer) = opening.as_ref() else { return true };
+        let why = match answer.try_recv() {
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Ok(result) => result.err(),
+            Err(mpsc::TryRecvError::Disconnected) => Some("The microphone is not available.".to_string()),
+        };
+        *opening = None;
+        if why.is_some() {
+            *self.failed.lock().unwrap_or_else(|e| e.into_inner()) = why;
+        }
+        true
+    }
+
+    /// Why the microphone could not be opened, once, after a [`Microphone::start`] that failed.
+    pub fn failure(&self) -> Option<String> {
+        self.opened();
+        self.failed.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
     /// Stop recording and return what was heard, as 16 kHz mono.
@@ -91,6 +120,10 @@ impl Microphone {
     /// What was heard since `start` or the last `take`, as 16 kHz mono, while recording goes on.
     /// `stop` then returns only what came after.
     pub fn take(&self) -> AudioClip {
+        // Still opening: nothing to hand over yet, and the caller (the engine loop) must not wait for it.
+        if !self.opened() {
+            return empty();
+        }
         let (reply, answer) = mpsc::channel();
         if self.commands.send(Command::Take(reply)).is_err() {
             return empty();

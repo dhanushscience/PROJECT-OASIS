@@ -39,7 +39,7 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
         return;
     }
     let _ = place(app, &window);
-    let _ = window.show();
+    let _ = crate::hud::show_quiet(&window);
 }
 
 fn place<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {

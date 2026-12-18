@@ -50,6 +50,8 @@ static SWALLOW_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Wispr Flow is the chosen speech source: its dictations are taken.
 static ALWAYS: AtomicBool = AtomicBool::new(false);
 static TEXTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
+/// The last text Wispr Flow put on the clipboard, until its own restore of the user's clipboard.
+static LAST: Mutex<Option<String>> = Mutex::new(None);
 static START: Once = Once::new();
 
 fn now() -> u64 {
@@ -90,6 +92,21 @@ pub fn hold_talk(keys: &[u16], down: bool) {
     for vk in order {
         let _ = send_key(KeyEvent { vk, release: !down, scancode_only: false, extended: false });
     }
+}
+
+/// The text on the clipboard, once it is the user's own: for a few moments after a Wispr Flow dictation
+/// it holds that dictation, and Wispr Flow puts the earlier clipboard back about half a second later.
+/// `None` when it holds no text, or still the dictation after 1.5 s.
+pub fn clipboard_text_settled() -> Option<String> {
+    for _ in 0..15 {
+        let now = crate::clipboard::get_text();
+        let ours = LAST.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if now.is_none() || now != ours {
+            return now;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
 }
 
 /// The oldest Wispr Flow text not yet taken, if any.
@@ -180,6 +197,7 @@ fn listen() {
             if msg.message == WM_CLIPBOARDUPDATE && ALWAYS.load(Ordering::Relaxed) && clipboard_owner_is_wispr() {
                 SWALLOW_UNTIL.store(now() + SWALLOW_MS, Ordering::Relaxed);
                 if let Some(text) = clipboard_text(hwnd).filter(|t| !t.trim().is_empty()) {
+                    *LAST.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.clone());
                     TEXTS.lock().unwrap_or_else(|e| e.into_inner()).push_back(text);
                 }
             }

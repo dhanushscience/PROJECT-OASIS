@@ -89,8 +89,14 @@ function onKey(/** @type {KeyboardEvent} */ e) {
 }
 
 ['keydown', 'keyup'].forEach((t) => window.addEventListener(t, /** @type {EventListener} */ (onKey), true));
-// Leaving the window with a key down: let its button go, or it would stay pressed.
+// Leaving the window with a key down: let its button go, or it would stay pressed. Not when the focus
+// comes straight back: showing the talk pill takes it for a moment (the engine gives it back), and
+// letting go then ended every recording made with the OASIS window in front (owner 2026-12-18).
+const BLUR_GRACE_MS = 300;
 window.addEventListener('blur', () => {
-  for (const button of held.values()) send(button, false);
-  held.clear();
+  setTimeout(() => {
+    if (document.hasFocus()) return;
+    for (const button of held.values()) send(button, false);
+    held.clear();
+  }, BLUR_GRACE_MS);
 });

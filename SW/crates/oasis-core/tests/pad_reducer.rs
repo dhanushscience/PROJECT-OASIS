@@ -384,6 +384,36 @@ fn confirmation_records_press_but_does_not_run_the_bound_action() {
 }
 
 #[test]
+fn during_a_question_a_click_of_the_talk_button_answers_and_a_hold_talks() {
+    let c = ArbiterConfig { voice_enabled: true, ..d() };
+    let ctx = ArbiterContext { confirmation_pending: true, ..desk() };
+    // Click: answers, starts nothing.
+    let down = step(&PadState::Idle, Down(ButtonId::TWO, at(0)), &c, &ctx);
+    let up = step(&down.next, Up(ButtonId::TWO, at(60)), &c, &ctx);
+    assert!(up.dispatched(G::Confirmation));
+    assert!(!up.has(&ArbiterEffect::StartVoiceCapture));
+    // Hold: talks; the release ends the recording and answers nothing.
+    let down = step(&PadState::Idle, Down(ButtonId::TWO, at(1000)), &c, &ctx);
+    let tick = step(&down.next, Tick(at(1350)), &c, &ctx);
+    assert!(tick.has(&ArbiterEffect::StartVoiceCapture));
+    let up = step(&tick.next, Up(ButtonId::TWO, at(2000)), &c, &ctx);
+    assert!(up.has(&ArbiterEffect::EndVoiceCapture));
+    assert!(!up.dispatched(G::Confirmation));
+}
+
+#[test]
+fn a_question_that_comes_up_while_talking_does_not_take_the_release() {
+    let c = ArbiterConfig { voice_enabled: true, ..d() };
+    let down = step(&PadState::Idle, Down(ButtonId::TWO, at(0)), &c, &desk());
+    let tick = step(&down.next, Tick(at(350)), &c, &desk());
+    assert!(tick.has(&ArbiterEffect::StartVoiceCapture));
+    let asking = ArbiterContext { confirmation_pending: true, ..desk() };
+    let up = step(&tick.next, Up(ButtonId::TWO, at(900)), &c, &asking);
+    assert!(up.has(&ArbiterEffect::EndVoiceCapture));
+    assert!(!up.dispatched(G::Confirmation));
+}
+
+#[test]
 fn integrity_block_still_records_press_but_skips_bound_tap() {
     let ctx = ArbiterContext {
         execution_allowed: false,

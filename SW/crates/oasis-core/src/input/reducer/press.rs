@@ -110,6 +110,12 @@ pub(super) fn on_down(
 
     if context.confirmation_pending && allows(claims, GestureClaimId::Confirmation, &state, context)
     {
+        // A click answers the question on release; a hold of the talk button still talks.
+        if config.voice_enabled && !config.push_to_talk_mask.is_empty() && held_now == config.push_to_talk_mask {
+            let delay = config.push_to_talk_delay(false);
+            let arm = PressArm { voice_ptt_deadline: Some(at.plus(delay)), ..PressArm::default() };
+            return Transition::with(pressed(arm), vec![set_timer(VOICE_PTT_TIMER, delay)]);
+        }
         return Transition::to(pressed(PressArm::default()));
     }
 

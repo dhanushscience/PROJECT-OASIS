@@ -42,6 +42,10 @@ pub trait VoiceMic: Send {
     fn level(&self) -> f32 {
         0.0
     }
+    /// Why the microphone could not be opened after a `start` that did not wait for the open, once.
+    fn failure(&mut self) -> Option<String> {
+        None
+    }
 }
 
 /// How often the loudness is sent while recording, for the pill's bars to follow the voice.
@@ -680,6 +684,17 @@ impl Voice {
 
     /// Timers and finished transcriptions. Returns what was heard.
     pub fn tick(&mut self, now: Instant, ctx: &VoiceContext<'_>) -> Vec<Heard> {
+        // The microphone opens on its own thread; one that could not open ends the recording. A pre-roll
+        // that failed (no recording yet) stops quietly: the recording's own start tries again and says why.
+        if let Some(why) = self.mic.as_mut().filter(|_| self.mic_running).and_then(|m| m.failure()) {
+            self.stop_mic();
+            self.clip = None;
+            if !self.is_idle() {
+                (ctx.emit)(EngineEvent::VoiceDropped { reason: "no_microphone".into() });
+                (ctx.emit)(EngineEvent::Note { text: why });
+                self.run(VecDeque::from([VoiceEvent::CancelRequested]), now, ctx, false);
+            }
+        }
         let wispr = { let v = VoiceSettings::from(ctx.settings); v.enabled && v.use_wispr };
         oasis_win::wispr::listen_always(wispr);
         self.keep_warm(ctx.settings);

@@ -97,11 +97,10 @@ pub(super) fn cue(settings: &Settings, wav: &'static [u8]) {
     if !voice.sounds {
         return;
     }
-    if voice.speaker.is_empty() {
-        oasis_win::system::play_wav(wav);
-    } else {
-        oasis_voice::cue::play(wav, &voice.speaker, oasis_win::system::play_wav);
-    }
+    // An output stream kept open (opened by the quiet wake cue at the press), as Wispr Flow keeps its
+    // AudioContext: the click then only hands over samples. `PlaySound` opened the device for every
+    // cue, came late and sometimes dropped the start click (owner 2026-12-18); it stays the fallback.
+    oasis_voice::cue::play(wav, &voice.speaker, oasis_win::system::play_wav);
 }
 
 /// Type `value` where the cursor is, and show `shown` in the activity list. In preview mode, or

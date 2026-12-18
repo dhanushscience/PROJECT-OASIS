@@ -21,8 +21,12 @@ pub fn talk_keys() -> Vec<u16> {
 fn keys_from_config(json: &str) -> Option<Vec<u16>> {
     let config: serde_json::Value = serde_json::from_str(json).ok()?;
     let shortcuts = config.pointer("/prefs/user/shortcuts")?.as_object()?;
-    let (keys, _) = shortcuts.iter().find(|(_, what)| what.as_str() == Some("ptt"))?;
-    let parsed: Option<Vec<u16>> = keys.split('+').map(|k| k.parse().ok()).collect();
+    shortcuts.iter().filter(|(_, what)| what.as_str() == Some("ptt")).find_map(|(keys, _)| parse_keys(keys))
+}
+
+fn parse_keys(keys: &str) -> Option<Vec<u16>> {
+    // Only keyboard keys (1-254): Wispr Flow also saves mouse buttons as shortcuts ("4099").
+    let parsed: Option<Vec<u16>> = keys.split('+').map(|k| k.parse().ok().filter(|vk| (1..=254).contains(vk))).collect();
     parsed.filter(|k| !k.is_empty())
 }
 
@@ -36,6 +40,9 @@ mod tests {
         assert_eq!(keys_from_config(one), Some(vec![20]));
         let chord = r#"{"prefs":{"user":{"shortcuts":{"162+32":"ptt"}}}}"#;
         assert_eq!(keys_from_config(chord), Some(vec![162, 32]));
+        // A mouse button saved as a talk shortcut is skipped; the keyboard one is used.
+        let mouse = r#"{"prefs":{"user":{"shortcuts":{"4099":"ptt","20":"ptt"}}}}"#;
+        assert_eq!(keys_from_config(mouse), Some(vec![20]));
     }
 
     #[test]

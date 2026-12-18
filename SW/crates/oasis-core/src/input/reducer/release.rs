@@ -20,8 +20,15 @@ pub(super) fn on_up(
         return Transition::to(state.clone());
     }
 
-    if context.confirmation_pending && allows(claims, GestureClaimId::Confirmation, state, context)
+    // A recording ends on its own release, even when a question came up while talking: answering
+    // it instead left the recording (and Wispr Flow's key) held, and blocked the next hold.
+    let talking = matches!(state, PadState::Claimed { claim: GestureClaimId::VoicePtt, .. })
+        || matches!(state, PadState::Pressed { arm, .. } if arm.voice_capturing);
+    if !talking && context.confirmation_pending && allows(claims, GestureClaimId::Confirmation, state, context)
     {
+        if matches!(state, PadState::Pressed { arm, .. } if arm.voice_ptt_deadline.is_some()) {
+            effects.push(ArbiterEffect::CancelTimer(VOICE_PTT_TIMER));
+        }
         effects.push(dispatch(button, GestureClaimId::Confirmation));
         return Transition::with(PadState::Idle, effects);
     }

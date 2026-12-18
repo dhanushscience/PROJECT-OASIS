@@ -647,14 +647,24 @@ fn run_loop<T: PadTransport + 'static>(
         let voice_events = |e: &ArbiterEffect| matches!(e, ArbiterEffect::StartVoiceCapture | ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture);
         if effects.iter().any(voice_events) || !wispr_held.is_empty() {
             if crate::wispr::chosen(&settings) && !voice.as_ref().is_some_and(|v| v.is_live()) {
+                let log = |line: &str| SecurityLog::at(shared.paths.voice_timing_log()).write(line);
                 for effect in &effects {
                     match effect {
-                        ArbiterEffect::StartVoiceCapture if wispr_held.is_empty() => {
+                        ArbiterEffect::StartVoiceCapture => {
+                            // Still held from before (should not happen): let go first, or Wispr Flow sees no new press.
+                            if !wispr_held.is_empty() {
+                                oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+                                log("wispr key was still held: let go first");
+                            }
                             wispr_held = crate::wispr::talk_keys();
                             oasis_win::wispr::hold_talk(&wispr_held, true);
+                            log(&format!("wispr key down keys={:?} question_open={}", wispr_held, context.confirmation_pending));
                         }
                         ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture => {
-                            oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+                            if !wispr_held.is_empty() {
+                                oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+                                log("wispr key up");
+                            }
                         }
                         _ => {}
                     }

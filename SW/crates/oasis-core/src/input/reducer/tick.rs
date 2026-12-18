@@ -107,7 +107,7 @@ pub(super) fn on_tick(
 
     if due(at, arm.voice_ptt_deadline)
         && held == config.push_to_talk_mask
-        && allows(claims, GestureClaimId::VoicePtt, state, context)
+        && ptt_allowed(claims, state, context)
     {
         effects.push(ArbiterEffect::StartVoiceCapture);
         effects.push(ArbiterEffect::CancelTimer(VOICE_PTT_TIMER));

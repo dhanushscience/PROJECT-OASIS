@@ -121,6 +121,13 @@ pub(super) fn allows(
     found.is_none_or(|c| c.can_claim(state, context))
 }
 
+/// The talk button's hold may start a recording: as `allows(VoicePtt)`, and also while a question
+/// waits, which a click still answers (owner 2026-12-17: "only when I hold it", also over Accept/Run).
+pub(super) fn ptt_allowed(claims: Claims<'_>, state: &PadState, context: &ArbiterContext) -> bool {
+    allows(claims, GestureClaimId::VoicePtt, state, context)
+        || (context.confirmation_pending && !context.meeting_reminder_active && !context.ai_session_active)
+}
+
 pub(super) fn due(at: Instant, deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|d| at.is_at_or_after(d))
 }

@@ -315,6 +315,9 @@ pub mod windows {
             fn level(&self) -> f32 {
                 self.0.level()
             }
+            fn failure(&mut self) -> Option<String> {
+                self.0.failure()
+            }
         }
 
         let stt_root = std::env::var_os("OASIS_STT_DIR")

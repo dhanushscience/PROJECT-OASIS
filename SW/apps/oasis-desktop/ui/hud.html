@@ -81,7 +81,7 @@
     transition: filter .12s ease; }
   #close .k:hover { filter: brightness(1.1); }
   #close .k:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-  #close .k i { font: normal 600 10px/1 ui-monospace, Consolas, monospace; opacity: .85; }
+  #close .k i { font: normal 600 11px/1 ui-monospace, Consolas, monospace; opacity: .85; }
   #close .k1 { --c: #ee5a24; }
   #close .k2 { --c: #1f9e8f; }
 
@@ -197,7 +197,7 @@
     font: inherit; font-size: 12px; font-weight: 700; color: #fff; background: var(--c); cursor: pointer;
     transition: filter .12s ease; }
   #mic .k:hover { filter: brightness(1.1); }
-  #mic .k i { font: normal 600 10px/1 ui-monospace, Consolas, monospace; opacity: .85; }
+  #mic .k i { font: normal 600 11px/1 ui-monospace, Consolas, monospace; opacity: .85; }
   #mic .k1 { --c: #ee5a24; }
   #mic .k2 { --c: #1f9e8f; }
   :root[data-theme='dark'] #mic .k1 { --c: #FF5A1F; color: #0A0A0A; }
@@ -261,6 +261,14 @@
     background: var(--face); border: var(--edge); color: var(--ink); box-shadow: var(--lift); white-space: nowrap;
     font-size: 12px; font-weight: 600; animation: rise .2s var(--ease); }
   #out[data-s='not_sure']:not([hidden]) + #choices { display: flex; }
+  /* Which control an answer is: the keyboard key itself, or a small pad with that button lit. */
+  .k i kbd, #choices kbd { display: inline-block; padding: 2px 5px; border-radius: 4px; font: 600 11px/1 ui-monospace, Consolas, monospace;
+    background: rgb(255 255 255 / .24); }
+  #choices kbd { background: color-mix(in srgb, var(--ink) 10%, transparent); }
+  .k i svg, #choices svg { display: block; width: 24px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1.4; }
+  .k i svg .on, #choices svg .on { fill: currentColor; }
+  #choices .ch { display: inline-flex; align-items: center; gap: 6px; }
+  #choices .ch + .ch { margin-left: 14px; }
   @media (prefers-reduced-motion: reduce) {
     #out, #out * { animation: none !important; }
     .g-ok .tick { stroke-dashoffset: 0; } .g-ok .pulse { opacity: 0; }
@@ -292,7 +300,7 @@
 <div id="close" role="status" hidden>
   <span class="sci"></span>
   <p class="q"></p>
-  <button type="button" class="k k1"><i>01</i><u>Close</u></button><button type="button" class="k k2"><i>02</i><u>Keep</u></button>
+  <button type="button" class="k k1"><i data-key="0">01</i><u>Close</u></button><button type="button" class="k k2"><i data-key="1">02</i><u>Keep</u></button>
 </div>
 <div id="note" role="status" aria-live="polite" hidden>
   <span class="sci"></span>
@@ -306,7 +314,7 @@
 <div id="mic" role="status" hidden>
   <span class="badge"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg></span>
   <span class="txt"><span class="lab">NEW MICROPHONE</span><span class="name"></span></span>
-  <button type="button" class="k k1"><i>01</i>Use it</button><button type="button" class="k k2"><i>02</i>Keep</button>
+  <button type="button" class="k k1"><i data-key="0">01</i>Use it</button><button type="button" class="k k2"><i data-key="1">02</i>Keep</button>
 </div>
 <script>
   const { listen } = window.__TAURI__.event;
@@ -333,7 +341,7 @@
     out.dataset.s = state;
     const failed = state === 'failed';
     out.querySelector('.cap').textContent = failed || state === 'command' || (state === 'not_sure' && label) ? label : (CAPTION[state] ?? '');
-    if (state === 'not_sure') document.getElementById('choices').textContent = label || '';
+    if (state === 'not_sure' && typeof label === 'string') document.getElementById('choices').textContent = label;
     out.hidden = false;
   }
   const rounds = [...pill.querySelectorAll('.round')];
@@ -437,6 +445,28 @@
   }));
 
   // The question's Run / Cancel (or Close / Keep) can be clicked too: a press of button 1 or 2, as on the pad.
+  // Which control each answer is (owner 2026-12-18: a new user could not tell "01" from "02"): the key
+  // itself when the buttons are keyboard keys, else a small pad with that button lit.
+  let input = null;
+  function keyGlyph(i) {
+    const key = input && input.keyboard && !input.hardware ? (input.keys[i] || '') : '';
+    if (key) return Object.assign(document.createElement('kbd'), { textContent: key, title: 'Button ' + (i + 1) });
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 24 10');
+    svg.setAttribute('role', 'img');
+    svg.setAttribute('aria-label', 'Pad button ' + (i + 1));
+    svg.innerHTML = [3.5, 12, 20.5].map((x, n) => `<circle cx="${x}" cy="5" r="3"${n === i ? ' class="on"' : ''}/>`).join('');
+    return svg;
+  }
+  function paintKeys() {
+    document.querySelectorAll('[data-key]').forEach((el) => el.replaceChildren(keyGlyph(Number(el.dataset.key))));
+  }
+  async function loadInput() {
+    try { input = (await invoke('settings_view')).input; } catch (_) { input = null; }
+    paintKeys();
+  }
+  loadInput();
+
   close.querySelectorAll('.k').forEach((k, i) => k.addEventListener('click', async () => {
     await invoke('press_button', { button: i, down: true }).catch(() => {});
     invoke('press_button', { button: i, down: false }).catch(() => {});
@@ -457,11 +487,18 @@
   // The microphone level has an event of its own (main.rs), so the other windows are not woken 20 times a second.
   listen('voice-level', ({ payload: e }) => { if (!pill.hidden && !pill.classList.contains('thinking')) level(e.level); });
   listen('engine-event', ({ payload: e }) => {
+    if (e.type === 'settings_changed') loadInput();
     // "Not sure": the three pad choices in the pill (the overlay labels show them too).
     if (e.type === 'confirm' && e.choices && e.choices.length) {
       answerLearn(true);
       close.hidden = true; mic.hidden = true;
-      return showOutcome('not_sure', e.choices.map((c, i) => (i + 1) + ' ' + c).join('  ·  '));
+      showOutcome('not_sure', null);
+      document.getElementById('choices').replaceChildren(...e.choices.map((c, i) => {
+        const ch = Object.assign(document.createElement('span'), { className: 'ch' });
+        ch.append(keyGlyph(i), c);
+        return ch;
+      }));
+      return;
     }
     if ((e.type === 'voice' && e.phase && e.phase !== 'idle') || e.type === 'confirm' || e.type === 'mic_offer') out.hidden = true;
     if (e.type === 'voice_outcome') return showOutcome(e.state, e.label);
