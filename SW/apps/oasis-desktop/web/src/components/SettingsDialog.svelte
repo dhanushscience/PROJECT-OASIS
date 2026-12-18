@@ -46,18 +46,18 @@
 
   // Most used first (DESIGN.md: order by frequency); rare and technical ones at the bottom.
   const SECTIONS = [
+    { id: 'general', name: 'General', about: 'Starting with Windows, button labels and scripts.', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' },
     { id: 'input', name: 'Pad & keys', about: 'How you press the three buttons: the OASIS interface, keyboard keys, or other ways. At least one stays on.', icon: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8h.01M12 12h.01M12 16h.01' },
+    { id: 'screen', name: 'Screen control', about: 'What OASIS may do in the window in front when you speak, and how it shows where it acts.', icon: 'M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5' },
     { id: 'voice', name: 'Voice', about: 'How a recording is turned into text and tidied, and what voice commands may do.', icon: 'M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4' },
     { id: 'models', name: 'Voice models', about: 'The speech and polish models on this PC, and which set it uses.', icon: 'M4 7h16v10H4zM8 7V4M16 7V4M8 20v-3M16 20v-3M9 11h6v2H9z' },
-    { id: 'screen', name: 'Screen control', about: 'What OASIS may do in the window in front when you speak, and how it shows where it acts.', icon: 'M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5' },
     { id: 'overlay', name: 'Overlay & look', about: 'The three bars on your screen and how OASIS itself looks.', icon: 'M3 5h18v11H3zM8 20h8M12 16v4' },
-    { id: 'gestures', name: 'Gestures', about: 'Pad gestures that work in every program.', icon: 'M9 11V5a2 2 0 0 1 4 0v6M13 10V8a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7 5 5 0 0 1-4.5-2.8L4 14a2 2 0 0 1 3.4-2L9 14' },
-    { id: 'extension', name: 'Browser extension', about: 'Install the extension in your browser, see if it is connected, and the YouTube gestures it serves.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18' },
-    { id: 'connections', soon: true, name: 'Connections', about: 'Your calendar and Spotify.', icon: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1' },
-    { id: 'general', name: 'General', about: 'Starting with Windows, button labels and scripts.', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' },
     { id: 'updates', name: 'Updates & data', about: 'New versions of OASIS, and reading your profiles from the file again.', icon: 'M12 4v11M7 10l5 5 5-5M5 20h14' },
     { id: 'privacy', name: 'Privacy', about: 'What OASIS may send to help improve it. All off until you switch it on.', icon: 'M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6z' },
+    { id: 'gestures', name: 'Gestures', about: 'Pad gestures that work in every program.', icon: 'M9 11V5a2 2 0 0 1 4 0v6M13 10V8a2 2 0 0 1 4 0v5a7 7 0 0 1-7 7 5 5 0 0 1-4.5-2.8L4 14a2 2 0 0 1 3.4-2L9 14' },
+    { id: 'extension', name: 'Browser extension', about: 'Install the extension in your browser, see if it is connected, and the YouTube gestures it serves.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18' },
     { id: 'activity', name: 'Activity', about: 'The last button press and what OASIS did recently.', icon: 'M3 12h4l3-8 4 16 3-8h4' },
+    { id: 'connections', soon: true, name: 'Connections', about: 'Your calendar and Spotify.', icon: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1' },
   ];
 
   /** @type {Record<string, HTMLElement>} */
