@@ -1,4 +1,4 @@
-//! A goal run by the user's own bigger model (owner 2026-12-16, as OpenSky does): each step the
+//! A goal run by the user's own bigger model (owner 2026-12-16): each step the
 //! model gets the window's controls as a numbered list (never a picture) and answers with tool
 //! calls; they run, the list is read again, and so on until it answers without a call, the user
 //! says stop, or [`MAX_STEPS`] pass. Risky steps ask first. What the user says meanwhile (live mode)
@@ -47,6 +47,8 @@ pub struct Setup {
     pub key: Option<String>,
     /// Send a picture of the window in front when it changed.
     pub images: bool,
+    /// Show the plan and wait for "continue" before the first action (Settings › Goals).
+    pub ask_first: bool,
 }
 
 /// Runs an action through the engine's own worker (open an app or a page, press a shortcut).
@@ -163,7 +165,8 @@ pub fn setup(settings: &oasis_settings::Settings, key_for: &dyn Fn(&str) -> Opti
         return None;
     }
     let images = voice.get("ScreenProviderImages").and_then(Value::as_bool).unwrap_or(true);
-    Some(Setup { base, model, key, images })
+    let ask_first = voice.get("ScreenGoalAskFirst").and_then(Value::as_bool).unwrap_or(false);
+    Some(Setup { base, model, key, images, ask_first })
 }
 
 fn agent() -> ureq::Agent {
@@ -213,6 +216,7 @@ fn make_tools() -> Value {
         f("scroll", "Scroll the window in front.", json!({"direction": {"type": "string", "enum": ["up", "down"]}}), &["direction"]),
         f("open", "Open an app by its name, or a web address in the browser.", json!({"target": {"type": "string"}}), &["target"]),
         f("hand_over", "Pause so the user can do a step only they may do (payment, sign-in, one-time code, CAPTCHA). They say continue when done.", json!({"reason": {"type": "string", "description": "What the user must do, in one short sentence."}}), &["reason"]),
+        f("plan", "Show the user the steps you will take, before or while you act.", json!({"steps": {"type": "array", "items": {"type": "string"}, "description": "At most 8 steps, a few words each."}}), &["steps"]),
         f("wait", "Wait for something to load, up to 5 seconds.", json!({"seconds": {"type": "number"}}), &["seconds"]),
     ])
 }
@@ -227,7 +231,7 @@ enum Piece {
     Failed(String, bool),
 }
 
-/// A streamed reply (OpenAI chat format, `"stream": true`) put together piece by piece, as OpenSky
+/// A streamed reply (OpenAI chat format, `"stream": true`) put together piece by piece
 /// does: its text, and its tool calls, each kept whole as the format writes it (extra fields too,
 /// such as Gemini's thought signature, which must go back with the call).
 #[derive(Default)]
@@ -431,6 +435,10 @@ fn next(rx: &Receiver<Piece>) -> Option<Piece> {
 fn screen() -> (String, Vec<Element>) {
     let window = oasis_win::window::foreground_window();
     let title = window.map(oasis_win::window::window_title).unwrap_or_default();
+    // A browser tab the OASIS Bridge extension reads: its page's own controls (page.rs).
+    if let Some(page) = super::page::screen(&title) {
+        return page;
+    }
     let elements = super::read_elements();
     let (list, picked) = controls(&elements);
     let listed: Vec<Element> = picked.into_iter().map(|i| elements[i].clone()).collect();
@@ -447,7 +455,7 @@ fn thumb() -> Option<Vec<u8>> {
 }
 
 /// Wait for the screen to answer what was done: until it is still for [`QUIET`] after a change, or
-/// `no_change` passes without one, at most `longest` (as OpenSky does). The last small copy taken.
+/// `no_change` passes without one, at most `longest`. The last small copy taken.
 fn settle(before: Option<Vec<u8>>, no_change: Duration, longest: Duration) -> Option<Vec<u8>> {
     let start = Instant::now();
     let (mut last, mut changed_at) = (before, None::<Instant>);
@@ -532,7 +540,11 @@ fn call(name: &str, args: &Value, listed: &[Element], act: &Act, asker: &Asker) 
             if (sensitive || is_risky(&e.name)) && !approved(format!("Press “{}”?", e.name)) {
                 return Ok("The user declined. Ask what they want instead.".into());
             }
-            let (how, _) = super::press(&e);
+            let how = match super::page::press(number(&args["element"]).unwrap_or(0)) {
+                Some(Ok(how)) => how,
+                Some(Err(why)) => return Ok(format!("Error: {why}")),
+                None => super::press(&e).0,
+            };
             if adds_to_cart(&e.name) {
                 return Ok(format!("Pressed \"{}\" ({how}). Check the new list: if the item now shows a quantity, or the cart count went up, it is in the cart. Do not press it again unless the user asked for more.", e.name));
             }
@@ -550,6 +562,10 @@ fn call(name: &str, args: &Value, listed: &[Element], act: &Act, asker: &Asker) 
             }
             if sensitive && !approved(format!("Type “{}”?", text.chars().take(60).collect::<String>())) {
                 return Ok("The user declined.".into());
+            }
+            let page_target = number(&args["element"]).or_else(|| listed.iter().position(|e| e.focused).map(|i| i + 1));
+            if let Some(done) = super::page::type_text(page_target, text, args["append"].as_bool().unwrap_or(false), enter) {
+                return Ok(done);
             }
             if let Some(e) = element(&args["element"]) {
                 super::click_into(&e);
@@ -581,7 +597,9 @@ fn call(name: &str, args: &Value, listed: &[Element], act: &Act, asker: &Asker) 
         }
         "scroll" => {
             let key = if args["direction"] == "up" { "PageUp" } else { "PageDown" };
-            act(ButtonAction { kind: "Shortcut".into(), value: key.into(), steps: vec![] });
+            if !super::page::scroll(key == "PageUp") {
+                act(ButtonAction { kind: "Shortcut".into(), value: key.into(), steps: vec![] });
+            }
             format!("Scrolled {}.", if key == "PageUp" { "up" } else { "down" })
         }
         "open" => {
@@ -631,6 +649,12 @@ fn hand_over(why: &str, show: &Show) -> String {
 /// was typed where the focus was, again and again: owner 2026-12-18).
 fn number(v: &Value) -> Option<usize> {
     v.as_u64().map(|n| n as usize).or_else(|| v.as_str()?.trim().trim_start_matches('#').parse().ok())
+}
+
+/// The plan's steps, one a line, at most 8, each short.
+fn plan_text(args: &Value) -> String {
+    let steps = args["steps"].as_array().map(Vec::as_slice).unwrap_or_default();
+    steps.iter().filter_map(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).take(8).map(|s| s.chars().take(60).collect::<String>()).collect::<Vec<_>>().join("\n")
 }
 
 /// The step, in a few words for the screen.
@@ -697,6 +721,7 @@ fn work(goal: &str, setup: &Setup, act: &Act, show: &Show, asker: &Asker, steps:
     let (mut images, mut streams, mut sent) = (setup.images, true, Vec::new());
     // The cart is checked against the order once, before the user is asked to pay.
     let mut cart_checked = false;
+    let mut planned = false;
     show(goal.to_string(), "working");
     let (now, mut listed) = screen();
     let mut messages = vec![json!({"role": "system", "content": SYSTEM}), screen_message(&format!("Goal: {goal}"), &now, images, &mut sent, None)];
@@ -740,6 +765,18 @@ fn work(goal: &str, setup: &Setup, act: &Act, show: &Show, asker: &Asker, steps:
                             "Not run: the screen changed while the user did their part.".to_string()
                         } else if carted {
                             "Not run: check the new list after adding to the cart first.".to_string()
+                        } else if name == "plan" {
+                            // The plan goes under the pill; with "Ask before a goal acts" on, the goal
+                            // waits for "continue" before its first action (owner 2026-12-18).
+                            let list = plan_text(&args);
+                            if !list.is_empty() {
+                                show(list, "plan");
+                            }
+                            if setup.ask_first && !planned {
+                                pause();
+                            }
+                            planned = true;
+                            "Plan shown to the user.".to_string()
                         } else {
                             show(doing(&name, &args, &listed), "working");
                             match call(&name, &args, &listed, act, asker) {
@@ -824,7 +861,7 @@ mod tests {
     fn a_real_provider_answers_with_tool_calls() {
         let base = std::env::var("OASIS_PLANNER_TEST_URL").expect("OASIS_PLANNER_TEST_URL");
         let model = std::env::var("OASIS_PLANNER_TEST_MODEL").unwrap_or_else(|_| "local".into());
-        let setup = Setup { base, model, key: std::env::var("OASIS_PLANNER_TEST_KEY").ok(), images: false };
+        let setup = Setup { base, model, key: std::env::var("OASIS_PLANNER_TEST_KEY").ok(), images: false, ask_first: false };
         let screen = "Window: Untitled - Notepad
 Controls (number, kind, name):
 #1 MenuItem \"File\"
@@ -882,7 +919,7 @@ Controls (number, kind, name):
                 let _ = s.flush();
             }
         });
-        Setup { base, model: "m".into(), key: None, images: false }
+        Setup { base, model: "m".into(), key: None, images: false, ask_first: false }
     }
 
     #[test]
@@ -991,7 +1028,8 @@ Controls (number, kind, name):
         prune(&mut m);
         assert_eq!(m[0]["content"], "Screen now: [older list removed]");
         assert_eq!(m[2]["content"], "Screen now c");
-        assert_eq!(tools().as_array().map(Vec::len), Some(7));
+        assert_eq!(tools().as_array().map(Vec::len), Some(8));
+        assert_eq!(plan_text(&json!({"steps": ["Open Zepto", " ", "Search milk"]})), "Open Zepto\nSearch milk");
         let shot = json!({"role": "user", "content": [{"type": "text", "text": "Screen now p"}, {"type": "image_url", "image_url": {"url": "x"}}]});
         let mut m = vec![shot.clone(), shot];
         prune_pictures(&mut m, 1);

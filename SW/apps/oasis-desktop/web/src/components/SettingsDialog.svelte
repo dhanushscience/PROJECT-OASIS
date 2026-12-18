@@ -46,7 +46,7 @@
 
   // Most used first (DESIGN.md: order by frequency); rare and technical ones at the bottom.
   const SECTIONS = [
-    { id: 'start', join: true, name: 'Getting started', about: 'How far the guide is, and the beta testers on Discord: get help and give feedback.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z' },
+    { id: 'start', join: true, name: 'Getting started', about: 'How far the guide is, and the community on Discord: get help and give feedback.', icon: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM15.5 8.5l-2 5-5 2 2-5z' },
     { id: 'general', name: 'General', about: 'Starting with Windows, button labels and scripts.', icon: 'M4 7h10M18 7h2M4 17h2M10 17h10M16 4v6M8 14v6' },
     { id: 'input', name: 'Pad & keys', about: 'How you press the three buttons: the OASIS interface, keyboard keys, or other ways. At least one stays on.', icon: 'M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2zM12 8h.01M12 12h.01M12 16h.01' },
     { id: 'screen', name: 'Screen control', about: 'What OASIS may do in the window in front when you speak, and how it shows where it acts.', icon: 'M5 4l6 15 2.2-6.3L19.5 10.5zM13.2 12.7 19 18.5' },
@@ -262,7 +262,7 @@
           <div class="pane legacy" bind:this={panes.gestures} hidden={current.id !== 'gestures'}><FieldCards host="gestures" /></div>
 
           <div class="pane legacy greyed" bind:this={panes.connections} hidden={current.id !== 'connections'}>
-            <p class="soonnote">Coming soon. Calendar and Spotify are still being tested, so they are switched off in this beta.</p>
+            <p class="soonnote">Coming soon. Calendar and Spotify are still being tested, so they are switched off for now.</p>
             <div class="soonbody" inert>
             <FieldCards host="connections" />
             {#key fields.drawn}{#if fields.drawn}<AccountsCards />{/if}{/key}
@@ -352,7 +352,7 @@
   nav button:hover { background: var(--hair); color: var(--ink); }
   nav button.cur { background: var(--ink); color: var(--inv); font-weight: 600; }
   nav button.dim { opacity: .38; }
-  /* Getting started stands out in the list: it is where the beta testers join. */
+  /* Getting started stands out in the list: it is where people join the Discord. */
   nav .joinTag { margin-left: auto; padding: 2px 7px; border-radius: var(--r-pill); background: var(--signal); color: var(--on-signal); font: 600 10.5px/1.3 var(--sans); }
   nav .soon { margin-left: auto; font: 500 10px/1 var(--mono); color: var(--faint); white-space: nowrap; }
   .soonnote { margin: 0 0 12px; padding: 10px 14px; border-radius: var(--r-row); background: var(--sunk); color: var(--muted); font-size: 13px; }

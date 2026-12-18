@@ -4,18 +4,21 @@
 //!
 //! Everything on the socket is untrusted local input, so in order: the page's origin is checked
 //! before the socket opens, the first frame must be a `hello` carrying the per-user token (within
-//! 2 s), only `hello`, `ping` and `youtube.*` frames are read, YouTube frames are limited to 60 a
-//! second, and frames are capped at 64 KiB. The extension can change which buttons show; it can
-//! never add an action (`BrowserBridgePolicy::can_introduce_actions` is always false).
+//! 2 s), only `hello`, `ping`, `youtube.*` and `page.reply` frames are read, YouTube frames are
+//! limited to 60 a second, and frames are capped at 64 KiB. The extension can change which buttons
+//! show; it can never add an action (`BrowserBridgePolicy::can_introduce_actions` is always false).
+//! A `page.reply` only answers a request the app sent ([`page_request`]): one with an id the app
+//! is not waiting for is dropped.
 //!
 //! Plain threads and the synchronous `tungstenite`: no async runtime (DECISIONS D3).
 
 use std::io::{self, ErrorKind};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -52,9 +55,19 @@ type OnEvent = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
 /// The `youtube` object sent to the extension (`oasis.settings`), read fresh on every hello.
 type SettingsSource = Arc<dyn Fn() -> Value + Send + Sync>;
 
+/// An accepted extension: where its frames go, and whether it reads pages (`"page": true` in its
+/// hello, from 1.4.0; an older one is never asked, so nothing waits on it).
+struct Client {
+    outbox: Sender<String>,
+    page: bool,
+}
+
 struct Shared {
     stop: AtomicBool,
-    clients: Mutex<Vec<Sender<String>>>,
+    clients: Mutex<Vec<Client>>,
+    /// Page requests waiting for their `page.reply`, by id.
+    pending: Mutex<HashMap<u64, Sender<Value>>>,
+    next_id: AtomicU64,
     connected: AtomicUsize,
     rejected: AtomicUsize,
     token: String,
@@ -84,6 +97,8 @@ impl BridgeServer {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             clients: Mutex::new(Vec::new()),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
             connected: AtomicUsize::new(0),
             rejected: AtomicUsize::new(0),
             token,
@@ -92,6 +107,7 @@ impl BridgeServer {
             settings: Arc::new(settings),
         });
         (shared.on_event)(BridgeEvent::Status(format!("LISTENING · 127.0.0.1:{port}")));
+        *ACTIVE.lock().unwrap_or_else(|e| e.into_inner()) = Arc::downgrade(&shared);
 
         let accept_shared = Arc::clone(&shared);
         let accept = thread::Builder::new()
@@ -111,6 +127,11 @@ impl BridgeServer {
     /// Send `{ "type": "oasis.command", "command": … }` to every connected extension.
     pub fn send_command(&self, command: &str) {
         broadcast(&self.shared, json!({ "type": "oasis.command", "command": command }));
+    }
+
+    /// Ask the extensions that read pages about the tab in front (see [`page_request`]).
+    pub fn page_request(&self, message: Value, timeout: Duration) -> Option<Value> {
+        request(&self.shared, message, timeout)
     }
 
     /// Send the current YouTube settings to every connected extension.
@@ -135,6 +156,55 @@ impl Drop for BridgeServer {
     }
 }
 
+/// The running bridge, for [`page_request`] from the goal planner's thread.
+static ACTIVE: Mutex<Weak<Shared>> = Mutex::new(Weak::new());
+
+/// Ask the running bridge's page-reading extensions; `message` is an `oasis.page` request without
+/// its id. The first reply with `"ok": true`, or `None`: no bridge, no such extension, all said no
+/// (their browser is not in front, no access to the site), or none answered within `timeout`.
+pub fn page_request(message: Value, timeout: Duration) -> Option<Value> {
+    let shared = ACTIVE.lock().unwrap_or_else(|e| e.into_inner()).upgrade()?;
+    request(&shared, message, timeout)
+}
+
+fn request(shared: &Shared, mut message: Value, timeout: Duration) -> Option<Value> {
+    let targets: Vec<Sender<String>> = shared.clients.lock().ok()?.iter().filter(|c| c.page).map(|c| c.outbox.clone()).collect();
+    if targets.is_empty() {
+        return None;
+    }
+    let id = shared.next_id.fetch_add(1, Ordering::SeqCst);
+    message["id"] = id.into();
+    let (tx, rx) = mpsc::channel();
+    shared.pending.lock().ok()?.insert(id, tx);
+    let text = message.to_string();
+    let asked = targets.iter().filter(|t| t.send(text.clone()).is_ok()).count();
+    let deadline = Instant::now() + timeout;
+    let mut answer = None;
+    for _ in 0..asked {
+        match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+            Ok(reply) if reply["ok"] == true => {
+                answer = Some(reply);
+                break;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    if let Ok(mut pending) = shared.pending.lock() {
+        pending.remove(&id);
+    }
+    answer
+}
+
+/// A `page.reply` reaches the request waiting for its id; any other is dropped.
+fn answer(shared: &Shared, text: &str) {
+    let Ok(reply) = serde_json::from_str::<Value>(text) else { return };
+    let Some(id) = reply["id"].as_u64() else { return };
+    if let Some(waiting) = shared.pending.lock().ok().and_then(|p| p.get(&id).cloned()) {
+        let _ = waiting.send(reply);
+    }
+}
+
 fn settings_message(shared: &Shared) -> Value {
     json!({ "type": "oasis.settings", "youtube": (shared.settings)() })
 }
@@ -143,7 +213,7 @@ fn broadcast(shared: &Shared, message: Value) {
     let text = message.to_string();
     if let Ok(mut clients) = shared.clients.lock() {
         // A client whose thread has ended has dropped its receiver: forget it.
-        clients.retain(|client| client.send(text.clone()).is_ok());
+        clients.retain(|client| client.outbox.send(text.clone()).is_ok());
     }
 }
 
@@ -238,8 +308,9 @@ fn serve(
         let port = socket.get_ref().local_addr().map(|a| a.port()).unwrap_or(DEFAULT_PORT);
         (shared.on_event)(BridgeEvent::Status(format!("LISTENING · 127.0.0.1:{port}")));
     }
+    let page = serde_json::from_str::<Value>(&hello).is_ok_and(|h| h["page"] == true);
     if let Ok(mut clients) = shared.clients.lock() {
-        clients.push(outbox.clone());
+        clients.push(Client { outbox: outbox.clone(), page });
     }
     (shared.on_event)(BridgeEvent::Hello);
     let _ = outbox.send(settings_message(shared).to_string());
@@ -275,6 +346,8 @@ fn serve(
                 }
                 if let Some(event) = frame.event {
                     (shared.on_event)(BridgeEvent::YouTube(event));
+                } else if frame.message_type == "page.reply" {
+                    answer(shared, &text);
                 } else if frame.message_type == "hello" {
                     let _ = outbox.send(settings_message(shared).to_string());
                 }
@@ -472,6 +545,45 @@ mod tests {
     }
 
     #[test]
+    fn a_page_request_gets_its_own_reply_and_only_page_readers_are_asked() {
+        let (server, _rx) = recording_server("secret");
+        assert_eq!(server.page_request(json!({"type": "oasis.page", "op": "list"}), Duration::from_millis(300)), None, "no extension: no wait");
+        let mut old = connect(server.port(), Some(EXTENSION)).unwrap();
+        old.send(Message::text(r#"{"type":"hello","token":"secret"}"#)).unwrap();
+        let _settings = old.read().unwrap();
+        let started = Instant::now();
+        assert_eq!(server.page_request(json!({"type": "oasis.page", "op": "list"}), Duration::from_secs(1)), None);
+        assert!(started.elapsed() < Duration::from_millis(200), "an extension before 1.4.0 is not asked");
+
+        let mut ws = connect(server.port(), Some(EXTENSION)).unwrap();
+        ws.send(Message::text(r#"{"type":"hello","token":"secret","page":true}"#)).unwrap();
+        let _settings = ws.read().unwrap();
+        let browser = thread::spawn(move || {
+            let asked: Value = serde_json::from_str(&ws.read().unwrap().to_string()).unwrap();
+            assert_eq!((asked["type"].as_str(), asked["op"].as_str()), (Some("oasis.page"), Some("list")));
+            let id = asked["id"].as_u64().unwrap();
+            // A reply to a request never made is dropped; then a refusal, then the answer.
+            ws.send(Message::text(json!({"type": "page.reply", "id": id + 100, "ok": true, "title": "forged"}).to_string())).unwrap();
+            ws.send(Message::text(json!({"type": "page.reply", "id": id, "ok": true, "title": "Zepto"}).to_string())).unwrap();
+            ws
+        });
+        let reply = server.page_request(json!({"type": "oasis.page", "op": "list"}), Duration::from_secs(2)).expect("an answer");
+        assert_eq!(reply["title"], "Zepto");
+        let mut ws = browser.join().unwrap();
+
+        // A refusal ends the wait at once.
+        let browser = thread::spawn(move || {
+            let asked: Value = serde_json::from_str(&ws.read().unwrap().to_string()).unwrap();
+            ws.send(Message::text(json!({"type": "page.reply", "id": asked["id"], "ok": false, "error": "not focused"}).to_string())).unwrap();
+            ws
+        });
+        let started = Instant::now();
+        assert_eq!(server.page_request(json!({"type": "oasis.page", "op": "list"}), Duration::from_secs(2)), None);
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let _ = browser.join();
+    }
+
+    #[test]
     fn a_connection_that_never_says_hello_is_dropped() {
         let (server, rx) = recording_server("secret");
         let _ws = connect(server.port(), Some(EXTENSION)).unwrap();
@@ -488,6 +600,8 @@ mod tests {
         assert!(parse_frame(r#"{"no":"type"}"#).is_none());
         let ping = parse_frame(r#"{"type":"ping"}"#).unwrap();
         assert!(!ping.is_youtube && ping.event.is_none());
+        let reply = parse_frame(r#"{"type":"page.reply","id":1,"ok":true}"#).unwrap();
+        assert!(!reply.is_youtube && reply.event.is_none());
         let ended = parse_frame(r#"{"type":"youtube.ended","percent":"high"}"#).unwrap();
         assert_eq!(ended.event.unwrap().percent, None, "a non-number percent is ignored");
     }

@@ -6,7 +6,7 @@ Websocket: `ws://127.0.0.1:17322/oasis` (falls back to `ws://localhost:17322/oas
 
 ## Overview
 
-A Manifest V3 extension (`manifest.json`, version 1.3.1, name "OASIS Bridge"). A service worker holds the
+A Manifest V3 extension (`manifest.json`, version 1.4.0, name "OASIS Bridge"). A service worker holds the
 websocket to OASIS; content scripts on YouTube hosts report playback state and obey OASIS commands; a
 popup shows connection status and the hold-speed setting.
 
@@ -17,8 +17,11 @@ popup shows connection status and the hold-speed setting.
 | `background.js` | Service worker. Websocket client with token handshake (`hello`), reconnect backoff (1.5 s to 15 s), queued sends, 30 s keepalive alarm (`oasis-bridge-keepalive`, sends `ping`). Handles runtime messages `oasis.status`, `oasis.reconnect`, `oasis.holdRate`, and republishes any `youtube.*` message to OASIS. Forwards commands to YouTube tabs. |
 | `content.js` | Content script (isolated world). Tracks the `<video>` element, sends `youtube.*` events, receives `oasis.command`, `oasis.settings`, `oasis.holdRate`; pauses and resumes video while OASIS's microphone is open (only a video it paused itself). |
 | `adskip.js` | Content script in the page's `MAIN` world. Clicks Skip when it unlocks; on an unskippable ad it mutes it and raises the speed to 8x, then restores the saved rate and mute, posts `oasis.adSkipped` to the page. Never seeks to the end of an ad. |
-| `popup.html` / `popup.js` | Toolbar popup: CONNECTED / DISCONNECTED pill with reason, RETRY CONNECTION, hold-speed select. |
-| `manifest.json` | Permissions `storage`, `alarms`, `scripting`, `tabs`; hosts are YouTube domains plus `127.0.0.1` / `localhost` (port 17322). |
+| `page.js` | Injected on request into the active tab of the focused browser window (isolated world) for OASIS Goals: `list` returns the visible controls (id, tag, role, input type, name, value, disabled, checked, focused, secret, rect; at most 200, reading order, never the value of a password, card or one-time-code field); `click`, `type` (native value setter + input/change; contenteditable via insertText; select by option text) and `scroll` act by id. Ids live in a WeakMap, not the DOM. |
+| `popup.html` / `popup.js` | Toolbar popup: CONNECTED / DISCONNECTED pill with reason, RETRY CONNECTION, hold-speed select, PAGE CONTROL (asks for the optional all-sites access). |
+| `manifest.json` | Permissions `storage`, `alarms`, `scripting`, `tabs`; hosts are YouTube domains plus `127.0.0.1` / `localhost` (port 17322); optional hosts `http://*/*`, `https://*/*` (asked for only from the popup, for page control). |
+
+Page protocol (from 1.4.0; the `hello` says `"page": true`): OASIS sends `{"type":"oasis.page","id":N,"op":"list"|"click"|"type"|"scroll", "el", "text", "append", "direction"}`; the extension answers `{"type":"page.reply","id":N,"ok":…}` (`list` adds `title` and `items`). It answers `ok:false` when its browser window is not in front or the site is not allowed.
 
 ## Invariants
 

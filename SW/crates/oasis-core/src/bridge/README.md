@@ -13,7 +13,8 @@ The socket server itself lives in `oasis-platform` (see below).
 
 **How:**
 - `BrowserBridgePolicy::is_allowed_origin`: extension origins (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`), `http://127.0.0.1` and `http://localhost` pages, and a missing, empty or `null` origin; everything else is refused before the socket opens.
-- `is_known_message_type`: `hello`, `ping`, `youtube.*`; anything else is dropped.
+- `is_known_message_type`: `hello`, `ping`, `youtube.*`, `page.reply`; anything else is dropped. The server passes a `page.reply` only to the app request waiting for its id.
+- `page`: a web page's controls (`PageItem`, from the extension's `page.reply`) read as UI Automation kinds (`page_el`, `page_list` in the goal planner's `#N Kind "name"` list) so the planner's pay hand-over and secret-field checks hold; a secret field's name says "(password)", "(card number)" or "(one-time code)" and never carries its value. `same_tab` checks the window in front shows the tab.
 - `can_introduce_actions` is always `false`: the extension can change *which* buttons show,
   never *add* an action.
 - The per-user token (checked by the server) stops web pages and other local users; it does

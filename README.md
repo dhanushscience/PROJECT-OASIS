@@ -7,7 +7,7 @@
 
 ### Three buttons. Every app. Your voice.
 
-A small pad with three buttons, and a free Windows app that turns them into whatever the app in front of you needs.
+Free, open-source voice control for Windows: an alternative to OpenAI Skydive that does everyday things on your own PC. Three buttons (a small pad, or your keyboard) change with the app in front.
 
 [![Download](https://img.shields.io/badge/Download-Windows%2010%20%7C%2011-E8500F?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe)
 
@@ -15,9 +15,8 @@ A small pad with three buttons, and a free Windows app that turns them into what
 [![Downloads](https://img.shields.io/github/downloads/dhanushscience/PROJECT-OASIS/total?color=1E9A52)](https://github.com/dhanushscience/PROJECT-OASIS/releases)
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-B7410E?logo=rust)](SW/)
-[![Status](https://img.shields.io/badge/status-public%20beta-E8500F)](#status)
 
-[Website](https://dhanushscience.github.io/PROJECT-OASIS/) · [Install guide](beta/INSTALL.md) · [User guide](beta/USING.md) · [Report a bug](beta/FEEDBACK.md) · [Changelog](CHANGELOG.md)
+[Website](https://dhanushscience.github.io/PROJECT-OASIS/) · [Compare](#oasis-and-other-voice-agents) · [Help build Mac and Linux](#help-wanted-mac-and-linux) · [Install guide](beta/INSTALL.md) · [User guide](beta/USING.md) · [Report a bug](beta/FEEDBACK.md) · [Changelog](CHANGELOG.md)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/oasis-dark.png">
@@ -65,6 +64,45 @@ Hold a button, say it, let go. The same key types or acts, depending on what you
 | "new tab" | A new tab in your browser |
 | Press button 1 in Chrome | Your own action: a site, a shortcut or a short series of steps |
 
+## Live mode, goals and numbers
+
+- **Live mode.** Keep talking and requests line up and run in order. "Stop", "wait", volume and media act at once. Your PC's own sound is ignored (works well, not perfectly).
+- **Goals.** "Order a chocolate on Zepto" or "Book me an Uber from Mysore to Bangalore": a bigger model you choose (Gemini, OpenAI, Anthropic, Ollama and others) plans the steps, shown on screen, with Pause and Stop. Sign-in and payment are always yours.
+- **Show numbers.** Every button and link gets a number; say "click 4".
+- **No big model required.** Everyday commands and dictation run on the small models OASIS downloads, offline. The bigger model is only for goals.
+
+## Already use Wispr Flow?
+
+Choose **Wispr Flow** under Settings, Voice. Hold the talk button and Wispr Flow listens; OASIS takes its text and types it or runs it. No local speech model is needed for that. Wispr Flow sends your voice to its own service under its terms ([privacy](PRIVACY.md)); live mode does not use it.
+
+## OASIS and other voice agents
+
+| Feature | **Project OASIS** | OpenAI Skydive | OpenSky | Freefall |
+|---|---|---|---|---|
+| Price | **Free** | ChatGPT Pro or Business Premium | Free; you pay a paid model | Free; you pay a paid model |
+| Open source | **Yes, Apache-2.0** | No | Yes, MIT | Yes, MIT |
+| Windows | **Yes, the main platform** | Not listed | Yes | Preview |
+| Mac and Linux | **Coming soon** | Mac | Yes | Mac; Linux preview |
+| Everyday commands with no account or key | **Yes** | No | Built-in commands | Instant commands |
+| Speech to text on your PC | **Yes, by default** | No | Yes, by default on Mac and Windows | Optional |
+| Dictation into any text box, tidied as you go | **Yes** | Not listed | Not listed | Not listed |
+| Live, hands-free mode | **Yes, runs on your PC** | Yes, cloud | Yes, cloud | Preview, cloud |
+| Longer goals with a bigger model | **Yes: your key, or Ollama / LM Studio** | Yes | Yes | Yes |
+| Asks before sending, buying or deleting | **Yes; payment and sign-in stay yours** | Yes | Yes | Yes |
+| Numbers on screen (“click 4”) | **Yes, by voice** | Not listed | Yes, typed | Not listed |
+| A profile for each app, three buttons | **Yes, pad or keyboard** | Not listed | Not listed | Not listed |
+| Wispr Flow as your speech | **Yes** | Not listed | Not listed | Not listed |
+| Model watches live screen video | **No** | Yes | With Gemini Live | Live mode |
+| Spoken replies | **No** | Yes | Not listed | Optional |
+
+<sub>From each project's public pages on 18 December 2026: [OpenAI Skydive](https://openai.com/index/meet-skydive/), [OpenSky](https://github.com/saadkamal/opensky), [Freefall](https://github.com/walidboulanouar/freefall). "Not listed" means we did not find it there. Tell us if a line is wrong. Need Mac or Linux today, or a model that watches live video? One of the others fits better for now.</sub>
+
+## Help wanted: Mac and Linux
+
+Mac and Linux versions are coming soon, and I need help to build them. The core rules, settings and UI are portable; what is missing is the operating system layer (in `SW/crates/oasis-platform` and `oasis-win`): accessibility tree, typing and clicking, global keys, secrets and packaging. If you know macOS accessibility, X11 or Wayland automation, or Rust, open an issue or say hello on [Discord](https://discord.gg/H6YgKQDJt8).
+
+Also in the pipeline: doing several things at once. Partly there today (instant volume, media and stop, and a request queue).
+
 ## Get it
 
 1. **[Download the installer](https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe)** (about 11 MB).
@@ -96,7 +134,7 @@ The brain, `oasis-core`, has no operating-system code in it, so it is tested wit
 |---|---|
 | Rust workspace (11 crates) | [`SW/crates/`](SW/crates) |
 | Desktop app (Tauri + Svelte) | [`SW/apps/oasis-desktop/`](SW/apps/oasis-desktop) |
-| Browser extension (off in this beta) | [`SW/extensions/`](SW/extensions) |
+| Browser extension | [`SW/extensions/`](SW/extensions) |
 | Tester guides and release notes | [`beta/`](beta) |
 | Website | [`webpage` branch](../../tree/webpage) |
 | Installers and update feed | [Releases](https://github.com/dhanushscience/PROJECT-OASIS/releases) |
@@ -114,13 +152,15 @@ cargo build --release -p oasis-desktop
 
 ## Status
 
-OASIS is in **public beta**. It works and real people use it, so expect rough edges.
+OASIS is young. It works and real people use it, so expect some rough edges.
 
 - [x] Pad, profiles, overlay, Quick Launch
 - [x] Local voice typing and voice commands
+- [x] Live mode, screen control, goals with your own model, Wispr Flow
+- [ ] Mac and Linux
+- [ ] Several tasks at once (partly done)
 - [x] Self-updating installer
-- [ ] Calendar, Spotify and the browser extension (switched off, "Coming soon", still being tested)
-- [ ] Moving releases into this repository
+- [ ] Calendar and Spotify ("Coming soon", still being tested)
 
 ## Contributing
 

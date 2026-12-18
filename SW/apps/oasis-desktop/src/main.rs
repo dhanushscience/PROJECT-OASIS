@@ -13,6 +13,7 @@
 mod fixes;
 mod fixes_core;
 mod hud;
+mod labels;
 mod live;
 mod overlay;
 mod settings_view;
@@ -562,6 +563,7 @@ fn main() {
             overlay::create(app.handle(), saved, &dock)?;
             hud::create(app.handle())?;
             live::create(app.handle())?;
+            labels::create(app.handle())?;
             voice::watch_microphones(app.handle());
             #[cfg(windows)]
             follow_the_screen_in_use(app.handle().clone());

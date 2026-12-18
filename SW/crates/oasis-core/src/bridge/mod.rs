@@ -2,8 +2,10 @@
 //! `Services/BrowserBridge/YouTubeWatchState.cs`.
 //!
 //! The socket server itself lives in `oasis-platform` / `oasis-app`; this module only holds
-//! the decisions: who may connect, which messages are understood, and what YouTube is doing.
+//! the decisions: who may connect, which messages are understood, what YouTube is doing, and how a
+//! web page's controls read for the goal planner (`page`).
 
+pub mod page;
 pub mod policy;
 pub mod youtube_watch;
 

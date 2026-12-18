@@ -4,7 +4,7 @@
 
 Please report it privately, not in a public issue. Use GitHub private vulnerability reporting: open the **Security** tab of this repository and choose **Report a vulnerability**. We will reply as soon as we can, and credit you in the fix if you wish.
 
-Only the latest release is supported while OASIS is in public beta.
+Only the latest release is supported for now.
 
 ## What OASIS sends, and what it does not
 

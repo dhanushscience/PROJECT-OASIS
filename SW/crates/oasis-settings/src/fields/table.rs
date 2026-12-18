@@ -469,6 +469,15 @@ pub(super) fn specs(ctx: &FieldContext, settings: &Settings) -> Vec<Spec> {
             kind: Kind::Toggle,
         },
         Spec {
+            id: "screen.goal_ask_first",
+            section: "screen",
+            label: "Ask before a goal acts",
+            hint: "A goal first shows its plan under the pill and waits until you say continue or press Continue.",
+            place: Place::In("Voice", "ScreenGoalAskFirst"),
+            default: json!(false),
+            kind: Kind::Toggle,
+        },
+        Spec {
             id: "screen.provider",
             section: "screen",
             label: "Provider",

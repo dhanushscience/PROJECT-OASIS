@@ -10,7 +10,7 @@ Send a message to the person who invited you (or open an **Issue** in this repos
 2. **What you expected.**
 3. **What happened instead.** A screenshot or a short screen recording helps a lot
    (`Win+Shift+S` for a screenshot, `Win+Alt+R` to record).
-4. **Which version**: shown at the bottom of the left menu (`VERSION 0.1.0 · BETA`), or in the installer's file name.
+4. **Which version**: shown at the bottom of the left menu (`VERSION 0.3.0`), or in the installer's file name.
 
 ## Log files (please attach)
 

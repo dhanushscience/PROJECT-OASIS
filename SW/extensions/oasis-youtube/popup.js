@@ -56,6 +56,18 @@ async function refreshConnection() {
   }
 }
 
+// OASIS Goals read and press the page in front; that needs site access, asked for here (a user
+// click) and never at install.
+const ALL_SITES = { origins: ["http://*/*", "https://*/*"] };
+
+async function refreshPageAccess() {
+  const granted = await chrome.permissions.contains(ALL_SITES);
+  document.getElementById("pageState").textContent = granted
+    ? "On: OASIS Goals can read and press the page in front."
+    : "Off: OASIS Goals use the screen reader list on websites. Allow to let them read the page itself.";
+  document.getElementById("allowPages").hidden = granted;
+}
+
 async function init() {
   const holdRateEl = document.getElementById("holdRate");
   const rate = await loadHoldRate();
@@ -77,6 +89,16 @@ async function init() {
     await chrome.runtime.sendMessage({ type: "oasis.reconnect" });
     setTimeout(refreshConnection, 500);
   });
+
+  document.getElementById("allowPages").addEventListener("click", async () => {
+    try {
+      await chrome.permissions.request(ALL_SITES);
+    } catch {
+      // Refused or closed: the state below says so.
+    }
+    await refreshPageAccess();
+  });
+  await refreshPageAccess();
 
   await refreshConnection();
   setInterval(refreshConnection, 1500);

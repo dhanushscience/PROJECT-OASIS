@@ -13,7 +13,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
 use oasis_core::voice::mail::{mail_parts, MailParts};
-use oasis_core::voice::screen::{refers_to_clipboard, box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, ordinal_request, pick_ordinal, Kind as OrdKind, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
+use oasis_core::voice::screen::{label_command, label_targets, LabelCmd, refers_to_clipboard, box_text, chat_title, exact_item, same_chat, target_app, is_risky, is_screen, key_for, list_items, neighbour, nth_item, ordinal_request, pick_ordinal, Kind as OrdKind, position, roles_for, message_parts, rule_kind, scored_shortlist, search_text, shortlist, target_words, typed_text, Element, KINDS};
 use oasis_settings::Settings;
 
 const SERVER_START: Duration = Duration::from_secs(60);
@@ -345,6 +345,8 @@ pub fn goal_running() -> bool {
 
 #[cfg(windows)]
 pub mod planner;
+#[cfg(windows)]
+pub mod page;
 
 /// The list item last clicked, per window title, for "next" / "previous".
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -454,6 +456,11 @@ pub fn approve(action: &ButtonAction) -> bool {
 /// Decide and act for a screen command. `None`: not a screen command, or the model is not ready;
 /// the phrase then goes the normal way. Each call adds one log line.
 pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool) -> Option<Outcome> {
+    let label = label_command(heard);
+    // A bare number is a label only while labels are shown; else it is dictation.
+    if matches!(label, Some(LabelCmd::Pick { .. })) && lock(&SHOWN).is_none() {
+        return None;
+    }
     let started = Instant::now();
     #[cfg(windows)]
     let under = past_own_popup(window);
@@ -461,7 +468,14 @@ pub fn handle(log: &Path, heard: &str, window: &str, is_app: &dyn Fn(&str) -> bo
     let window = under.as_deref().unwrap_or(window);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let mut line = serde_json::json!({ "id": now.as_millis().to_string(), "at": now.as_secs(), "heard": heard, "window": window, "verdict": null, "route": "today" });
-    let outcome = decide(heard, window, is_app, &mut line);
+    let outcome = match label {
+        Some(cmd) => labels_step(cmd, window, &mut line),
+        None => {
+            // Any other screen command ends the labels.
+            hide_labels();
+            decide(heard, window, is_app, &mut line)
+        }
+    };
     // Whatever this command does next changes the window; its read is spent.
     invalidate();
     if let Err(e) = &outcome {
@@ -734,6 +748,13 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     if list_items(&elements).contains(&chosen) {
         *lock(&LAST) = Some((window.to_string(), e.name.clone()));
     }
+    let field = mail_target(heard, &elements) == Some(chosen);
+    finish(e, sure, field, heard, line)
+}
+
+/// Act on the chosen control: ask first when it is risky or unsure, focus a text box, else press it.
+/// `field`: a mail field named by the user (focused, not pressed).
+fn finish(e: Element, sure: f64, field: bool, heard: &str, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
     let label = label_of(&e);
     if is_risky(&e.name) || sure < SURE {
         line["did"] = serde_json::json!("asked first");
@@ -746,7 +767,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     }
     // A text box (or a mail's To row or body) gets the typing cursor, not a press (owner test
     // 2026-12-16: "go to the subject" pressed Proton's Subject box).
-    if matches!(e.role.as_str(), "Edit" | "ComboBox" | "Document") || mail_target(heard, &elements) == Some(chosen) {
+    if matches!(e.role.as_str(), "Edit" | "ComboBox" | "Document") || field {
         did_focus(line, &e)?;
         return Ok(Some(Outcome::Done(format!("Go to {}", if e.name.is_empty() { target_words(heard).join(" ") } else { e.name.clone() }))));
     }
@@ -759,6 +780,126 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
         return Err("the screen changed; nothing was pressed.".into());
     }
     Ok(Some(Outcome::Done(label)))
+}
+
+/// One numbered label for the overlay: its number (1 up) and the control's screen rectangle.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct Badge {
+    pub n: usize,
+    pub rect: (i32, i32, i32, i32),
+}
+
+type LabelSink = Arc<dyn Fn(Option<Vec<Badge>>) + Send + Sync>;
+/// Draws the labels (`Some`) or takes them down (`None`); set by the desktop app.
+static LABEL_SINK: Mutex<Option<LabelSink>> = Mutex::new(None);
+
+pub fn set_label_sink(sink: impl Fn(Option<Vec<Badge>>) + Send + Sync + 'static) {
+    *lock(&LABEL_SINK) = Some(Arc::new(sink));
+}
+
+/// The labels on screen: the window they belong to, when, and the controls (label n is `items[n - 1]`).
+struct Shown {
+    window: isize,
+    at: Instant,
+    items: Vec<Element>,
+}
+
+static SHOWN: Mutex<Option<Shown>> = Mutex::new(None);
+const LABELS_FOR: Duration = Duration::from_secs(30);
+
+fn hide_labels() {
+    if lock(&SHOWN).take().is_some() {
+        if let Some(sink) = lock(&LABEL_SINK).clone() {
+            sink(None);
+        }
+    }
+}
+
+fn front_id() -> isize {
+    #[cfg(windows)]
+    {
+        front_target().map_or(0, |w| w.0)
+    }
+    #[cfg(not(windows))]
+    0
+}
+
+/// Read the window in front and draw a number on each control. They end after 30 s, or when another
+/// window is in front.
+fn show_labels() -> Result<(), String> {
+    if let Some(why) = admin_block() {
+        return Err(why);
+    }
+    let window = front_id();
+    let elements = read_elements();
+    let items: Vec<Element> = label_targets(&elements).into_iter().map(|i| elements[i].clone()).collect();
+    if items.is_empty() {
+        return Err("nothing to number here.".into());
+    }
+    let badges = items.iter().enumerate().map(|(i, e)| Badge { n: i + 1, rect: e.rect }).collect();
+    let at = Instant::now();
+    *lock(&SHOWN) = Some(Shown { window, at, items });
+    match lock(&LABEL_SINK).clone() {
+        Some(sink) => sink(Some(badges)),
+        None => {
+            lock(&SHOWN).take();
+            return Err("numbers are not available here.".into());
+        }
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(Duration::from_millis(400));
+        let mine = lock(&SHOWN).as_ref().is_some_and(|s| s.at == at);
+        if !mine {
+            return; // taken down, or replaced by a newer set
+        }
+        if at.elapsed() > LABELS_FOR || front_id() != window {
+            hide_labels();
+            return;
+        }
+    });
+    Ok(())
+}
+
+/// "show numbers", "hide numbers", "click 12", "type hello in 7".
+fn labels_step(cmd: LabelCmd, window: &str, line: &mut serde_json::Value) -> Result<Option<Outcome>, String> {
+    line["route"] = serde_json::json!("screen");
+    line["kind"] = serde_json::json!("labels");
+    match cmd {
+        LabelCmd::Show => {
+            if window.ends_with("(oasis-desktop)") && !window.starts_with("OASIS (") {
+                return Err("switch to the app you want first; OASIS is in front.".into());
+            }
+            show_labels()?;
+            line["did"] = serde_json::json!("show numbers");
+            Ok(Some(Outcome::Done("Show numbers".into())))
+        }
+        LabelCmd::Hide => {
+            hide_labels();
+            line["did"] = serde_json::json!("hide numbers");
+            Ok(Some(Outcome::Done("Hide numbers".into())))
+        }
+        LabelCmd::Pick { n, text } => {
+            let (same, items) = match lock(&SHOWN).as_ref() {
+                Some(s) => (s.window == front_id(), s.items.clone()),
+                None => return Ok(None),
+            };
+            hide_labels();
+            if !same {
+                return Err("the window changed; say show numbers again.".into());
+            }
+            let e = items.get(n - 1).cloned().ok_or_else(|| format!("there is no number {n}."))?;
+            line["chosen"] = serde_json::json!(describe(&e));
+            line["label"] = serde_json::json!(n);
+            match text {
+                Some(text) => {
+                    did_focus(line, &e)?;
+                    let paste = ButtonAction { kind: "PasteText".into(), value: text, steps: vec![] };
+                    Ok(Some(Outcome::Run { action: paste, label: format!("Type into {n}") }))
+                }
+                None => finish(e, 1.0, false, "", line),
+            }
+        }
+    }
 }
 
 /// A mail field named by the user ("go to the subject", "click on the body", "the to field"), in any

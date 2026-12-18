@@ -1,4 +1,4 @@
-//! Goals with a bigger model (owner 2026-12-16, as OpenSky does): the user's own provider, any
+//! Goals with a bigger model (owner 2026-12-16): the user's own provider, any
 //! service with the OpenAI chat format, plans the steps of a goal the rules cannot do. It sees the
 //! window in front as a numbered list of its controls (never a picture) and answers with tool calls:
 //! press, type, key, scroll, open, wait. The engine runs them and shows it the list again, until the
@@ -90,12 +90,14 @@ pub fn controls(elements: &[Element]) -> (String, Vec<usize>) {
 
 pub const SYSTEM: &str = "You are the goal planner of OASIS, which controls the user's Windows PC for them.
 You see the window in front as a numbered list of its controls (kind, name, value), never as a picture.
+In a browser the list may come from the web page itself (\"Page controls (from the browser)\"): use those numbers the same way.
 How to work:
 - Act quickly. When you are sure, call several actions in one reply (click a field, type, press Enter).
 - After your actions run you get the new list of controls. Check it before going on.
 - Press a control by its number. To type into a text box, give its number to type_text: it replaces what the box holds (do not press Ctrl+A first). Set append only to add to the text already there.
 - Use key for shortcuts (Ctrl+L, Enter, Escape, Alt+Left), open for apps and web addresses.
 - Set sensitive to true on any action that sends, posts, buys, pays, submits or deletes: the user approves it first.
+- First call plan with the steps you will take (at most 8, a few words each), in the same reply as your first action. Call plan again only if the plan changes.
 - Do the whole goal yourself, step by step: open the website or app, fill in what the user said (places, date, time), choose the option they asked for.
 - Quantity: one of each item unless the user said a number. Before pressing Add, look at the item in the list: a quantity or a − / + next to it means it is already in the cart, so do not add it again. Press + only up to the number the user said. After each Add, check the new list before anything else.
 - Several items: keep a list of what the user asked for, and work through it one item at a time: search, add, check. Search in the site's own search box, not the address bar.
@@ -205,7 +207,7 @@ pub fn control(text: &str) -> Option<Control> {
 }
 
 /// Whether the screen changed enough to send a new picture: three or more cells of the small grey
-/// copy differ (Freefall gates on the mean, which misses a small change such as a new dialog line).
+/// copy differ (a gate on the mean misses a small change such as a new dialog line).
 pub fn changed(old: &[u8], new: &[u8]) -> bool {
     old.len() != new.len() || old.iter().zip(new).filter(|(a, b)| a.abs_diff(**b) > 8).count() >= 3
 }

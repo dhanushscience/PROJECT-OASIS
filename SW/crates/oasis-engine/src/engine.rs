@@ -869,7 +869,7 @@ fn run_loop<T: PadTransport + 'static>(
                         _ => {}
                     }
                     // A goal is being worked on: "stop" / "cancel" ends it; anything else steers it (it
-                    // reaches the model's next turn), as OpenSky does.
+                    // reaches the model's next turn).
                     #[cfg(windows)]
                     if crate::screen_control::planner::running() {
                         match crate::screen_control::planner::control(&heard.text) {

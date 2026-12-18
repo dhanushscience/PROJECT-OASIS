@@ -38,6 +38,10 @@ const MAX_WORDS: usize = 12;
 
 /// Whether a phrase looks like a screen command and is worth asking D1 about.
 pub fn worth_asking(text: &str) -> bool {
+    // "show numbers", "click 12": the engine decides, by whether labels are shown.
+    if label_command(text).is_some() {
+        return true;
+    }
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
@@ -865,6 +869,112 @@ fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
     (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who, text.to_string()))
 }
 
+/// A spoken request about numbered labels (owner 2026-12-18): show or hide them, or act on one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LabelCmd {
+    Show,
+    Hide,
+    /// "click 12", "12", "type hello in 7": the label, and the words to type in it.
+    Pick { n: usize, text: Option<String> },
+}
+
+/// A number from words: "12", "twelve", "twenty one" (1 to 999).
+fn number_of(w: &[&str]) -> Option<usize> {
+    const UNITS: [&str; 19] = [
+        "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen",
+        "seventeen", "eighteen", "nineteen",
+    ];
+    const TENS: [&str; 8] = ["twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+    let one = |x: &str| UNITS.iter().position(|u| *u == x).map(|i| i + 1);
+    let n = match w {
+        [x] if x.chars().all(|c| c.is_ascii_digit()) && x.len() <= 3 => x.parse().ok()?,
+        [x] => one(x).or_else(|| TENS.iter().position(|t| t == x).map(|i| (i + 2) * 10))?,
+        [t, u] => (TENS.iter().position(|x| x == t)? + 2) * 10 + one(u).filter(|&u| u < 10)?,
+        _ => return None,
+    };
+    (n > 0).then_some(n)
+}
+
+/// "show numbers", "hide numbers", "click 12", "12", "type hello in 7". Pure words: whether labels
+/// are shown decides what a bare number means (the engine).
+pub fn label_command(phrase: &str) -> Option<LabelCmd> {
+    let all = words(phrase);
+    let start = all.iter().take_while(|w| FILLERS.contains(&w.as_str())).count();
+    let rest: Vec<&str> = all[start..].iter().map(String::as_str).filter(|w| !matches!(*w, "the" | "me" | "all")).collect();
+    let joined = rest.join(" ");
+    const SHOW: [&str; 14] = [
+        "show numbers", "show number", "show labels", "show label", "show number labels", "numbers on", "turn on numbers", "number buttons",
+        "number screen", "number links", "number controls", "number items", "number everything", "label buttons",
+    ];
+    const HIDE: [&str; 11] = [
+        "hide numbers", "hide number", "hide labels", "hide label", "hide number labels", "remove numbers", "clear numbers", "numbers off",
+        "labels off", "turn off numbers", "stop numbers",
+    ];
+    if SHOW.contains(&joined.as_str()) {
+        return Some(LabelCmd::Show);
+    }
+    if HIDE.contains(&joined.as_str()) {
+        return Some(LabelCmd::Hide);
+    }
+    // "type hello in 7": the words as spoken, and the label at the end.
+    if rest.first() == Some(&"type") {
+        let lower = phrase.to_lowercase();
+        let at = lower.find("type ")? + 5;
+        let (cut, skip) = [" into ", " in ", " on "].iter().filter_map(|l| lower.rfind(l).map(|i| (i, l.len()))).max()?;
+        if cut < at {
+            return None;
+        }
+        let tail = words(&lower[cut + skip..]);
+        let tail: Vec<&str> = tail.iter().map(String::as_str).skip_while(|w| matches!(*w, "number" | "label" | "box" | "field")).collect();
+        let text = phrase[at..cut].trim().trim_start_matches([':', ',']).trim();
+        return (!text.is_empty()).then(|| Some(LabelCmd::Pick { n: number_of(&tail)?, text: Some(text.to_string()) }))?;
+    }
+    let verbs = rest.iter().take_while(|w| matches!(**w, "click" | "press" | "open" | "select" | "tap" | "hit" | "choose" | "pick" | "go" | "to" | "on" | "number" | "no" | "label")).count();
+    (verbs <= 3).then(|| number_of(&rest[verbs..]).map(|n| LabelCmd::Pick { n, text: None }))?
+}
+
+/// The controls that get a numbered label, in reading order (top to bottom, rows within 10 px, then
+/// left to right); at most [`LABEL_MAX`]. Named (text boxes need no name), on-screen, not a whole
+/// pane or page.
+pub fn label_targets(elements: &[Element]) -> Vec<usize> {
+    const ROLES: &[&str] = &[
+        "Button", "Hyperlink", "ListItem", "TabItem", "MenuItem", "CheckBox", "RadioButton", "Edit", "ComboBox", "SplitButton", "TreeItem", "DataItem",
+    ];
+    // The window's own frame, when it was read: controls outside it are scrolled away.
+    let frame = elements.iter().filter(|e| e.role == "Window" && e.visible()).max_by_key(|e| (e.rect.2 - e.rect.0) * (e.rect.3 - e.rect.1)).map(|e| e.rect);
+    let mut found: Vec<usize> = (0..elements.len())
+        .filter(|&i| {
+            let e = &elements[i];
+            let (w, h) = (e.rect.2 - e.rect.0, e.rect.3 - e.rect.1);
+            let (cx, cy) = e.centre();
+            (ROLES.contains(&e.role.as_str()) || e.button_like())
+                && e.visible()
+                && (!e.name.trim().is_empty() || matches!(e.role.as_str(), "Edit" | "ComboBox"))
+                && w * h <= 400_000
+                && frame.is_none_or(|f| cx >= f.0 && cx < f.2 && cy >= f.1 && cy < f.3)
+        })
+        .collect();
+    found.sort_by_key(|&i| (elements[i].rect.1, elements[i].rect.0));
+    let mut rows: Vec<(i32, Vec<usize>)> = Vec::new();
+    for i in found {
+        let top = elements[i].rect.1;
+        match rows.last_mut().filter(|(t, _)| top - *t <= 10) {
+            Some((_, row)) => row.push(i),
+            None => rows.push((top, vec![i])),
+        }
+    }
+    rows.into_iter()
+        .flat_map(|(_, mut row)| {
+            row.sort_by_key(|&i| elements[i].rect.0);
+            row
+        })
+        .take(LABEL_MAX)
+        .collect()
+}
+
+/// The most labels drawn at once.
+pub const LABEL_MAX: usize = 150;
+
 /// A click on this asks first (design §7).
 pub fn is_risky(name: &str) -> bool {
     let n = name.to_lowercase();
@@ -874,6 +984,64 @@ pub fn is_risky(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn lel(role: &str, name: &str, rect: (i32, i32, i32, i32)) -> Element {
+        Element { name: name.into(), role: role.into(), rect, ..Default::default() }
+    }
+
+    #[test]
+    fn label_phrases() {
+        for p in ["Show numbers.", "show the numbers", "please show labels", "number the buttons", "Show me numbers"] {
+            assert_eq!(label_command(p), Some(LabelCmd::Show), "{p}");
+        }
+        for p in ["hide numbers", "Hide the labels.", "numbers off"] {
+            assert_eq!(label_command(p), Some(LabelCmd::Hide), "{p}");
+        }
+        let pick = |n| Some(LabelCmd::Pick { n, text: None });
+        assert_eq!(label_command("click 12"), pick(12));
+        assert_eq!(label_command("12"), pick(12));
+        assert_eq!(label_command("12."), pick(12));
+        assert_eq!(label_command("click twelve"), pick(12));
+        assert_eq!(label_command("press twenty-one"), pick(21));
+        assert_eq!(label_command("open number 3"), pick(3));
+        assert_eq!(label_command("Click on 7."), pick(7));
+        assert_eq!(
+            label_command("type hello there in 7"),
+            Some(LabelCmd::Pick { n: 7, text: Some("hello there".into()) })
+        );
+        assert_eq!(label_command("Type Hello into number three."), Some(LabelCmd::Pick { n: 3, text: Some("Hello".into()) }));
+    }
+
+    #[test]
+    fn label_phrases_that_are_not() {
+        for p in ["click link number 2", "click on the first link", "click save", "type hello", "type see you in five minutes", "open chrome", "0", "1000", "show me the file"] {
+            assert_eq!(label_command(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn label_targets_in_reading_order() {
+        let list = vec![
+            lel("Window", "App", (0, 0, 1000, 800)),
+            lel("Button", "Right", (500, 12, 560, 40)),
+            lel("Button", "Left", (10, 10, 60, 40)),
+            lel("Button", "Second row", (10, 100, 60, 130)),
+            lel("Button", "", (10, 200, 60, 230)),
+            lel("Edit", "", (100, 300, 300, 330)),
+            lel("Button", "Off screen", (10, 2000, 60, 2030)),
+            lel("Pane", "Whole page", (0, 50, 1000, 800)),
+            lel("Button", "Empty rect", (5, 5, 5, 5)),
+            lel("Text", "Label", (10, 400, 60, 430)),
+        ];
+        let names: Vec<&str> = label_targets(&list).iter().map(|&i| list[i].name.as_str()).collect();
+        assert_eq!(names, ["Left", "Right", "Second row", ""]);
+    }
+
+    #[test]
+    fn label_targets_are_capped() {
+        let list: Vec<Element> = (0..400).map(|i| lel("Button", "b", (0, i * 20, 50, i * 20 + 15))).collect();
+        assert_eq!(label_targets(&list).len(), LABEL_MAX);
+    }
 
     #[test]
     fn screen_kinds_above_the_floor_only() {
@@ -1098,15 +1266,15 @@ mod tests {
         // Chrome on a screen left of the main one (negative x), Google's logo link before the results.
         let at = |name: &str, role: &str, x: i32, y: i32, w: i32, h: i32| Element { name: name.into(), role: role.into(), rect: (x, y, x + w, y + h), ..Default::default() };
         let g = vec![
-            at("free fall github - Google Search", "Document", -1366, 87, 1366, 633),
+            at("voice agent github - Google Search", "Document", -1366, 87, 1366, 633),
             at("Skip to main content", "Hyperlink", -1355, 145, 110, 44),
             at("Go to Google Home", "Hyperlink", -1348, 124, 27, 29),
             at("GitHub", "Hyperlink", -1192, 126, 83, 20),
-            at("A 100% FREE Open Source Alternative to OpenAI Skydive", "Hyperlink", -1073, 502, 485, 83),
-            at("$0 OpenAI Skydive Clone Runs 736ms Two-Brain AI", "Hyperlink", -1073, 662, 485, 66),
+            at("A 100% FREE Open Source Voice Agent for Windows", "Hyperlink", -1073, 502, 485, 83),
+            at("$0 Voice Agent Runs 736ms Two-Brain AI", "Hyperlink", -1073, 662, 485, 66),
         ];
-        assert_eq!(g[pick_ordinal(&g, 0, Kind::Link).unwrap()].name, "A 100% FREE Open Source Alternative to OpenAI Skydive");
-        assert_eq!(g[pick_ordinal(&g, 1, Kind::Link).unwrap()].name, "$0 OpenAI Skydive Clone Runs 736ms Two-Brain AI");
+        assert_eq!(g[pick_ordinal(&g, 0, Kind::Link).unwrap()].name, "A 100% FREE Open Source Voice Agent for Windows");
+        assert_eq!(g[pick_ordinal(&g, 1, Kind::Link).unwrap()].name, "$0 Voice Agent Runs 736ms Two-Brain AI");
         assert_eq!(e[pick_ordinal(&e, 1, Kind::Link).unwrap()].name, "Second result");
         assert_eq!(e[pick_ordinal(&e, -1, Kind::Link).unwrap()].name, "Third result");
         assert_eq!(pick_ordinal(&e, 3, Kind::Link).unwrap_err(), "There is no fourth link here.");

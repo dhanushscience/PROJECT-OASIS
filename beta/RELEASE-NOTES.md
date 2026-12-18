@@ -1,5 +1,14 @@
 # What's new
 
+## 0.3.0
+
+- Goals with your own model: sign-in and payment stay yours, the steps show on screen, with Pause and Stop. You can ask to approve the plan first.
+- "Show numbers": every button and link gets a number; say "click 4".
+- "Click the first link", WhatsApp groups, and faster goal steps.
+- Screen pictures can go with a goal to your model provider (you can turn this off).
+- Browser extension 1.4.0 can read and use the page for goals, after you allow it.
+- No more beta label.
+
 ## 0.1.8
 
 - OASIS's home is now github.com/dhanushscience/PROJECT-OASIS, with the website at dhanushscience.github.io/PROJECT-OASIS. Updates and voice models come from there. Nothing to do on your side.

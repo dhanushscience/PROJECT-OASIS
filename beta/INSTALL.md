@@ -12,7 +12,7 @@ About 10 minutes. You do not need to be an administrator.
 ## 2. Install
 
 1. Double-click the file you downloaded.
-2. Windows may show **"Windows protected your PC"**. This is normal for a beta: the app is not signed yet.
+2. Windows may show **"Windows protected your PC"**. This is expected: the app is not signed yet.
    Click **More info**, then **Run anyway**.
 3. Click **Next** and **Install**. Near the end, it asks **"Start OASIS automatically when you sign in to Windows?"**.
    Click **Yes** (recommended) so your pad and voice are ready every time you turn the computer on.

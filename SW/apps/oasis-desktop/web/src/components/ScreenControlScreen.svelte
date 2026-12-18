@@ -30,7 +30,7 @@
 
   // What to say: a few of each kind, as they are said.
   const SAY = [
-    { title: 'Click and open', ico: 'press', lines: ['Click on Performance', 'Open Kaver’s chat', 'Click on the first one'] },
+    { title: 'Click and open', ico: 'press', lines: ['Click on Performance', 'Open Kaver’s chat', 'Click on the first one', 'Show numbers'] },
     { title: 'Type and search', ico: 'keyboard', lines: ['Search for Iron Man trailer', 'Type see you at five', 'Press enter'] },
     { title: 'Windows', ico: 'layout', lines: ['Move Chrome to the left half', 'Make it maximized', 'Put this on my second screen'] },
     { title: 'Messages and email', ico: 'mail', lines: ['Send a message to Kaver saying I am on my way', 'Write a mail to Mahesh, subject hello, say the parts are here'] },
@@ -244,6 +244,13 @@
           <div class="rtext"><div class="rname">Provider</div><div class="hint">{f('screen.provider')?.hint}</div></div>
           <div class="ctl sel"><Select value={provider} options={f('screen.provider')?.options ?? []} label="Provider" onchange={(v) => setScreen('screen.provider', v)} /></div>
         </div>
+        {#if f('screen.goal_ask_first')}
+          <div class="srow">
+            <Ico n="list" />
+            <div class="rtext"><div class="rname">{f('screen.goal_ask_first').label}</div><div class="hint">{f('screen.goal_ask_first').hint}</div></div>
+            <Switch checked={!!f('screen.goal_ask_first').value} label="Ask before a goal acts" onchange={(v) => setScreen('screen.goal_ask_first', v)} />
+          </div>
+        {/if}
         {#if f('screen.provider_images')}
           <div class="srow">
             <Ico n="eye" />

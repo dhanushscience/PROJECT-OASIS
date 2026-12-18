@@ -157,7 +157,9 @@
           socket.send(JSON.stringify({
             type: "hello",
             client: "oasis-bridge-extension",
-            version: "1.3.0",
+            version: chrome.runtime.getManifest().version,
+            // This copy reads and drives the page in front for OASIS Goals (page.js).
+            page: true,
             token
           }));
         } catch {
@@ -185,6 +187,8 @@
 
         if (msg.type === "oasis.settings" || msg.type === "oasis.command")
           forwardToYouTubeTabs(msg);
+        else if (msg.type === "oasis.page")
+          answerPage(msg);
       };
 
       socket.onclose = (ev) => {
@@ -249,6 +253,59 @@
     queued.push(payload);
     if (queued.length > 40)
       queued.shift();
+  }
+
+  // ---- page control (OASIS Goals) ---------------------------------------------------------------
+
+  // The tab in front: the active tab of this browser's focused window. When another program (or
+  // another browser) is in front, no tab is, and the app reads the screen another way.
+  async function frontTab() {
+    const win = await chrome.windows.getLastFocused({ populate: true });
+    if (!win || !win.focused || win.type !== "normal")
+      return null;
+    return (win.tabs || []).find((t) => t.active && t.id != null) || null;
+  }
+
+  async function runInPage(tabId, msg) {
+    const call = () => chrome.scripting.executeScript({
+      target: { tabId, allFrames: false },
+      func: (m) => (self.__oasisPage ? self.__oasisPage(m) : null),
+      args: [msg]
+    });
+    let [first] = await call();
+    if (first && first.result)
+      return first.result;
+    await chrome.scripting.executeScript({ target: { tabId, allFrames: false }, files: ["page.js"] });
+    [first] = await call();
+    return (first && first.result) || { ok: false, error: "no answer" };
+  }
+
+  // Answers an `oasis.page` request ({ id, op: list | click | type | scroll, el, text, append,
+  // direction }) with `page.reply`. Pages need site access: the optional host permission the
+  // popup asks for; without it scripting throws and the app falls back.
+  async function answerPage(msg) {
+    const op = String(msg.op || "");
+    const request = { op, el: msg.el, text: msg.text, append: msg.append, direction: msg.direction };
+    let reply;
+    try {
+      const tab = await frontTab();
+      if (!tab) {
+        reply = { ok: false, error: "not in front" };
+      } else {
+        reply = await runInPage(tab.id, request);
+        if (op === "list")
+          reply = { ...reply, title: tab.title || "" };
+      }
+    } catch (err) {
+      reply = { ok: false, error: String(err && err.message ? err.message : err) };
+    }
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ ...reply, type: "page.reply", id: msg.id }));
+      } catch {
+        // Closed meanwhile: the app has stopped waiting.
+      }
+    }
   }
 
   async function ensureContentScript(tabId) {

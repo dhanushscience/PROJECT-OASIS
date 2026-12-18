@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>OASIS Numbers</title>
+<style>
+  /* Numbered badges over the controls of the window in front ("show numbers"); labels.rs places the
+     window over one screen and sends each badge's spot in physical pixels. Click-through. */
+  :root { --accent: #1E6BFF; }
+  :root[data-theme='dark'] { --accent: #4C8DFF; }
+  html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; pointer-events: none;
+    font-family: "Segoe UI", system-ui, sans-serif; user-select: none; -webkit-user-select: none; }
+  b { position: absolute; min-width: 14px; box-sizing: border-box; padding: 1px 5px; border-radius: 999px; text-align: center;
+    background: var(--accent); color: #fff; font: 700 11.5px/14px "Segoe UI", system-ui, sans-serif;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .45), 0 0 0 1px rgba(255, 255, 255, .55); }
+</style>
+</head>
+<body>
+<script>
+  const { listen } = window.__TAURI__.event;
+  function theme() {
+    let t = null;
+    try { t = localStorage.getItem('oasis-theme'); } catch (_) { /* blocked storage: follow Windows */ }
+    if (t !== 'light' && t !== 'dark') t = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    document.documentElement.dataset.theme = t;
+  }
+  theme();
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', theme);
+  // badges: [{ n, x, y }] in physical pixels from this window's top left.
+  listen('labels', (e) => {
+    const k = 1 / (window.devicePixelRatio || 1);
+    document.body.replaceChildren(...(e.payload || []).map(({ n, x, y }) => {
+      const b = document.createElement('b');
+      b.textContent = n;
+      b.style.left = Math.round(x * k) + 'px';
+      b.style.top = Math.round(y * k) + 'px';
+      return b;
+    }));
+  });
+</script>
+</body>
+</html>

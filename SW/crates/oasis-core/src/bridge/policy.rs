@@ -31,7 +31,8 @@ impl BrowserBridgePolicy {
             return false;
         }
         let t = message_type.unwrap_or("");
-        t == "hello" || t == "ping" || starts_with_ignore_case(t, "youtube.")
+        // `page.reply` only answers a request the app made (the server drops one it did not ask for).
+        t == "hello" || t == "ping" || t == "page.reply" || starts_with_ignore_case(t, "youtube.")
     }
 
     /// Bridge input may change YouTube gating and overlay presentation. It can never introduce
@@ -67,10 +68,10 @@ mod tests {
 
     #[test]
     fn known_types_are_accepted_and_unknown_dropped() {
-        for t in ["hello", "ping", "youtube.progress", "youtube.ended"] {
+        for t in ["hello", "ping", "youtube.progress", "youtube.ended", "page.reply"] {
             assert!(P::is_known_message_type(Some(t)), "{t}");
         }
-        for t in ["execute", "RunScript", "oasis.command"] {
+        for t in ["execute", "RunScript", "oasis.command", "oasis.page", "page.click"] {
             assert!(!P::is_known_message_type(Some(t)), "{t}");
         }
     }

@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "labels",
+  "description": "The numbered labels drawn over the window in front (\"show numbers\"): listen for which numbers to draw. It calls no commands.",
+  "windows": ["labels"],
+  "permissions": ["core:default"]
+}

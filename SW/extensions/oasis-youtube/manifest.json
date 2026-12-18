@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "OASIS Bridge",
-  "version": "1.3.1",
-  "description": "Connects your browser to the OASIS desktop app so page activity can drive macros, ad skip, and playback gestures.",
+  "version": "1.4.0",
+  "description": "Connects your browser to the OASIS desktop app so page activity can drive macros, ad skip, playback gestures, and OASIS Goals on websites you allow.",
   "permissions": ["storage", "alarms", "scripting", "tabs"],
   "host_permissions": [
     "*://www.youtube.com/*",
@@ -14,6 +14,10 @@
     "http://localhost/*",
     "http://127.0.0.1:17322/*",
     "http://localhost:17322/*"
+  ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

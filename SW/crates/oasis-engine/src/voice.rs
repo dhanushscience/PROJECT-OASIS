@@ -390,7 +390,7 @@ impl Drop for PcGuard {
     }
 }
 
-/// The pause that ends a command in live mode (owner 2026-12-16, as OpenSky does).
+/// The pause that ends a command in live mode (owner 2026-12-16).
 pub const LIVE_PAUSE_MS: usize = 700;
 /// The pause that ends words to type, a message or plain talk in live mode: a breath in the middle
 /// must not cut it in two (owner 2026-12-16).

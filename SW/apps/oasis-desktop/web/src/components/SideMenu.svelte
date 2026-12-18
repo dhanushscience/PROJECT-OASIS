@@ -34,7 +34,7 @@
   <div class="lockup">
     <img class="mark ink" src="./oasis-logo-ink.png" alt="Project OASIS" />
     <img class="mark paper" src="./oasis-logo-paper.png" alt="" aria-hidden="true" />
-    <div class="ver"><span>VERSION {version}</span><span>BETA</span></div>
+    <div class="ver"><span>VERSION {version}</span></div>
   </div>
 </div>
 
