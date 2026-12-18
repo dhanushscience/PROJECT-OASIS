@@ -523,3 +523,13 @@ summary { position: relative; padding: 14px 32px 14px 0; font-size: 15px; font-w
 .btn-alt { gap: 10px; background: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
 .btn-alt:hover { box-shadow: 0 1px 2px rgb(0 0 0 / .18), 0 10px 22px -10px rgb(20 20 20 / .45); }
 @media (max-width: 760px) { .community { grid-template-columns: 1fr; padding: 22px; } }
+
+/* comparison table: scrolls sideways on small screens, first column stays put */
+.cmp { margin-top: 40px; overflow-x: auto; border: 1px solid var(--hair); border-radius: var(--r-card); background: var(--surface); }
+.cmp table { width: 100%; min-width: 760px; border-collapse: collapse; font-size: 15px; }
+.cmp th, .cmp td { padding: 12px 16px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--hair); }
+.cmp tbody tr:last-child > * { border-bottom: 0; }
+.cmp th[scope="row"] { font-weight: 600; position: sticky; left: 0; background: var(--surface); width: 24%; }
+.cmp td { color: var(--muted); }
+.cmp thead th:nth-child(2), .cmp td:nth-of-type(1) { color: var(--ink); background: rgb(30 107 255 / .07); }
+@media (max-width: 760px) { .cmp th[scope="row"] { width: 130px; min-width: 130px; } }

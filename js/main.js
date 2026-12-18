@@ -18,7 +18,7 @@
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (d) {
       var m = document.getElementById('hero-meta');
-      if (d && d.tag_name && m) m.textContent = d.tag_name + ' · Free beta · 11 MB installer';
+      if (d && d.tag_name && m) m.textContent = d.tag_name + ' · Free · 12 MB installer';
     })
     .catch(function () {});
 
