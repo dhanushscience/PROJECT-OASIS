@@ -514,3 +514,12 @@ summary { position: relative; padding: 14px 32px 14px 0; font-size: 15px; font-w
 .logos li:hover { color: var(--ink); border-color: var(--line); }
 .logos svg { flex: none; }
 @media (max-width: 1000px) { .ww { grid-template-columns: 1fr; gap: 32px; } }
+
+/* community: the beta testers' Discord */
+.community { margin-top: 40px; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 32px 48px;
+  padding: 28px 32px; border: 1px solid var(--hair); border-radius: var(--r-card); background: var(--surface); }
+.ways { display: grid; gap: 10px; color: var(--muted); font-size: 15.5px; }
+.ways b { color: var(--ink); font-weight: 600; }
+.btn-alt { gap: 10px; background: var(--ink); box-shadow: 0 1px 2px rgb(0 0 0 / .18); }
+.btn-alt:hover { box-shadow: 0 1px 2px rgb(0 0 0 / .18), 0 10px 22px -10px rgb(20 20 20 / .45); }
+@media (max-width: 760px) { .community { grid-template-columns: 1fr; padding: 22px; } }
