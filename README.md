@@ -18,12 +18,15 @@ Free, open-source voice control for Windows: an alternative to OpenAI Skydive th
 
 [Website](https://dhanushscience.github.io/PROJECT-OASIS/) · [Compare](#oasis-and-other-voice-agents) · [Help build Mac and Linux](#help-wanted-mac-and-linux) · [Install guide](beta/INSTALL.md) · [User guide](beta/USING.md) · [Report a bug](beta/FEEDBACK.md) · [Changelog](CHANGELOG.md)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/oasis-dark.png">
-  <img alt="The OASIS app, showing the Chrome profile with its three buttons" src="assets/oasis-light.png" width="860">
-</picture>
+<img alt="Animated demo: you say a request and OASIS opens Notepad and moves it, sends a WhatsApp message after asking, clicks Send, and stops when told" src="assets/demo.gif" width="760">
 
-<sub>The app follows your Windows theme. Light and dark are both first-class.</sub>
+<sub>A scripted animation of what OASIS does, with made-up names.</sub>
+
+### Light and dark
+
+<img alt="The OASIS app in light mode, showing the Chrome profile with its three buttons" src="assets/oasis-light.png" width="430"> <img alt="The OASIS app in dark mode, showing the same profile" src="assets/oasis-dark.png" width="430">
+
+<sub>The app follows your Windows theme. Shown with sample profiles.</sub>
 
 </div>
 
@@ -39,7 +42,7 @@ A keyboard shortcut means one thing in VS Code and another in YouTube. A pad wit
 | **Button 2** | Yours to set | Open Mail | Voice command: "open Spotify", "new tab" |
 | **Button 3** | Open Claude | Yours to set | Whatever you set |
 
-> These are the profiles in the screenshot above. Every button, in every app, is yours to set.
+> These are example profiles. Every button, in every app, is yours to set.
 
 ## What is inside
 
