@@ -261,6 +261,7 @@ fn start_engine(app: &AppHandle, hold_keys: bool) -> Result<EngineHandle, String
                 | oasis_engine::EngineEvent::MeetingReminder { .. }
                 // Voice was blocked: the pop-up that says what to do is in the window.
                 | oasis_engine::EngineEvent::SpeechBlocked { .. }
+                | oasis_engine::EngineEvent::GoalsOff
         ) {
             show_window(&events);
         }

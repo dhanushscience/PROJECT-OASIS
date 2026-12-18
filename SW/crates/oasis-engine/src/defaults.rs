@@ -326,7 +326,6 @@ pub mod windows {
         // The installer puts the default model in `Models\stt` beside the program; a model of the
         // user's own under their Models folder wins.
         let bundled_root = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.join("Models").join("stt")));
-        let fast_roots = (stt_root.clone(), bundled_root.clone());
         let model_folder = move |settings: &Settings| -> std::path::PathBuf {
             let name = VoiceSettings::from(settings).model_folder;
             let mine = stt_root.join(&name);
@@ -352,12 +351,9 @@ pub mod windows {
         VoiceParts {
             make_mic: Box::new(|settings: &Settings| Box::new(Mic(Microphone::new(&VoiceSettings::from(settings).microphone)))),
             make_loopback: Box::new(oasis_voice::Loopback::start),
-            make_fast: Arc::new(move || {
-                let name = "parakeet-tdt-ctc-110m";
-                let layout = std::iter::once(fast_roots.0.join(name)).chain(fast_roots.1.iter().map(|r| r.join(name))).find_map(|d| detect_model(&d, false)).ok_or("the 110M model is not installed")?;
-                let dlls = dll_folder().ok_or("the speech engine files were not found")?;
-                Ok(Box::new(SherpaTransducer::load_model(&dlls, &layout, 2, "cpu").map_err(|e| e.to_string())?) as Box<dyn SttEngine>)
-            }),
+            // Off (owner 2026-12-18): the small model misheard too much to act, and its decoding
+            // slowed the main one.
+            make_fast: Arc::new(|| Err("switched off".to_string())),
             fast_log: paths.local_app_data_root.join("fast-path.jsonl"),
             make_vad: Box::new(move || {
                 let dlls = dll_folder()?;

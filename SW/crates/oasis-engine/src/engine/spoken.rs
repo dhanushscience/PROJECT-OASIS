@@ -139,13 +139,20 @@ pub(super) fn handle_heard(
     // "Achieve …", "goal …": always a goal for the bigger model.
     if let Some(goal) = oasis_core::voice::planner::said_goal(&heard.text) {
         if !start_goal(ctx, &heard.text, &goal) {
+            tell_goals_off(ctx);
             ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: "Goals need a bigger model: Settings › Screen control › Goals.".into() });
         }
         return None;
     }
     // Without a bigger model this falls through to the normal way.
-    if oasis_core::voice::planner::errand(&heard.text) && start_goal(ctx, &heard.text, &heard.text) {
-        return None;
+    if oasis_core::voice::planner::errand(&heard.text) {
+        if start_goal(ctx, &heard.text, &heard.text) {
+            return None;
+        }
+        // Not while typing in a text box: there the words are only words. They go on as before.
+        if heard.focus != Focus::Editable {
+            tell_goals_off(ctx);
+        }
     }
     let voice = VoiceSettings::from(ctx.settings);
     let router = voice_router_settings(ctx.settings);
@@ -508,6 +515,21 @@ pub(super) fn close_target(action: &ButtonAction, front: &str) -> Option<String>
         return None;
     };
     Some(if !named.is_empty() { named } else if !front.is_empty() { front } else { "this window" }.to_string())
+}
+
+/// The "Goals are off" pop-up: only when no bigger model is set up, not when a goal already runs.
+fn tell_goals_off(ctx: &SpokenContext<'_>) {
+    #[cfg(windows)]
+    {
+        use oasis_platform::ports::SecretStore;
+        let store = oasis_platform::windows::dpapi::DpapiSecretStore::new(ctx.shared.paths.secrets_folder());
+        let key_for = |name: &str| store.get(name).ok().flatten().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        if crate::screen_control::planner::setup(ctx.settings, &key_for).is_none() {
+            ctx.shared.emit(EngineEvent::GoalsOff);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = ctx;
 }
 
 /// Hand `goal` to the bigger model (Settings › Screen control › Goals), when one is set and no goal

@@ -717,11 +717,25 @@ pub fn start(log: PathBuf, goal: String, setup: Setup, act: Act, say: Say, show:
     true
 }
 
+/// The same button a 4th time in a row (owner 2026-12-18: items were added over and over). A "+" is
+/// meant to be pressed again and again.
+fn repeats(last: &mut (String, u8), name: &str) -> bool {
+    if last.0 == name {
+        last.1 = last.1.saturating_add(1);
+    } else {
+        *last = (name.to_string(), 1);
+    }
+    let plus = name.trim() == "+" || name.to_lowercase().contains("increase");
+    !name.is_empty() && !plus && last.1 > 3
+}
+
 fn work(goal: &str, setup: &Setup, act: &Act, show: &Show, asker: &Asker, steps: &mut Vec<String>) -> Result<String, String> {
     let (mut images, mut streams, mut sent) = (setup.images, true, Vec::new());
     // The cart is checked against the order once, before the user is asked to pay.
     let mut cart_checked = false;
     let mut planned = false;
+    // The last button pressed and how often in a row.
+    let mut pressed = (String::new(), 0);
     show(goal.to_string(), "working");
     let (now, mut listed) = screen();
     let mut messages = vec![json!({"role": "system", "content": SYSTEM}), screen_message(&format!("Goal: {goal}"), &now, images, &mut sent, None)];
@@ -777,6 +791,8 @@ fn work(goal: &str, setup: &Setup, act: &Act, show: &Show, asker: &Asker, steps:
                             }
                             planned = true;
                             "Plan shown to the user.".to_string()
+                        } else if name == "press" && repeats(&mut pressed, number(&args["element"]).and_then(|n| listed.get(n.wrapping_sub(1))).map_or("", |e| &e.name)) {
+                            "Not run: that button was pressed 3 times in a row. Read the new list and try another way, or say what is in the way.".to_string()
                         } else {
                             show(doing(&name, &args, &listed), "working");
                             match call(&name, &args, &listed, act, asker) {
@@ -852,6 +868,15 @@ fn log_step(steps: &mut Vec<String>, line: String) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_fourth_press_of_the_same_button_is_refused() {
+        let mut last = (String::new(), 0);
+        let four = |last: &mut (String, u8), name| (0..4).map(|_| super::repeats(last, name)).collect::<Vec<_>>();
+        assert_eq!(four(&mut last, "Add"), [false, false, false, true]);
+        assert_eq!(four(&mut last, "+"), [false; 4]);
+        assert!(!super::repeats(&mut last, "Add"));
+    }
+
     use super::*;
 
     /// Against a real server with the OpenAI chat format: `OASIS_PLANNER_TEST_URL` (and

@@ -9,6 +9,7 @@
   import ConfirmDialog from './components/ConfirmDialog.svelte';
   import UpdatePrompt from './components/UpdatePrompt.svelte';
   import SpeechBlockedPrompt from './components/SpeechBlockedPrompt.svelte';
+  import GoalsOffPrompt from './components/GoalsOffPrompt.svelte';
   import PadPairPrompt from './components/PadPairPrompt.svelte';
   import PrivacyAsk from './components/PrivacyAsk.svelte';
   import { settingsUi, openSettings } from './settings.svelte.js';
@@ -135,6 +136,7 @@
 <ConfirmDialog />
 <UpdatePrompt />
 <SpeechBlockedPrompt />
+<GoalsOffPrompt />
 <PadPairPrompt />
 <PrivacyAsk />
 <Notices />

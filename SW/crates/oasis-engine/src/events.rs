@@ -74,6 +74,8 @@ pub enum EngineEvent {
     /// `smart_app_control`: Smart App Control is on, which has no exception list; otherwise an
     /// antivirus exclusion can help. The window explains and offers what works.
     SpeechBlocked { code: u32, smart_app_control: bool },
+    /// Something to book, order or buy was asked for, and no bigger model is set up.
+    GoalsOff,
     /// A spoken command was understood (or not). `outcome`: `ran`, `preview` (actions are off),
     /// `asking` (waiting for a pad press), `blocked`, `no_match` or `ignored`.
     VoiceCommand { heard: String, label: String, outcome: String, detail: String },

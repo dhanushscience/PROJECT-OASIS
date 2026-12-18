@@ -56,6 +56,7 @@ pub fn run(args: &[String]) -> ExitCode {
         }
         EngineEvent::ActionFailed { what, reason } => println!("  ✗ {what}: {reason}"),
         EngineEvent::Note { text } => println!("note: {text}"),
+        EngineEvent::GoalsOff => println!("goals are off: set a provider in Settings > Screen control"),
         EngineEvent::GoalStep { text, state } => println!("goal ({state}): {text}"),
         EngineEvent::Reminder { title, body } => println!("{title}: {body}"),
         EngineEvent::Notice { title, body } => println!("{title}: {body}"),

@@ -2,6 +2,12 @@
 
 All notable changes to OASIS. The format follows [Keep a Changelog](https://keepachangelog.com). Full notes: [beta/RELEASE-NOTES.md](beta/RELEASE-NOTES.md).
 
+## [0.3.1]
+
+- Ask to book, order or buy something with Goals off, and OASIS says how to turn Goals on.
+- A goal no longer presses the same button again and again.
+- The small test speech model is off, so the main one has more of the processor.
+
 ## [0.3.0]
 
 - Goals with your own model: sign-in and payment stay yours, the steps show on screen, with Pause and Stop. You can ask to approve the plan first.

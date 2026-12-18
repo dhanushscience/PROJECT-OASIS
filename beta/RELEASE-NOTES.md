@@ -1,5 +1,11 @@
 # What's new
 
+## 0.3.1
+
+- Ask to book, order or buy something with Goals off, and OASIS says how to turn Goals on.
+- A goal no longer presses the same button again and again.
+- The small test speech model is off, so the main one has more of the processor.
+
 ## 0.3.0
 
 - Goals with your own model: sign-in and payment stay yours, the steps show on screen, with Pause and Stop. You can ask to approve the plan first.
