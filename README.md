@@ -7,7 +7,7 @@
 
 ### Three buttons. Every app. Your voice.
 
-Free, open-source voice control for Windows: an alternative to OpenAI Skydive that does everyday things on your own PC. Three buttons (a small pad, or your keyboard) change with the app in front.
+Free, open-source voice control for Windows: an alternative to OpenAI Skydive that does everyday things on your own PC. It clicks buttons on your screen by name or number, has a hands-free live mode, and runs longer goals with a model you choose. Three buttons (a small pad, or your keyboard) change with the app in front.
 
 [![Download](https://img.shields.io/badge/Download-Windows%2010%20%7C%2011-E8500F?style=for-the-badge&logo=windows&logoColor=white)](https://github.com/dhanushscience/PROJECT-OASIS/releases/latest/download/OASIS-setup.exe)
 
@@ -46,6 +46,9 @@ A keyboard shortcut means one thing in VS Code and another in YouTube. A pad wit
 
 ## What is inside
 
+- **Screen control.** "Click Send", or "show numbers" then "click 4". It presses buttons, links and fields in the app in front.
+- **Live mode.** Hands-free: keep talking and requests run in order. See [Live mode, goals and numbers](#live-mode-goals-and-numbers).
+- **Goals.** A model you choose plans longer jobs, using the names of buttons and fields and a picture of the window when the screen changes. Pictures can be turned off.
 - **Profiles per app.** One profile for each program, switched for you. A button can paste keys, open an app or page, or run a short series of steps.
 - **Voice that stays on your PC.** Speech is recognised locally. The model that fits your PC is downloaded on first start. Online speech-to-text (Groq) is optional, uses your own key and is off until you turn it on.
 - **Self-correcting dictation.** Say "my name is Dhanush", and a slip like "danush" is fixed as it is typed, by cleanup rules and, on PCs that use it, a small OASIS fine-tuned polish model.
@@ -155,7 +158,7 @@ cargo build --release -p oasis-desktop
 
 ## Status
 
-OASIS is young. It works and real people use it, so expect some rough edges.
+OASIS is a released app, used and tested on real Windows PCs. Report anything that breaks.
 
 - [x] Pad, profiles, overlay, Quick Launch
 - [x] Local voice typing and voice commands
