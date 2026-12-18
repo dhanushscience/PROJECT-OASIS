@@ -2,6 +2,15 @@
 
 > Free, open-source (Apache-2.0) voice control app for Windows 10 and 11. A released app, not a prototype. Written mainly in Rust.
 
+## Can OASIS see the screen and click buttons?
+Yes. It reads buttons, links and fields through Windows UI Automation and presses them by name, for example "click Send". "Show numbers" labels every button so you can say "click 4". For longer goals, a model you choose plans the steps and also gets a picture of the window when the screen changes. It does not watch a continuous video of your screen.
+
+## Does OASIS have a live, hands-free mode?
+Yes. Turn on live mode and keep talking. Requests line up and run in order, and "stop", "wait", volume and media act at once. Speech for live mode runs on your PC.
+
+## Do I need the hardware pad?
+No. The pad is optional. Your keyboard works as the three buttons, and live mode needs no button at all.
+
 ## What is Project OASIS?
 Project OASIS is a free, open-source voice control app for Windows 10 and 11. You say what you want, and it opens apps, moves windows, clicks buttons and types. Speech and everyday commands run on your PC.
 
