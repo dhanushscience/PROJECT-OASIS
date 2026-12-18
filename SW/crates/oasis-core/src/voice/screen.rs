@@ -308,7 +308,7 @@ pub fn rule_kind(phrase: &str) -> Option<&'static str> {
     let starts = |l: &str| rest == l || rest.starts_with(&format!("{l} "));
     if crate::voice::mail::mail_parts_loose(&rest).is_some() {
         Some("compose_mail")
-    } else if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) || open_and_message(&rest).is_some() {
+    } else if ["write a message", "send a message", "message"].iter().any(|l| starts(l)) || open_and_message(&rest).is_some() || copied_message(&rest).is_some() {
         Some("send_message")
     } else if starts("type") {
         Some("type")
@@ -499,7 +499,13 @@ pub fn search_queries(name: &str) -> Vec<String> {
             out.push(q);
         }
     };
-    let words: Vec<String> = name.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).collect();
+    // A filler word is not a name: "the" finds "The Red Box", "and" any chat with it.
+    const FILLER: [&str; 12] = ["the", "and", "for", "with", "from", "our", "his", "her", "their", "your", "that", "this"];
+    let words: Vec<String> = name
+        .split_whitespace()
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase())
+        .filter(|w| !FILLER.contains(&w.as_str()))
+        .collect();
     for w in &words {
         if w.chars().count() >= 3 {
             add(w.chars().take(3).collect());
@@ -588,7 +594,59 @@ pub fn pick_chat(elements: &[Element], name: &str, wants_group: bool) -> Option<
 /// Who a message is for and what it says: "write a message to my friend Kaver saying I'll be
 /// late" → ("Kaver", "I'll be late"). The text may be empty ("message Kaver").
 pub fn message_parts(phrase: &str) -> Option<(String, String)> {
+    if let Some(name) = copied_message(phrase) {
+        return Some((name, COPIED.to_string()));
+    }
     message_parts_quoted(phrase).map(|(who, text)| (who, unquote(&text).trim_end_matches('.').trim().to_string()))
+}
+
+/// The message text that stands for "what is on the clipboard"; [`refers_to_clipboard`] is true for it.
+pub const COPIED: &str = "what I copied";
+
+/// Words of a spoken reference to the clipboard ("the message that I have copied").
+const COPY_WORDS: [&str; 24] = [
+    "the", "my", "this", "that", "message", "text", "what", "whatever", "thing", "i", "have", "has", "had", "ive", "just", "is", "was", "a", "it", "copied", "copy", "clipboard", "which", "one",
+];
+
+fn spoken_words(text: &str) -> Vec<String> {
+    text.split_whitespace().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).filter(|w| !w.is_empty()).collect()
+}
+
+/// Whether the whole text only points at the clipboard ("what I copied", "the copied message"): then
+/// that is the message to send. A message that merely says "copied" ("I copied your homework") is not.
+pub fn refers_to_clipboard(text: &str) -> bool {
+    let w = spoken_words(text);
+    w.iter().any(|x| x == "copied" || x == "clipboard") && w.iter().all(|x| COPY_WORDS.contains(&x.as_str()))
+}
+
+/// "Send the message that I have copied to Dhanush": who it goes to, when the words name the clipboard
+/// as the message. The reference is cut out wherever it stands ("send to Dhanush what I copied").
+pub fn copied_message(phrase: &str) -> Option<String> {
+    // The words as spoken (kept for the name's capitals) beside their lower-case forms.
+    let said: Vec<&str> = phrase.split_whitespace().map(|x| x.trim_matches(|c: char| !c.is_alphanumeric())).filter(|x| !x.is_empty()).collect();
+    let w: Vec<String> = said.iter().map(|x| x.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).collect();
+    let start = w.iter().take_while(|x| FILLERS.contains(&x.as_str())).count();
+    let (w, said) = (&w[start..], &said[start..]);
+    if !["send", "paste", "message", "text", "forward", "share", "write"].contains(&w.first()?.as_str()) || w.iter().any(|x| x == "saying" || x == "says") {
+        return None;
+    }
+    let at = w.iter().position(|x| x == "copied" || x == "clipboard")?;
+    let mut from = at;
+    while from > 0 && COPY_WORDS.contains(&w[from - 1].as_str()) {
+        from -= 1;
+    }
+    let mut to = at + 1;
+    while to < w.len() && COPY_WORDS.contains(&w[to].as_str()) {
+        to += 1;
+    }
+    // "to" must be outside the cut: it is what names the person. "the" before the name stays with it.
+    let rest: Vec<(&str, &str)> = (0..w.len()).filter(|i| *i < from || *i >= to).map(|i| (w[i].as_str(), said[i])).collect();
+    let name_at = rest.iter().position(|(l, _)| *l == "to")? + 1;
+    let mut name = &rest[name_at..];
+    while name.first().is_some_and(|(l, _)| ["my", "friend", "the", "a", "an", "our", "his", "her", "their", "your"].contains(l)) {
+        name = &name[1..];
+    }
+    (!name.is_empty()).then(|| name.iter().map(|(_, o)| *o).collect::<Vec<_>>().join(" "))
 }
 
 /// Wispr Flow writes a spoken message in quotes (`saying "Hi, how are you?"`, owner test 2026-12-17);
@@ -626,10 +684,14 @@ fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
         None => (&phrase[body..], ""),
     };
     let mut who = who.trim().trim_end_matches(['.', ',']).trim();
-    for lead in ["to ", "my friend ", "my ", "friend "] {
-        if who.to_lowercase().starts_with(lead) {
-            who = who[lead.len()..].trim();
-        }
+    // Speech puts a small word before a name ("the high school teacher", "a friend Kaver"): it is not
+    // part of it (owner 2026-12-17: "the" searched WhatsApp for "the" and opened "The Red Box").
+    // One word at a time until none is left ("to my friend Kaver", "a friend Kaver"); a name never ends up empty.
+    while let Some(lead) = ["to ", "my friend ", "my ", "friend ", "the ", "a ", "an ", "our ", "his ", "her ", "their ", "your "]
+        .iter()
+        .find(|l| who.to_lowercase().starts_with(**l) && who.len() > l.len())
+    {
+        who = who[lead.len()..].trim();
     }
     (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who.to_string(), text.to_string()))
 }
@@ -917,6 +979,21 @@ mod tests {
         assert_eq!(message_parts("Open high school teacher chat and say hi to him."), Some(("high school teacher".into(), "hi".into())));
         assert_eq!(message_parts("open Mahesh's chat and tell him I am late"), Some(("Mahesh".into(), "I am late".into())));
         assert_eq!(rule_kind("Open Danush and send a message Hi."), Some("send_message"));
+        // A small word before the name is not part of it.
+        assert_eq!(message_parts("Send a message to the high school teacher"), Some(("high school teacher".into(), String::new())));
+        assert_eq!(message_parts("send a message to a friend Kaver saying hi"), Some(("Kaver".into(), "hi".into())));
+        // The clipboard as the message.
+        let copied = |p: &str| message_parts(p).filter(|(_, t)| refers_to_clipboard(t)).map(|(n, _)| n);
+        assert_eq!(copied("Send the message that I have copied to Dhanush"), Some("Dhanush".into()));
+        assert_eq!(copied("send what I copied to the high school teacher."), Some("high school teacher".into()));
+        assert_eq!(copied("send to my friend Kaver the copied message"), Some("Kaver".into()));
+        assert_eq!(copied("Paste my clipboard to Mom"), Some("Mom".into()));
+        assert_eq!(copied("message Dhanush what I copied"), None, "no 'to': the old rule reads it");
+        assert_eq!(rule_kind("send the message that I have copied to Dhanush"), Some("send_message"));
+        assert!(!refers_to_clipboard("I copied your homework") && !refers_to_clipboard("see you at five"));
+        assert_eq!(copied("send a message to Kaver saying I copied your homework"), None);
+        assert_eq!(search_queries("the high school teacher")[0], "the high school teacher");
+        assert!(!search_queries("the high school teacher").iter().any(|q| q == "the"));
         // Wispr Flow's quotes around the message.
         assert_eq!(message_parts("Send a message to Kaver saying \"Hi, how are you?\""), Some(("Kaver".into(), "Hi, how are you?".into())));
         assert_eq!(message_parts("Open Danush and send a message \u{201c}See you soon.\u{201d}"), Some(("Danush".into(), "See you soon".into())));

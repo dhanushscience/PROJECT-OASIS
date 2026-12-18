@@ -168,6 +168,19 @@ fn move_to_screen(handle: i64, to: Option<&str>) -> Result<(), String> {
             })?
         }
     };
+    move_to_index(handle, &screens, target)
+}
+
+/// Move a window to the screen `monitor` (a monitor handle), keeping it maximized if it was.
+pub fn to_monitor(handle: i64, monitor: isize) -> Result<(), String> {
+    let screens = screens();
+    let target = screens.iter().position(|(m, _)| *m == monitor).ok_or("That screen has gone.")?;
+    move_to_index(handle, &screens, target)
+}
+
+fn move_to_index(handle: i64, screens: &[(isize, Screen)], target: usize) -> Result<(), String> {
+    let now = desktop::read(handle).ok_or("That window has gone.")?;
+    let from = screens.iter().position(|(m, _)| *m == now.monitor).unwrap_or(0);
     if target == from {
         return Ok(());
     }

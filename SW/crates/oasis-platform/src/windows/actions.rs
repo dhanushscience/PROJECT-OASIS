@@ -336,15 +336,20 @@ fn bring_forward<'a>(names: impl Iterator<Item = &'a String>) -> Forward {
     if windows.is_empty() {
         return Forward::NotRunning;
     }
-    if oasis_win::window::foreground_window().is_some_and(|f| windows.contains(&f)) {
-        return Forward::Front;
-    }
     // Back to front, so the first (front-most) ends up on top.
-    if windows.into_iter().rev().fold(false, |any, w| focus::activate(w) | any) {
-        Forward::Front
-    } else {
-        Forward::Blocked
+    let front = oasis_win::window::foreground_window().is_some_and(|f| windows.contains(&f))
+        || windows.iter().rev().fold(false, |any, &w| focus::activate(w) | any);
+    if !front {
+        return Forward::Blocked;
     }
+    // On another screen than the pointer's it came forward where the user was not looking: "Open
+    // Chrome" said "Done" with Chrome on the second monitor (owner 2026-12-18). It comes to this screen.
+    if let (Some(window), Some(here)) = (oasis_win::window::foreground_window().filter(|f| windows.contains(f)), oasis_win::desktop::cursor_monitor()) {
+        if oasis_win::desktop::read(window.0 as i64).is_some_and(|p| p.monitor != here) {
+            let _ = super::window_commands::to_monitor(window.0 as i64, here);
+        }
+    }
+    Forward::Front
 }
 
 /// One timing line in the security log: how long the request took to reach the point named (step 0

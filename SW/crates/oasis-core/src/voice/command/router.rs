@@ -1163,6 +1163,13 @@ mod tests {
         ("go back", &["Alt+Left"]), ("go forward", &["Alt+Right"]),
         ("next tab", &["Ctrl+Tab"]), ("previous tab", &["Ctrl+Shift+Tab"]),
         ("zoom in", &["Ctrl+="]), ("zoom out", &["Ctrl+-"]),
+        ("backspace", &["Backspace"]), ("delete", &["Delete"]), ("delete that", &["Backspace"]),
+        ("delete word", &["Ctrl+Backspace"]), ("delete the last word", &["Ctrl+Backspace"]),
+        ("delete line", &["Home", "Shift+End", "Backspace"]),
+        ("clear", &["Ctrl+A", "Backspace"]), ("clear all", &["Ctrl+A", "Backspace"]), ("clear the text", &["Ctrl+A", "Backspace"]),
+        ("go to the top", &["Ctrl+Home"]), ("top of the page", &["Ctrl+Home"]), ("scroll to the top", &["Ctrl+Home"]),
+        ("go to the bottom", &["Ctrl+End"]), ("go to the end of the page", &["Ctrl+End"]), ("scroll to bottom", &["Ctrl+End"]),
+        ("previous page", &["Alt+Left"]), ("next page", &["Alt+Right"]),
     ];
 
     fn keys_of(r: &RouteResult) -> Vec<String> {
@@ -1199,7 +1206,8 @@ mod tests {
         for said in [
             "copy the file", "I want to paste this later", "save the date please", "select all the things we discussed",
             "I need to copy the file", "undo the changes we made", "find my keys", "cut the cake", "go back home",
-            "ctrl t", "control t", "control alt", "tab", "space", "backspace", "press the enter key now",
+            // "backspace" alone is a command now (owner 2026-12-18), so it is not in this list.
+            "ctrl t", "control t", "control alt", "tab", "space", "press the enter key now",
         ] {
             let r = run(said);
             let table_keys = EDIT_PHRASES.iter().map(|(_, k)| k.iter().map(|s| s.to_string()).collect::<Vec<_>>()).collect::<Vec<_>>();
