@@ -231,6 +231,14 @@ fn clear_demo(app: &AppHandle, progress: &mut Progress) {
     });
 }
 
+/// The input switches after the welcome's device answer, or `None` when they already fit. No pad: the
+/// keyboard keys on and the pad off, so OASIS does not look for a pad the person does not own. A pad:
+/// the pad on (it is already, unless an earlier "no" was changed with Back); the keyboard is left alone.
+fn input_for_device(input: &InputSettings, has_device: bool) -> Option<InputSettings> {
+    let next = InputSettings { hardware: has_device, keyboard: input.keyboard || !has_device, ..input.clone() };
+    (next != *input).then_some(next)
+}
+
 fn in_demo(p: &Progress) -> bool {
     p.status.active() && matches!(p.step, StepId::FirstPress | StepId::Return)
 }
@@ -246,6 +254,14 @@ fn apply(app: &AppHandle, event: Event) {
     // The keys: held before the first press, let go from then on and on every way out.
     if guide::holds_keys(&after) != guide::holds_keys(&before) {
         engine(app, |e| e.hold_keys(guide::holds_keys(&after)));
+    }
+    // "Do you have a pad?" answered or changed with Back. Only then: a pad switched on by hand later stays on.
+    if let Some(has) = after.has_device.filter(|_| before.step == StepId::Welcome && after.has_device != before.has_device) {
+        engine(app, |e| {
+            if let Some(input) = input_for_device(&InputSettings::from(&e.settings()), has) {
+                let _ = e.change(|s| s.set_input(&input).map_err(oasis_settings::edit::EditError::Invalid));
+            }
+        });
     }
     // Button 2: the website goes on when the first press is asked for, and comes off after it.
     if in_demo(&after) && after.step == StepId::FirstPress && after.made.is_none() {
@@ -829,6 +845,20 @@ mod tests {
         let text = serde_json::to_string(&to_saved(&progress)).unwrap();
         assert!(text.contains("try_commands"), "{text}");
         assert_eq!(from_text(&text), Some(progress));
+    }
+
+    #[test]
+    fn no_pad_switches_the_pad_off_and_the_keys_on_and_a_pad_changes_nothing_new() {
+        let fresh_install = InputSettings { keyboard: true, ..InputSettings::default() };
+        let keyboard = input_for_device(&fresh_install, false).unwrap();
+        assert!(!keyboard.hardware && keyboard.keyboard && keyboard.keys == fresh_install.keys);
+        let old = InputSettings::default(); // keyboard off, from an earlier release
+        assert!(input_for_device(&old, false).is_some_and(|i| !i.hardware && i.keyboard), "never every way off");
+        assert_eq!(input_for_device(&fresh_install, true), None, "the pad answer leaves a fresh install as it is");
+        assert_eq!(input_for_device(&old, true), None);
+        let back = input_for_device(&keyboard, true).unwrap();
+        assert!(back.hardware && back.keyboard, "an answer changed with Back puts the pad on again");
+        assert_eq!(input_for_device(&keyboard, false), None);
     }
 
     #[test]

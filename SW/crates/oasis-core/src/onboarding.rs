@@ -9,7 +9,8 @@ pub enum Status {
     Running,
     /// The first press is done and no voice model is ready yet. The guide is off screen.
     WaitingForVoice,
-    /// A voice model became ready: one notice offers the voice part.
+    /// One notice offers the voice part. Only from a progress file saved by an earlier build: a model
+    /// that becomes ready now takes the guide straight back to `Running` at the voice key.
     VoiceOffered,
     Dismissed,
     Complete,
@@ -309,7 +310,9 @@ pub fn step(progress: &Progress, event: Event, facts: &Facts) -> Progress {
         Status::Dismissed | Status::Complete => return p,
         Status::WaitingForVoice => {
             match event {
-                Event::ModelReady if voice_possible(facts) => p.status = Status::VoiceOffered,
+                // Back on screen at the voice key by itself. An offer off screen (a banner in the main
+                // window only) looked to testers like the guide had stopped when the download finished.
+                Event::ModelReady if voice_possible(facts) => (p.status, p.notice_shown) = (Status::Running, true),
                 Event::SkipAll => p.status = Status::Dismissed,
                 _ => {}
             }
@@ -540,16 +543,73 @@ mod tests {
     }
 
     #[test]
-    fn with_no_voice_model_the_guide_waits_then_offers_the_voice_part_once() {
+    fn with_no_voice_model_the_guide_waits_then_goes_on_and_an_old_saved_offer_still_starts() {
         let none = Facts { voice_ready: false, ..READY };
         let back = Progress { step: StepId::Return, status: Status::Running, ..fresh() };
         let waiting = step(&back, Event::MainFocused, &none);
         assert_eq!((waiting.step, waiting.status), (StepId::VoiceKey, Status::WaitingForVoice));
         assert_eq!(step(&waiting, Event::ModelReady, &none).status, Status::WaitingForVoice, "not ready yet");
-        let offered = step(&waiting, Event::ModelReady, &READY);
-        assert_eq!(offered.status, Status::VoiceOffered);
+        let ready = step(&waiting, Event::ModelReady, &READY);
+        assert_eq!((ready.status, ready.step, ready.notice_shown), (Status::Running, StepId::VoiceKey, true));
+        let offered = Progress { status: Status::VoiceOffered, ..waiting };
         let started = step(&offered, Event::Next, &READY);
         assert_eq!((started.status, started.step, started.notice_shown), (Status::Running, StepId::VoiceKey, true));
+    }
+
+    /// What the desktop app sends when the downloader says the model is ready (`on_models`).
+    const MODEL_READY: [Event; 4] =
+        [Event::Unblocked(Blocked::Download), Event::Unblocked(Blocked::NoModel), Event::Unblocked(Blocked::Download), Event::ModelReady];
+
+    #[test]
+    fn the_guide_goes_on_by_itself_when_the_model_arrives_after_the_demo() {
+        use Event::*;
+        let none = Facts { voice_ready: false, ..READY };
+        let demo = Progress { step: StepId::FirstPress, status: Status::Running, ..fresh() };
+        let waiting = run(demo, &none, &[Blocked(super::Blocked::Download), Press, MainFocused]);
+        assert_eq!((waiting.step, waiting.status), (StepId::VoiceKey, Status::WaitingForVoice));
+        let back = run(waiting, &READY, &MODEL_READY);
+        assert_eq!((back.step, back.status), (StepId::VoiceKey, Status::Running), "the guide is on screen again, not behind a banner");
+        assert_eq!(blocking(&back), None);
+        let done = run(back, &READY, &[Next, CommandRan, TranscriptTyped, CommandRan, Next]);
+        assert_eq!((done.step, done.status), (StepId::Done, Status::Complete));
+    }
+
+    #[test]
+    fn the_model_arriving_at_any_step_changes_nothing_and_the_step_still_moves_on() {
+        use Event::*;
+        let moves = [
+            (StepId::Welcome, DeviceAnswer(false)),
+            (StepId::Layout, Next),
+            (StepId::Browser, BrowserChosen),
+            (StepId::Microphone, Next),
+            (StepId::Exit, PopupClosed),
+            (StepId::FirstPress, Press),
+            (StepId::Return, MainFocused),
+            (StepId::VoiceKey, Next),
+            (StepId::VoiceOpen, CommandRan),
+            (StepId::VoiceType, TranscriptTyped),
+            (StepId::VoiceClose, CommandRan),
+            (StepId::TryCommands, Next),
+        ];
+        for (at, event) in moves {
+            let p = Progress { step: at, status: Status::Running, blocked: vec![super::Blocked::Download], ..fresh() };
+            let after = run(p.clone(), &READY, &MODEL_READY);
+            assert_eq!(after, Progress { blocked: Vec::new(), ..p.clone() }, "{at:?}");
+            assert_ne!(step(&after, event, &READY).step, at, "{at:?} still moves on");
+        }
+    }
+
+    #[test]
+    fn a_download_that_fails_or_pauses_keeps_the_guide_waiting_until_a_model_is_ready() {
+        use Event::*;
+        let none = Facts { voice_ready: false, ..READY };
+        let waiting = Progress { step: StepId::VoiceKey, status: Status::WaitingForVoice, ..fresh() };
+        // failed: `blocked(no_model)`; paused: `blocked(download)`, and a model-ready with no model yet
+        let p = run(waiting, &none, &[Unblocked(super::Blocked::Download), Blocked(super::Blocked::NoModel), ModelReady, Next, MainFocused, Blocked(super::Blocked::Download)]);
+        assert_eq!((p.step, p.status), (StepId::VoiceKey, Status::WaitingForVoice));
+        let p = run(p, &READY, &MODEL_READY);
+        assert_eq!((p.step, p.status), (StepId::VoiceKey, Status::Running));
+        assert_eq!(blocking(&p), None, "{:?}", p.blocked);
     }
 
     #[test]

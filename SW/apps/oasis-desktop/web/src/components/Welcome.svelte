@@ -2,23 +2,23 @@
   // The first-run welcome window: the small window that opens in place of the application.
   // It shows what OASIS does before it says it, then asks the two or three things the guide needs.
   // Which screen is up comes from the guide's one state (guide/onboarding.svelte.js), never from here.
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import MrScience from './MrScience.svelte';
   import TryCommands from './TryCommands.svelte';
-  import { svg } from '../guide/mrscience.js';
+  import DemoDesk from './DemoDesk.svelte';
   import { HUES } from '../hues.js';
   import { guide, startGuide, send } from '../guide/onboarding.svelte.js';
-  import { LINES, BLOCKED, DOWNLOAD, PITCH, PITCH_PARTS, PITCH_PARTS_OPEN } from '../guide/lines.js';
+  import { LINES, BLOCKED, DOWNLOAD, PITCH, PITCH_PARTS, PITCH_PARTS_OPEN, WAITS } from '../guide/lines.js';
 
   const tauri = /** @type {any} */ (window).__TAURI__;
   const invoke = (/** @type {string} */ c, /** @type {object} */ a = {}) => tauri.core.invoke(c, a);
   const theme = document.documentElement.dataset.theme === 'dark' ? 'dark' : 'light';
   const closeWindow = () => tauri?.window.getCurrentWindow().close();
 
-  /** The opening scene has been seen; the device question is up. */
+  /** The opening demo has been seen; the device question is up. */
   let asked = $state(false);
-  /** Which key Mr. Science is on in the opening: 0 dictates, 1 opens an app. */
-  let scene = $state(0);
+  /** Which idea the opening demo plays: 0 dictates, 1 opens an app. */
+  let scene = $state(/** @type {0 | 1} */ (0));
   const parts = $derived(scene === 0 ? PITCH_PARTS : PITCH_PARTS_OPEN);
   const screen = $derived(!guide.loaded || (guide.step === 'welcome' && !asked) ? 'intro' : guide.step === 'welcome' ? 'device' : guide.step);
 
@@ -117,9 +117,44 @@
     leaving = true;
     setTimeout(closeWindow, matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 620);
   }
+
+  // The one main button, always in the footer's right corner (testers looked for it). A question
+  // answered by its own choice has nothing for it to do, so there it waits and says why beside it.
+  /** @type {{ label: string, run?: () => void, why?: string }} */
+  const primary = $derived.by(() => {
+    switch (screen) {
+      case 'intro': return { label: scene === 0 ? 'Next' : 'Get started', run: () => (scene === 0 ? (scene = 1) : (asked = true)) };
+      case 'device': case 'layout': return { label: 'Next', why: WAITS.choose };
+      case 'browser': return { label: 'Next', run: browserChosen };
+      case 'microphone': return { label: 'Next', run: micChosen };
+      case 'groq': return passed ? { label: 'Use Groq', run: useGroq } : { label: 'Use Groq', why: WAITS.test };
+      case 'try_commands': return { label: 'Finish', run: () => send('next') };
+      default: return { label: 'Open OASIS', run: leaving ? undefined : leave };
+    }
+  });
+  const back = $derived(
+    screen === 'device' ? () => (asked = false)
+    : ['layout', 'browser', 'microphone', 'groq'].includes(screen) ? () => send('back')
+    : screen === 'intro' && scene === 1 ? () => (scene = 0)
+    : null,
+  );
+
+  // Focus on the main button on each screen, so Enter goes on. Not in the practice: dictated words land
+  // there, and not on the Groq screen, where the key field comes first.
+  /** @type {HTMLButtonElement | undefined} */
+  let goButton = $state();
+  $effect(() => {
+    screen; scene;
+    if (screen !== 'try_commands' && screen !== 'groq') tick().then(() => goButton?.focus());
+  });
+  function onKey(/** @type {KeyboardEvent} */ e) {
+    if (e.key === 'Escape') send('skip_all');
+    // Enter on a button or field already does that control's own thing
+    else if (e.key === 'Enter' && screen !== 'try_commands' && !(e.target instanceof HTMLButtonElement || e.target instanceof HTMLInputElement)) primary.run?.();
+  }
 </script>
 
-<svelte:window onkeydown={(e) => e.key === 'Escape' && send('skip_all')} />
+<svelte:window onkeydown={onKey} />
 
 <main>
   <header data-tauri-drag-region>
@@ -131,49 +166,11 @@
 
   {#if screen === 'intro'}
     <div class="words">
-      <h1>{PITCH[0]}<br />{PITCH[1]}</h1>
-      <!-- the three parts light up as the scene below acts each one out -->
-      <p><span class="b1">{parts[0]}</span> <span class="b2">{parts[1]}</span> <span class="b3">{parts[2]}</span></p>
+      <h1>{PITCH[0]} {PITCH[1]}</h1>
+      <!-- the three parts light up as the demo below acts each one out (the same 8 s loop) -->
+      {#key scene}<p class:open={scene === 1}><span class="b1">{parts[0]}</span> <span class="b2">{parts[1]}</span> <span class="b3">{parts[2]}</span></p>{/key}
     </div>
-
-    <div class="stage" aria-hidden="true">
-      <div class="pad">
-        {#each HUES as h, i}
-          <div class="col">
-            {#if i === scene}
-              <div class="sci" class:second={scene === 1}>
-                {@html svg(theme, 5)}
-                <!-- his callout: he says who he is, and while the key is held it shows his voice -->
-                <span class="callout">
-                  <span class="hello">{LINES.welcome[0]}</span>
-                  <span class="voice">{#each [0, 1, 2, 3, 4] as b}<i style="animation-delay: {b * -0.17}s"></i>{/each}</span>
-                </span>
-              </div>
-            {/if}
-            <div class="key" class:held={i === scene} style="--c:{h.c};--e:{h.e}"><span>0{i + 1}</span></div>
-          </div>
-        {/each}
-      </div>
-      {#if scene === 0}
-        <div class="note">
-          <div class="bar"><span>Notepad</span></div>
-          <!-- he says his name; the first typing is a slip, then OASIS cleans it up on its own -->
-          <div class="text">
-            <div class="ln"><span class="typed">my name is danush</span><span class="fixed">My name is Dhanush.</span><span class="caret"></span></div>
-            <span class="tag">cleaned up</span>
-          </div>
-        </div>
-      {:else}
-        <!-- key 2: he says "open Notes", the little app opens -->
-        <div class="launch">
-          <span class="said">"open Notes"</span>
-          <div class="note app">
-            <div class="bar"><span>Notes</span></div>
-            <div class="body"><i></i><i></i><i></i></div>
-          </div>
-        </div>
-      {/if}
-    </div>
+    <div class="show"><DemoDesk {scene} /></div>
   {:else if screen === 'try_commands'}
     <!-- after the voice part: he says it in one line on top, the practice fills the stage under it -->
     <div class="talk practice">
@@ -185,7 +182,7 @@
       <div class="who" class:leaving><MrScience scale={7} mood={screen === 'exit' ? 'success' : screen === 'groq' ? 'thinking' : 'idle'} /></div>
       <div class="say">
         {#if screen === 'device'}
-          <div class="bubble">{LINES.welcome[1]}</div>
+          <div class="bubble">{LINES.welcome[0]}<br />{LINES.welcome[1]}</div>
           <div class="choices">
             <button class="choice" onclick={() => send('device_answer', true)}>Yes, I have one</button>
             <button class="choice" onclick={() => send('device_answer', false)}>Not yet, I'll use my keyboard</button>
@@ -214,7 +211,6 @@
               <button class="pick" role="radio" aria-checked={browser === b.value} class:on={browser === b.value} onclick={() => (browser = b.value)}>{b.label}</button>
             {/each}
           </div>
-          <div class="choices"><button class="go" onclick={browserChosen}>Looks good</button></div>
         {:else if screen === 'microphone'}
           <div class="bubble">{LINES.microphone[0]}</div>
           <div class="choices row" role="radiogroup" aria-label="Microphone">
@@ -224,7 +220,6 @@
           </div>
           {#if !micFound}<p class="fine warn">{BLOCKED.no_microphone} The voice part needs one; you can plug one in and carry on.</p>{/if}
           <div class="choices row">
-            <button class="go" onclick={micChosen}>Looks good</button>
             <button class="quiet" onclick={() => invoke('onboarding_open_mic_settings').catch(() => {})}>Windows microphone settings</button>
           </div>
         {:else if screen === 'groq'}
@@ -237,39 +232,37 @@
           <div class="note2" class:ok={passed} role="status">{groqNote}</div>
           <div class="choices row">
             <button class="quiet" onclick={() => invoke('onboarding_open_groq_keys').catch(() => {})}>Get a key from Groq</button>
-            <button class="quiet" onclick={() => send('groq_declined')}>Not now</button>
-            <button class="go" disabled={!passed} onclick={useGroq}>Use Groq</button>
           </div>
         {:else}
           <div class="bubble">{LINES.exit[0]}</div>
-          <div class="choices"><button class="go" disabled={leaving} onclick={leave}>Open OASIS</button></div>
         {/if}
       </div>
     </div>
   {/if}
 
+  <!-- the same footer on every screen: the quiet ways out on the left, the main button in the right corner,
+       and between them why it waits (if it does) over how the voice model download is going -->
   <footer>
-    <span class="hint" role="status">{download}</span>
-    <span class="end">
-      {#if screen === 'device' || screen === 'layout' || screen === 'browser' || screen === 'microphone' || screen === 'groq'}
-        <button class="quiet" onclick={() => (screen === 'device' ? (asked = false) : send('back'))}>Back</button>
-      {:else if screen === 'intro' && scene === 1}
-        <button class="quiet" onclick={() => (scene = 0)}>Back</button>
-      {/if}
+    <span class="lead">
+      {#if back}<button class="quiet" onclick={back}>Back</button>{/if}
+      {#if screen === 'groq'}<button class="quiet" onclick={() => send('groq_declined')}>Not now</button>{/if}
       {#if screen === 'try_commands'}
         <button class="skip" onclick={() => send('skip_step')}>Skip</button>
-        <button class="go" onclick={() => send('next')}>Finish</button>
       {:else}
         <button class="skip" onclick={() => send('skip_all')}>Skip the guide</button>
       {/if}
-      {#if screen === 'intro'}<button class="go" onclick={() => (scene === 0 ? (scene = 1) : (asked = true))}>{scene === 0 ? 'Next' : 'Get started'}</button>{/if}
     </span>
+    <span class="why" id="why" role="status">
+      {#if primary.why}<b>{primary.why}</b>{/if}
+      {#if download}<span>{download}</span>{/if}
+    </span>
+    <button bind:this={goButton} class="go" disabled={!primary.run} aria-describedby={primary.why ? 'why' : undefined} onclick={() => primary.run?.()}>{primary.label}</button>
   </footer>
 </main>
 
 <style>
   :global(html), :global(body) { background: var(--surface); overflow: hidden; }
-  main { --loop: 7s; height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line); }
+  main { --loop: 8s; height: 100vh; display: flex; flex-direction: column; border: 1px solid var(--line); }
 
   header { height: 52px; flex: none; display: flex; align-items: center; justify-content: space-between; padding: 0 6px 0 28px; }
   .logo { height: 26px; width: auto; display: block; }
@@ -278,48 +271,14 @@
   .x svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 
   .words { padding: 6px 28px 0; }
-  h1 { margin: 0; font-size: 34px; font-weight: 700; letter-spacing: -.025em; line-height: 1.1; }
-  p { margin: 12px 0 0; font-size: 15px; color: var(--ink); }
+  /* one line, so the demo gets the room */
+  h1 { margin: 0; font-size: 30px; font-weight: 700; letter-spacing: -.025em; line-height: 1.1; }
+  p { margin: 10px 0 0; font-size: 15px; color: var(--ink); }
   .words p span { animation: say var(--loop) var(--ease) infinite; }
   .words .b2 { animation-name: say2; }
   .words .b3 { animation-name: say3; }
-
-  /* the scene: a sunk stage, like the pad's own stage in the app */
-  .stage { flex: 1; min-height: 0; margin: 20px 28px 0; padding: 0 32px 30px; border-radius: var(--r-stage); background: var(--sunk); display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
-  .pad { display: flex; gap: 12px; }
-  .col { position: relative; }
-  /* the same key as in the Configure panel: the button's colour on a darker edge */
-  .key { width: 84px; height: 64px; border-radius: 14px; background: var(--c); box-shadow: 0 8px 0 var(--e); display: grid; place-items: center; }
-  .key span { font: 600 15px/1 var(--mono); color: #fff; opacity: .92; }
-  .key.held { animation: press var(--loop) var(--ease) infinite; }
-
-  .sci { position: absolute; left: 2px; bottom: 100%; line-height: 0; animation: hop var(--loop) var(--ease) infinite; }
-  .sci :global(.eye) { transform-box: fill-box; transform-origin: center; animation: blink 4.3s steps(1) infinite; }
-  /* a speech bubble from his shoulder: his name first, his voice while he holds the key */
-  .callout { position: absolute; left: 100%; top: 2px; margin-left: 8px; height: 38px; padding: 0 14px; display: grid; align-items: center; border-radius: 19px 19px 19px 4px; background: var(--surface); border: 1px solid var(--line); box-shadow: 0 4px 14px rgb(0 0 0 / .08); white-space: nowrap; line-height: 1; transform-origin: left bottom; animation: pop var(--loop) var(--ease) infinite; }
-  .callout > * { grid-area: 1 / 1; }
-  .hello { font: 600 14px/1 var(--sans); color: var(--ink); animation: hello var(--loop) linear infinite; }
-  .voice { display: flex; align-items: center; justify-content: center; gap: 4px; opacity: 0; animation: speak var(--loop) linear infinite; }
-  .voice i { width: 3px; height: 18px; border-radius: 2px; background: var(--signal); animation: bar .85s ease-in-out infinite alternate; }
-
-  .launch { display: flex; flex-direction: column; align-items: flex-start; gap: 10px; }
-  .said { height: 20px; width: 13ch; overflow: hidden; white-space: nowrap; font: 500 14px/20px var(--mono); color: var(--signal-ink); animation: said var(--loop) linear infinite; }
-  .app { margin-bottom: 4px; transform-origin: 20% 100%; animation: open var(--loop) var(--ease) infinite; }
-  .body { height: 78px; padding: 14px; display: flex; flex-direction: column; gap: 9px; }
-  .body i { height: 8px; border-radius: 4px; background: var(--hair); }
-  .body i:nth-child(2) { width: 70%; } .body i:nth-child(3) { width: 45%; }
-  .sci.second { left: 2px; }
-  @keyframes said { 0%, 30% { width: 0; opacity: 1; animation-timing-function: steps(13); } 60%, 64% { width: 13ch; opacity: 1; } 68%, 100% { width: 13ch; opacity: 0; } }
-  @keyframes open { 0%, 64% { opacity: 0; transform: scale(.7) translateY(10px); } 72%, 93% { opacity: 1; transform: none; } 97%, 100% { opacity: 0; } }
-  .note { width: 250px; flex: none; margin-bottom: 4px; border-radius: var(--r-card); background: var(--surface); border: 1px solid var(--line); box-shadow: 0 10px 28px rgb(0 0 0 / .1); overflow: hidden; }
-  .bar { height: 30px; display: flex; align-items: center; padding: 0 14px; border-bottom: 1px solid var(--hair); }
-  .bar span { font: 500 11px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
-  .text { height: 78px; padding: 16px 14px; display: flex; flex-direction: column; gap: 8px; font: 500 14px/1.4 var(--mono); animation: clear var(--loop) linear infinite; }
-  .ln { position: relative; display: flex; align-items: flex-start; height: 20px; }
-  .fixed { position: absolute; left: 0; top: 0; white-space: nowrap; opacity: 0; animation: fix var(--loop) linear infinite; }
-  .tag { align-self: flex-start; padding: 2px 8px; border-radius: 999px; background: var(--sunk); color: var(--ok); font: 600 11px/1.4 var(--mono); opacity: 0; animation: fix var(--loop) linear infinite; }
-  .typed { width: 17ch; overflow: hidden; white-space: nowrap; text-decoration: underline wavy transparent; animation: type var(--loop) linear infinite, slip var(--loop) linear infinite; }
-  .caret { width: 2px; height: 18px; margin-left: 1px; background: var(--signal); animation: caret 1s steps(1) infinite; }
+  .words .open .b3 { animation-name: say3open; }
+  .show { flex: 1; min-height: 0; display: flex; margin: 16px 28px 0; }
 
   /* the question screens: he stands on the left and talks; the answers sit under his bubble */
   .talk { flex: 1; min-height: 0; margin: 8px 28px 0; padding: 28px 32px; border-radius: var(--r-stage); background: var(--sunk); display: flex; align-items: center; gap: 28px; }
@@ -359,42 +318,34 @@
   .note2 { min-height: 18px; font-size: 12px; color: var(--bad); }
   .note2.ok { color: var(--ok); }
 
-  footer { height: 76px; flex: none; display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 0 28px; }
-  .hint { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; color: var(--muted); }
-  .end { flex: none; display: flex; align-items: center; gap: 14px; }
+  /* the footer: quiet ways out left, why it waits in the middle, the main button always in the right corner */
+  footer { height: 76px; flex: none; display: flex; align-items: center; gap: 16px; padding: 0 28px; }
+  .lead { flex: none; display: flex; align-items: center; gap: 12px; }
+  .why { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; text-align: right; font-size: 12px; line-height: 1.35; color: var(--muted); }
+  .why > * { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .why b { font-size: 13px; font-weight: 600; color: var(--ink); }
   .skip { border: 0; background: transparent; padding: 8px 4px; font-size: 13px; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
-  .go { height: 44px; padding: 0 26px; border: 0; border-radius: var(--r-bar); background: var(--signal); color: var(--on-signal); font-size: 15px; font-weight: 600; transition: transform .24s var(--ease), box-shadow .24s var(--ease); }
+  /* the same size on every screen, so it never jumps; a waiting button stays where it is, only faded */
+  .go { flex: none; height: 44px; min-width: 132px; padding: 0 24px; border: 0; border-radius: var(--r-bar); background: var(--signal); color: var(--on-signal); font-size: 15px; font-weight: 600; transition: transform .24s var(--ease), background-color .24s var(--ease); }
   button:disabled { opacity: .4; cursor: default; }
+  .go:disabled { opacity: .45; }
   @media (hover: hover) {
-    .go:hover:not(:disabled) { box-shadow: 0 0 0 4px var(--halo); }
+    .go:hover:not(:disabled) { background: var(--signal-deep); }
     .choice:hover, .lay:hover, .pick:hover:not(.on), .quiet:hover:not(:disabled) { border-color: var(--ink); }
     .skip:hover { color: var(--ink); }
   }
 
-  /* One loop, seven seconds: hop on (0-8%), hold and talk (10-62%), words typed (30-62%), rest, clear. */
-  @keyframes press { 0%, 8% { transform: none; box-shadow: 0 8px 0 var(--e); } 10%, 62% { transform: translateY(6px); box-shadow: 0 2px 0 var(--e); } 65%, 100% { transform: none; box-shadow: 0 8px 0 var(--e); } }
-  @keyframes hop { 0% { transform: none; } 4% { transform: translateY(-16px); } 8% { transform: none; } 10%, 62% { transform: translateY(6px); } 65%, 100% { transform: none; } }
-  @keyframes pop { 0%, 9% { transform: none; } 11% { transform: scale(.94); } 14%, 61% { transform: none; } 63% { transform: scale(.94); } 66%, 100% { transform: none; } }
-  @keyframes hello { 0%, 10% { opacity: 1; } 12%, 62% { opacity: 0; } 65%, 100% { opacity: 1; } }
-  @keyframes speak { 0%, 11% { opacity: 0; } 13%, 61% { opacity: 1; } 63%, 100% { opacity: 0; } }
-  @keyframes bar { from { transform: scaleY(.25); } to { transform: scaleY(1.15); } }
-  @keyframes type { 0%, 30% { width: 0; animation-timing-function: steps(17); } 62%, 100% { width: 17ch; } }
-  @keyframes slip { 0%, 62% { opacity: 1; color: var(--ink); } 66%, 70% { opacity: 1; color: var(--bad); text-decoration-color: var(--bad); } 74%, 100% { opacity: 0; } }
-  @keyframes fix { 0%, 72% { opacity: 0; } 78%, 100% { opacity: 1; } }
-  @keyframes clear { 0%, 93% { opacity: 1; } 97%, 100% { opacity: 0; } }
-  @keyframes caret { 50% { opacity: 0; } }
-  @keyframes blink { 0%, 100% { transform: none; } 94% { transform: scaleY(.15); } }
-  @keyframes say { 0%, 6% { color: var(--faint); } 10%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
-  @keyframes say2 { 0%, 12% { color: var(--faint); } 16%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
-  @keyframes say3 { 0%, 30% { color: var(--faint); } 36%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
+  /* The words over the demo light up with it, on the same eight-second loop (DemoDesk.svelte):
+     the key is held at 16%, the voice comes at 22%, the words are typed from 22%, the app opens at 54%. */
+  @keyframes say { 0%, 13% { color: var(--faint); } 17%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
+  @keyframes say2 { 0%, 19% { color: var(--faint); } 23%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
+  @keyframes say3 { 0%, 24% { color: var(--faint); } 30%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
+  @keyframes say3open { 0%, 52% { color: var(--faint); } 58%, 93% { color: var(--ink); } 97%, 100% { color: var(--faint); } }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
   @keyframes drop { 30% { transform: translateY(-22px); } 100% { transform: translateY(420px); } }
 
-  /* Reduced motion: no loop. The still picture is the finished scene: his name in the callout, the corrected words. */
+  /* Reduced motion: no loop; the words stay lit and the demo shows its finished frame. */
   @media (prefers-reduced-motion: reduce) {
-    .words p span, .key.held, .sci, .sci :global(.eye), .callout, .hello, .voice, .voice i, .text, .typed, .fixed, .tag, .caret, .say, .line, .who.leaving { animation: none; }
-    .typed { display: none; }
-    .fixed, .tag { opacity: 1; }
-    .said { opacity: 0; animation: none; } .app { opacity: 1; animation: none; }
+    .words p span, .say, .line, .who.leaving { animation: none; }
   }
 </style>
