@@ -29,3 +29,23 @@ Notes
 Latency: 70-230 ms per question on GPU; two steps = 140-400 ms. Odd spikes of 1-2 s seen.
 Next/previous: rules in code (index +1 / -1) work; the model only needs to tell the kind.
 Not tested: real screenshots (image input needs mmproj), real UI Automation text, "this/that" meaning the item under the cursor.
+
+# Product pick test (errand.rs `d1()` question, 24 cases, card order shuffled) - run_products.py
+
+| Model | Right | Wrong at conf >= 0.6 | Median ms |
+|---|---|---|---|
+| D1-Omni 600M Q8_0, GTX 1650 (2026-12-19) | 16/24 | 3 (all "none" for a card that was there) | 111 |
+| d1-2B Q8_0, llama.cpp b13514, CPU only (i5-9300H, 4 threads) | 23/24 | 0 | 4330 |
+
+d1-2B on the same CPU: run.py 26/30 (87%), median 5167 ms; run_screen2.py 36/37 (97%), median 7887 ms
+(two questions). A context of 8K instead of 128K gave the same time. GPU not tested.
+
+d1-2B on the GTX 1650 (llama.cpp b13514, all layers, -c 8192 -np 1):
+
+| Model | run_products.py | run.py | run_screen2.py | GPU memory |
+|---|---|---|---|---|
+| d1-2B Q8_0 | 23/24, median 366 ms | 26/30, 405 ms | 36/37, 594 ms | about 2 GB |
+| d1-2B Q4_K_M | 23/24, median 174-196 ms | 27/30, 304 ms | 36/37, 461 ms | about 1.3 GB |
+
+One question every 2 s (Q4_K_M): median 489 ms. Under non-stop load, after about 3 s, 3 calls in a
+row take 3-6 s, then fast again (about every 15 s); GPU at 85 C and at its power limit; cause not found.

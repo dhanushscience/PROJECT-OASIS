@@ -887,10 +887,11 @@ fn run_loop<T: PadTransport + 'static>(
                         Lane::Urgent(rest) => (rest, true),
                         _ => (heard.text.clone(), false),
                     };
-                    let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&said) } else { Vec::new() };
+                    let whole = one_request(&said);
+                    let parts = if !whole && crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&said) } else { Vec::new() };
                     let parts = if parts.len() > 1 && parts.iter().all(|p| oasis_core::voice::split::command_like(p)) { parts } else { vec![said] };
                     // "open Chrome open WhatsApp": a repeated strong lead without a pause starts a new request.
-                    let parts: Vec<String> = parts.iter().flat_map(|p| oasis_core::voice::split::repeated_leads(p)).collect();
+                    let parts: Vec<String> = parts.iter().flat_map(|p| if whole { vec![p.clone()] } else { oasis_core::voice::split::repeated_leads(p) }).collect();
                     log.write(&format!("live queued {} urgent={urgent} (in line before: {})", parts.len(), pieces.len()));
                     let made = parts.into_iter().map(|part| crate::voice::Heard { text: part, audio: None, paragraphs: Vec::new(), focus: Focus::Unknown, ..heard.clone() });
                     if urgent {
@@ -911,7 +912,7 @@ fn run_loop<T: PadTransport + 'static>(
                 pieces.retain(|p| p.live);
                 // With the cursor in a text field (`dictate`), only when every piece is a clear window,
                 // message or email request: a typed sentence is never cut into commands.
-                let parts = if crate::screen_control::split_on() { oasis_core::voice::split::split_requests(&heard.text) } else { Vec::new() };
+                let parts = if crate::screen_control::split_on() && !one_request(&heard.text) { oasis_core::voice::split::split_requests(&heard.text) } else { Vec::new() };
                 let clear = |p: &String| if heard.dictate { oasis_core::voice::split::clear_request(p) } else { oasis_core::voice::split::command_like(p) };
                 if parts.len() > 1 && parts.iter().all(clear) {
                     SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("split into {} requests", parts.len()));
@@ -1243,6 +1244,12 @@ fn report_telemetry(shared: &Shared, link: &PadLink) {
             shared.emit(EngineEvent::Reminder { title: "OASIS — Low battery".into(), body: format!("Device battery is at {percent}%. Charge soon.") });
         }
     }
+}
+
+/// A phrase never cut into requests: a goal asked for by name, an errand ("order milk and bread
+/// from Zepto"), or "open YouTube and play X".
+fn one_request(text: &str) -> bool {
+    oasis_core::voice::planner::said_goal(text).is_some() || crate::errand::wanted(text) || oasis_core::voice::command::web_search::youtube(&oasis_core::voice::command::text::normalize(text), false).is_some()
 }
 
 #[cfg(test)]

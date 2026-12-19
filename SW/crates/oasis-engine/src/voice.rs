@@ -162,7 +162,7 @@ struct SttJob {
     /// `None`: only load the engine for these settings, so the first recording does not wait for it.
     clip: Option<AudioClip>,
     settings: Settings,
-    /// The last piece of a recording: its text completes what was heard.
+    /// The last piece of a recording: its text completes what was heard. With no clip: free the model.
     last: bool,
     /// With no clip: also decode a moment of silence, so a model left idle is fast again.
     wake: bool,
@@ -463,6 +463,17 @@ impl Voice {
     /// different one than was last loaded. Cheap to call often: it only compares the settings.
     pub fn warm(&mut self, settings: &Settings) {
         let key = engine_key(settings);
+        // Wispr Flow turns speech into text, so this computer's model is needed only for live mode
+        // (owner 2026-12-19: less load on the PC); live mode loads it as it starts.
+        if crate::wispr::chosen(settings) && !crate::screen_control::live_on() {
+            // Switched to Wispr Flow while the model was loaded: free it.
+            if let (false, Some(jobs)) = (self.warmed.is_empty(), &self.jobs) {
+                if jobs.send(SttJob { clip: None, settings: settings.clone(), last: true, wake: false, hotwords: Arc::default() }).is_ok() {
+                    self.warmed.clear();
+                }
+            }
+            return;
+        }
         if key == self.warmed || !self.ready(settings) {
             return;
         }
@@ -541,6 +552,7 @@ impl Voice {
             return;
         }
         self.live_session = true;
+        self.warm(ctx.settings);
         // shortcut: always on in live mode when the 110M model is installed (+~0.23 GB RAM); make it a setting before release.
         // The model is loaded for each live session and freed with it (`stop_mic`); a failed load is not retried.
         if self.fast.is_none() && !self.fast_tried {
@@ -803,6 +815,12 @@ impl Voice {
                 }
                 let focus = wants_dictation(ctx.settings, "", &|| Focus::Unknown);
                 typed.push(Heard { text, dictate: focus == Focus::Editable, focus, timing: Timing { handed: Some(StdInstant::now()), ..Timing::default() }, paragraphs: Vec::new(), audio: None, live: false });
+            }
+        }
+        #[cfg(feature = "dev-say")]
+        if self.is_idle() {
+            for text in crate::dev_say::take() {
+                typed.push(Heard { text, dictate: false, focus: Focus::NotEditable, timing: Timing { handed: Some(StdInstant::now()), ..Timing::default() }, paragraphs: Vec::new(), audio: None, live: false });
             }
         }
         typed
@@ -1223,6 +1241,12 @@ fn speech_thread(inbox: &Receiver<SttJob>, outcomes: &Sender<SttOutcome>, load: 
             Err(mpsc::RecvTimeoutError::Timeout) => continue,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         };
+        if job.clip.is_none() && job.last {
+            engine = None;
+            last_hotwords.clear();
+            named_at = None;
+            continue;
+        }
         let wanted = engine_key(&job.settings);
         let started = StdInstant::now();
         if engine.as_ref().is_none_or(|(have, _)| *have != wanted) {
@@ -1335,6 +1359,32 @@ mod tests {
 
     fn settings(voice: serde_json::Value) -> Settings {
         serde_json::from_value(serde_json::json!({ "Profiles": [], "Voice": voice })).expect("settings")
+    }
+
+    #[test]
+    fn a_clipless_last_job_frees_the_model_so_the_next_preload_loads_it_again() {
+        struct Quiet;
+        impl SttEngine for Quiet {
+            fn transcribe(&mut self, _: &AudioClip) -> Result<String, oasis_models::ModelError> {
+                Ok(String::new())
+            }
+        }
+        let loads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = Arc::clone(&loads);
+        let load: LoadStt = Box::new(move |_| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(Box::new(Quiet))
+        });
+        let (jobs, inbox) = mpsc::channel();
+        let (out, _results) = mpsc::channel();
+        let worker = thread::spawn(move || speech_thread(&inbox, &out, &load));
+        let job = |last| SttJob { clip: None, settings: settings(serde_json::json!({ "Enabled": true })), last, wake: false, hotwords: Arc::default() };
+        for last in [false, false, true, false] {
+            jobs.send(job(last)).unwrap();
+        }
+        drop(jobs);
+        worker.join().unwrap();
+        assert_eq!(loads.load(std::sync::atomic::Ordering::SeqCst), 2, "kept once loaded, loaded again after the free");
     }
 
     #[test]

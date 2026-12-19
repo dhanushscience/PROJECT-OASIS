@@ -36,6 +36,9 @@ const MAX_FRAME: usize = 64 * 1024;
 const MAX_YOUTUBE_EVENTS_PER_SECOND: u32 = 60;
 /// How often an idle connection checks for something to send or a stop request.
 const POLL: Duration = Duration::from_millis(100);
+/// The read timeout for 2 s after a message went out: a page task's next request goes out in 10 ms,
+/// not 100 (owner 2026-12-19: errands must be fast), while an idle socket still wakes 10 times a second.
+const BUSY_POLL: Duration = Duration::from_millis(10);
 
 /// What the bridge tells its owner.
 #[derive(Debug, Clone, PartialEq)]
@@ -319,6 +322,8 @@ fn serve(
     let _ = socket.get_ref().set_read_timeout(Some(POLL));
     let mut window_start = Instant::now();
     let mut events_in_window = 0u32;
+    let mut sent = Instant::now();
+    let mut busy = false;
     while !shared.stop.load(Ordering::SeqCst) {
         loop {
             match inbox.try_recv() {
@@ -326,10 +331,15 @@ fn serve(
                     if socket.send(Message::text(text)).is_err() {
                         return;
                     }
+                    sent = Instant::now();
                 }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => return,
             }
+        }
+        if busy != (sent.elapsed() < Duration::from_secs(2)) {
+            busy = !busy;
+            let _ = socket.get_ref().set_read_timeout(Some(if busy { BUSY_POLL } else { POLL }));
         }
         match socket.read() {
             Ok(Message::Text(text)) => {

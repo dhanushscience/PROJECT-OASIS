@@ -178,6 +178,54 @@ pub fn search_endpoint(url: &str) -> Option<String> {
     })
 }
 
+/// A YouTube request said in one go (owner 2026-12-19: typing into YouTube's box was slow).
+/// `Some((true, q))`: play the top video for `q`; `Some((false, q))`: open YouTube's results for `q`.
+/// `in_front`: YouTube is the page in front, so a bare "search X" or "play X" means it there.
+pub fn youtube(normalized: &str, in_front: bool) -> Option<(bool, String)> {
+    let mut text = strip(normalized);
+    let mut on = in_front;
+    // "open youtube and play X"
+    if let Some((opened, rest)) = peel_opener(&text) {
+        if try_site(&opened) != Some(YOUTUBE) {
+            return None;
+        }
+        (on, text) = (true, rest);
+    }
+    for lead in ["youtube ", "you tube "] {
+        if let Some(rest) = text.strip_prefix(lead) {
+            (on, text) = (true, rest.to_string());
+        }
+    }
+    if let Some((site, rest)) = peel_trailing(&text, try_site) {
+        if site != YOUTUBE {
+            return None;
+        }
+        (on, text) = (true, rest);
+    }
+    let play = ["play ", "watch ", "put on "].iter().find_map(|v| text.strip_prefix(v));
+    let (play, query) = match play {
+        Some(q) => (true, q),
+        None => (false, SEARCH_VERBS.iter().chain(&["find "]).find_map(|v| text.strip_prefix(v))?),
+    };
+    // "play the X video": a video, wherever it is.
+    let mut query = strip_leading(query, &["the video ", "a video ", "video "]);
+    if let Some(q) = query.strip_suffix(" video").or_else(|| query.strip_suffix(" on video")) {
+        (on, query) = (true, strip_leading(q, &["the "]));
+    }
+    let query = strip_leading(&query, &["for ", "about "]);
+    // "play this", "play the next one", "play the second video": a place on the page, not a search.
+    let first = query.split(' ').next().unwrap_or("");
+    let place = ["this", "that", "it", "next", "previous", "first", "second", "third", "last", "music", "song", "something"].contains(&first)
+        || query.starts_with("the ") && query.split(' ').nth(1).is_some_and(|w| ["next", "previous", "first", "second", "third", "last", "video"].contains(&w))
+        || first.chars().all(|c| c.is_ascii_digit());
+    (on && !place && !is_filler_only(&query) && query.len() <= 200 && !has_second_command(&query)).then_some((play, query))
+}
+
+/// YouTube's results address for `query`.
+pub fn youtube_results(query: &str) -> String {
+    YOUTUBE.build_url(query)
+}
+
 fn strip(normalized: &str) -> String {
     let mut text = strip_leading(normalized.trim(), &POLITENESS);
     for noise in TRAILING_NOISE {
@@ -328,6 +376,23 @@ fn try_browser(spoken: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn youtube_in_one_go() {
+        let yt = |s: &str, front| youtube(&crate::voice::command::text::normalize(s), front);
+        let play = |q: &str| Some((true, q.to_string()));
+        assert_eq!(yt("Play Doomsday trailer on YouTube.", false), play("doomsday trailer"));
+        assert_eq!(yt("Open YouTube and play the Doomsday trailer", false), play("the doomsday trailer"));
+        assert_eq!(yt("YouTube play lofi beats", false), play("lofi beats"));
+        assert_eq!(yt("play the doom slayer video", false), play("doom slayer"));
+        assert_eq!(yt("play doomsday trailer", true), play("doomsday trailer"));
+        assert_eq!(yt("Search for Doom Slayer.", true), Some((false, "doom slayer".into())));
+        for (said, front) in [("play doomsday trailer", false), ("search for doom slayer", false), ("play this video", true), ("play the next one", true),
+            ("play the second video", true), ("play it", true), ("play music on spotify", true), ("open chrome and play x", false), ("pause", true)] {
+            assert_eq!(yt(said, front), None, "{said}");
+        }
+        assert_eq!(youtube_results("doom slayer"), "https://www.youtube.com/results?search_query=doom+slayer");
+    }
 
     #[test]
     fn parses_search() {

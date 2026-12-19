@@ -1,0 +1,2 @@
+# Published byte for byte; the app checks each file's SHA-256 (SW/scripts/publish-models.ps1).
+SW/scripts/models/* text eol=lf

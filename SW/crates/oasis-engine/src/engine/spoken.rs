@@ -29,7 +29,8 @@ impl Pending {
     /// What pad buttons 1 to 3 do in a "not sure" question; `None` for any other question.
     pub(super) fn choices(&self) -> Option<[Choice; 3]> {
         self.unsure.as_ref()?;
-        Some(if self.action.kind.is_empty() { [Choice::Type, Choice::Copy, Choice::Cancel] } else { [Choice::Run, Choice::Type, Choice::Cancel] })
+        // Nothing matched: Run hands it to the goal model (owner 2026-12-19: type, run or cancel).
+        Some(if self.action.kind.is_empty() { [Choice::Type, Choice::Run, Choice::Cancel] } else { [Choice::Run, Choice::Type, Choice::Cancel] })
     }
 
     /// The words on the three buttons; empty for any other question.
@@ -76,6 +77,12 @@ pub(super) fn answer_unsure(ctx: &SpokenContext<'_>, ask: Pending, choice: Choic
         shared.emit(EngineEvent::Note { text: text.into() });
     };
     match choice {
+        Choice::Run if ask.action.kind.is_empty() => {
+            if !start_goal(ctx, &ask.heard, &ask.heard) {
+                tell_goals_off(ctx);
+                shared.emit(EngineEvent::VoiceCommand { heard: ask.heard.clone(), label: String::new(), outcome: "no_match".into(), detail: "Goals need a bigger model: Settings › Screen control › Goals.".into() });
+            }
+        }
         Choice::Run => {
             let _ = shared.change(|s| {
                 s.trust_voice_targets(&ask.steps);
@@ -89,7 +96,6 @@ pub(super) fn answer_unsure(ctx: &SpokenContext<'_>, ask: Pending, choice: Choic
             type_dictation(ctx, unsure.heard, style, keep_on_clipboard);
         }
         Choice::Type => copy("Another window is in front now, so it was not typed. It is on the clipboard: press Ctrl+V where you want it."),
-        Choice::Copy => copy("It is on the clipboard: press Ctrl+V where you want it."),
         Choice::Cancel => shared.emit(EngineEvent::VoiceCommand { heard: ask.heard.clone(), label: ask.label.clone(), outcome: "cancelled".into(), detail: "Cancelled.".into() }),
         Choice::Timeout => copy("No answer, so nothing ran or was typed. What you said is on the clipboard."),
     }
@@ -103,6 +109,10 @@ pub(super) struct SpokenContext<'a> {
     pub(super) jobs: &'a Jobs,
     pub(super) watch_token: &'a str,
 }
+
+/// The last phrase heard, for "start the goal" said after the task.
+static LAST_SAID: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+const LAST_SAID_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Something was said. `decide` (`docs/VOICE_DECISIONS.md` V3, V4) says whether it is typed, run,
 /// asked about or reported; this gathers what it needs from the PC and carries it out. Returns a
@@ -136,13 +146,32 @@ pub(super) fn handle_heard(
         }
         return None;
     }
-    // "Achieve …", "goal …": always a goal for the bigger model.
-    if let Some(goal) = oasis_core::voice::planner::said_goal(&heard.text) {
+    // "Achieve …", "goal …", "start the goal": always a goal for the bigger model.
+    if let Some(mut goal) = oasis_core::voice::planner::said_goal(&heard.text) {
+        if goal.is_empty() {
+            // "Create it as a goal": what was said just before.
+            let Some((_, before)) = LAST_SAID.lock().ok().and_then(|mut l| l.take()).filter(|(at, _)| at.elapsed() < LAST_SAID_FOR) else {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: "Say the task first, then \"start the goal\".".into() });
+                return None;
+            };
+            goal = before;
+        }
         if !start_goal(ctx, &heard.text, &goal) {
             tell_goals_off(ctx);
             ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: String::new(), outcome: "no_match".into(), detail: "Goals need a bigger model: Settings › Screen control › Goals.".into() });
         }
         return None;
+    }
+    if let Ok(mut last) = LAST_SAID.lock() {
+        *last = Some((std::time::Instant::now(), heard.text.clone()));
+    }
+    // An errand on a website: one plan from a fast model, OASIS does the steps (owner 2026-12-19).
+    #[cfg(windows)]
+    if crate::errand::wanted(&heard.text) {
+        let front_process = foreground.current().map(|f| f.process).unwrap_or_default();
+        if fast_errand(ctx, &heard.text, &front_process) {
+            return None;
+        }
     }
     // Without a bigger model this falls through to the normal way.
     if oasis_core::voice::planner::errand(&heard.text) {
@@ -159,6 +188,13 @@ pub(super) fn handle_heard(
     let glossary: Vec<GlossaryEntry> = voice.dictation_glossary.iter().map(|(s, c)| GlossaryEntry::new(s, c)).collect();
     let trusted = trusted_targets(ctx.settings);
     let front = foreground.current().ok();
+    // YouTube in one go (owner 2026-12-19): "search X" with YouTube in front opens its results link,
+    // "play X on YouTube" its top video; no typing into the page.
+    let on_youtube = front.as_ref().is_some_and(|f| f.window_title.contains("YouTube"));
+    if let Some((play, query)) = oasis_core::voice::command::web_search::youtube(&oasis_core::voice::command::text::normalize(&heard.text), on_youtube) {
+        open_youtube(ctx, &heard.text, front.as_ref().map_or("", |f| f.process.as_str()), play, query);
+        return None;
+    }
     // Screen control test (stage 2): a short command-like phrase may click, type or press a key in
     // the window in front. Not a screen command (or model not ready): the normal way below.
     if crate::screen_control::enabled() && oasis_core::voice::screen::worth_asking(&heard.text) {
@@ -327,6 +363,8 @@ pub(super) fn handle_heard(
         Decision::Ask { action, label, summary, near_miss } => Decision::Ask { label: launched_name(&action, label, &heard.text), action, summary, near_miss },
         other => other,
     };
+    // "play X" that nothing else took: a YouTube video (owner 2026-12-19, "play Doomsday trailer").
+    let play = matches!(decision, Decision::NoMatch { .. }).then(|| oasis_core::voice::command::web_search::youtube(&oasis_core::voice::command::text::normalize(&heard.text), true)).flatten().filter(|(play, _)| *play);
     let typed = match decision {
         Decision::PasteFragment { shown, value } => {
             paste_typed(ctx.shared, ctx.settings, ctx.verified, ctx.jobs, &shown, value);
@@ -354,6 +392,11 @@ pub(super) fn handle_heard(
             }
             let steps = steps_of(&action);
             return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
+        }
+        Decision::NoMatch { .. } if play.is_some() => {
+            let (_, query) = play.unwrap_or_default();
+            open_youtube(ctx, &heard.text, front.as_ref().map_or("", |f| f.process.as_str()), true, query);
+            false
         }
         Decision::NoMatch { .. } if oasis_core::voice::planner::goal_like(&heard.text) && start_goal(ctx, &heard.text, &heard.text) => false,
         Decision::NoMatch { detail, log: line, copy_to_clipboard } => {
@@ -517,6 +560,46 @@ pub(super) fn close_target(action: &ButtonAction, front: &str) -> Option<String>
     Some(if !named.is_empty() { named } else if !front.is_empty() { front } else { "this window" }.to_string())
 }
 
+/// YouTube's results for `query` in the browser in front, or with `play` its top video: the results
+/// page is read here, only up to its first video (about a second), and that video opens.
+fn open_youtube(ctx: &SpokenContext<'_>, heard: &str, front_process: &str, play: bool, query: String) {
+    let results = oasis_core::voice::command::web_search::youtube_results(&query);
+    let front_process = front_process.to_string();
+    let open = move |url: String| {
+        let (kind, value) = oasis_core::voice::command::apps::in_front_browser("OpenUrl", &url, &front_process).unwrap_or(("OpenUrl".into(), url));
+        ButtonAction { kind, value, steps: Vec::new() }
+    };
+    if !play {
+        run_voice_action(ctx.shared, ctx.jobs, &open(results), &format!("YouTube: {query}"), heard);
+        return;
+    }
+    let (shared, jobs, heard) = (Arc::clone(ctx.shared), ctx.jobs.clone(), heard.to_string());
+    std::thread::spawn(move || {
+        let url = top_video(&results).map_or(results, |id| format!("https://www.youtube.com/watch?v={id}"));
+        run_voice_action(&shared, &jobs, &open(url), &format!("Play {query}"), &heard);
+    });
+}
+
+/// The first video's id on a YouTube results page; `None` when it cannot be read in 4 s.
+fn top_video(results: &str) -> Option<String> {
+    use std::io::Read;
+    const KEY: &[u8] = b"\"videoRenderer\":{\"videoId\":\"";
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(4))).build().into();
+    let mut response = agent.get(results).header("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36").header("Accept-Language", "en").call().ok()?;
+    let mut reader = response.body_mut().as_reader();
+    let (mut seen, mut buf) = (Vec::new(), vec![0u8; 64 * 1024]);
+    while seen.len() < 8_000_000 {
+        let n = reader.read(&mut buf).ok().filter(|n| *n > 0)?;
+        let from = seen.len().saturating_sub(KEY.len() + 11);
+        seen.extend_from_slice(&buf[..n]);
+        if let Some(i) = seen[from..].windows(KEY.len()).position(|w| w == KEY) {
+            let id = seen.get(from + i + KEY.len()..from + i + KEY.len() + 11)?;
+            return id.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'-' || *c == b'_').then(|| String::from_utf8_lossy(id).into_owned());
+        }
+    }
+    None
+}
+
 /// The "Goals are off" pop-up: only when no bigger model is set up, not when a goal already runs.
 fn tell_goals_off(ctx: &SpokenContext<'_>) {
     #[cfg(windows)]
@@ -536,15 +619,18 @@ fn tell_goals_off(ctx: &SpokenContext<'_>) {
 /// runs already; `false` otherwise. Its actions go through the engine's own worker; its questions
 /// are asked like a screen task's; its last answer is shown as a note.
 fn start_goal(ctx: &SpokenContext<'_>, heard: &str, goal: &str) -> bool {
+    goal_starter(ctx, heard).is_some_and(|start| start(goal.to_string()))
+}
+
+/// What starts a goal later, also from another thread (the Zepto task's fallback): `None` when no
+/// bigger model is set up. The goal it gets is refused while another one runs.
+fn goal_starter(ctx: &SpokenContext<'_>, heard: &str) -> Option<Box<dyn FnOnce(String) -> bool + Send>> {
     #[cfg(windows)]
     {
         use oasis_platform::ports::SecretStore;
         let store = oasis_platform::windows::dpapi::DpapiSecretStore::new(ctx.shared.paths.secrets_folder());
         let key_for = |name: &str| store.get(name).ok().flatten().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
-        let Some(setup) = crate::screen_control::planner::setup(ctx.settings, &key_for) else { return false };
-        if crate::screen_control::planner::running() {
-            return false;
-        }
+        let setup = crate::screen_control::planner::setup(ctx.settings, &key_for)?;
         let lane = ctx.jobs.ordered.clone();
         let act: crate::screen_control::planner::Act = Box::new(move |action: ButtonAction| {
             let what = format!("{} {}", action.kind, action.value);
@@ -558,18 +644,54 @@ fn start_goal(ctx: &SpokenContext<'_>, heard: &str, goal: &str) -> bool {
         });
         let shared = Arc::clone(ctx.shared);
         let show: crate::screen_control::planner::Show = Box::new(move |text: String, state: &'static str| shared.emit(EngineEvent::GoalStep { text, state: state.into() }));
-        let model = setup.model.clone();
-        if !crate::screen_control::planner::start(ctx.shared.paths.screen_control_log(), goal.to_string(), setup, act, say, show, asker) {
-            return false;
-        }
-        ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.to_string(), label: format!("Goal · {model}"), outcome: "ran".into(), detail: String::new() });
-        true
+        let (shared, log, heard) = (Arc::clone(ctx.shared), ctx.shared.paths.screen_control_log(), heard.to_string());
+        Some(Box::new(move |goal: String| {
+            if crate::screen_control::planner::running() {
+                return false;
+            }
+            let model = setup.model.clone();
+            if !crate::screen_control::planner::start(log, goal, setup, act, say, show, asker) {
+                return false;
+            }
+            shared.emit(EngineEvent::VoiceCommand { heard, label: format!("Goal · {model}"), outcome: "ran".into(), detail: String::new() });
+            true
+        }))
     }
     #[cfg(not(windows))]
     {
-        let _ = (ctx, heard, goal);
-        false
+        let _ = (ctx, heard);
+        None
     }
+}
+
+/// An errand on a website: a fast model gives the plan and makes the choices, OASIS does the steps
+/// (`screen_control::errand`): Groq's small fast model with a Groq key (the goals' or the speech
+/// one), else the goal model. `false` (nothing done) when goals stay on this computer: then the
+/// phrase goes the normal way.
+#[cfg(windows)]
+fn fast_errand(ctx: &SpokenContext<'_>, heard: &str, front_process: &str) -> bool {
+    use crate::screen_control::errand::Chooser;
+    use oasis_platform::ports::SecretStore;
+    let store = oasis_platform::windows::dpapi::DpapiSecretStore::new(ctx.shared.paths.secrets_folder());
+    let key_for = |name: &str| store.get(name).ok().flatten().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+    let Some(setup) = crate::screen_control::planner::setup(ctx.settings, &key_for) else { return false };
+    let Some(fallback) = goal_starter(ctx, heard) else { return false };
+    let chooser = match key_for(&oasis_core::voice::planner::key_name("groq")).or_else(|| key_for(oasis_platform::secrets::GROQ_API_KEY)) {
+        Some(key) => Chooser::groq(key, Chooser { base: setup.base, model: setup.model, key: setup.key, quick: false, backup: None }),
+        None => Chooser { base: setup.base, model: setup.model, key: setup.key, quick: false, backup: None },
+    };
+    ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.to_string(), label: "Errand".into(), outcome: "ran".into(), detail: String::new() });
+    let (shared, jobs, said, front_process) = (Arc::clone(ctx.shared), ctx.jobs.clone(), heard.to_string(), front_process.to_string());
+    let open: crate::screen_control::errand::Open = Box::new(move |url: String| {
+        let (kind, value) = oasis_core::voice::command::apps::in_front_browser("OpenUrl", &url, &front_process).unwrap_or(("OpenUrl".into(), url));
+        run_voice_action(&shared, &jobs, &ButtonAction { kind, value, steps: Vec::new() }, "Errand", &said);
+    });
+    let (shared, said) = (Arc::clone(ctx.shared), heard.to_string());
+    crate::screen_control::errand::errand(ctx.shared.paths.screen_control_log(), heard.to_string(), chooser, open, fallback, Box::new(move |done: Result<(u64, String, String), String>| match done {
+        Ok((_, did, _)) => shared.emit(EngineEvent::Note { text: did }),
+        Err(why) => shared.emit(EngineEvent::VoiceCommand { heard: said, label: String::new(), outcome: "no_match".into(), detail: format!("Errand: {why}") }),
+    }));
+    true
 }
 
 /// Spoken text for a message or mail, cleaned as dictation in `style` is; empty stays empty.

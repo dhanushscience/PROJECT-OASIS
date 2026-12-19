@@ -67,7 +67,11 @@ $latest = Join-Path $out.DirectoryName "latest.json"
 
 # 4. The release. It is marked latest, so /releases/latest/download/latest.json now points here.
 if ($Publish) {
-    gh release create $tag $out.FullName $latest --repo $ReleaseRepo --title "OASIS $version" --notes ($(if ($Notes) { $Notes } else { "OASIS $version" })) --latest
+    # The notes go by file: Windows PowerShell passes a double quote inside an argument to gh as is, and
+    # gh then took a word of the notes for a file to upload (0.3.3).
+    $notesFile = Join-Path $out.DirectoryName "notes.txt"
+    [IO.File]::WriteAllText($notesFile, $(if ($Notes) { $Notes } else { "OASIS $version" }))
+    gh release create $tag $out.FullName $latest --repo $ReleaseRepo --title "OASIS $version" --notes-file $notesFile --latest
     if ($LASTEXITCODE) { throw "The release was not published." }
     # A copy with a fixed name, so the README's download button (.../releases/latest/download/OASIS-setup.exe) never goes stale.
     $alias = Join-Path $out.DirectoryName "OASIS-setup.exe"

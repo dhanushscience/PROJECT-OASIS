@@ -27,6 +27,10 @@ ureq = { version = "3", default-features = false, features = ["rustls"] }
 [target.'cfg(windows)'.dependencies]
 oasis-win = { path = "../oasis-win" }
 
+[features]
+# Test only: requests typed into %LOCALAPPDATA%\ProjectOASIS\dev-say.txt run as if spoken. Never in a user build.
+dev-say = []
+
 [dev-dependencies]
 tungstenite = "0.26"
 oasis-models = { path = "../oasis-models" }

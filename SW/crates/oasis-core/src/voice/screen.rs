@@ -1,5 +1,5 @@
 //! Screen control (test, `docs/superpowers/specs/2026-12-15-screen-control-design.md`): the command
-//! kinds D1-Omni sorts a spoken phrase into, and which of them screen control takes.
+//! kinds D1 sorts a spoken phrase into, and which of them screen control takes.
 
 use crate::voice::command::router::score;
 

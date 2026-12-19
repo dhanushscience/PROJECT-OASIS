@@ -22,7 +22,7 @@
 
   const PHASE = /** @type {Record<string, [string, string]>} */ ({
     off: ['Off', 'Turn it on to act in the window in front by voice.'],
-    missing: ['Model missing', 'The D1-Omni model is not on this computer yet. Download it once (about 450 MB); it then runs on this computer.'],
+    missing: ['Model missing', 'The d1-2B model is not on this computer yet. Download it once (about 1.1 GB); it then runs on this computer.'],
     loading: ['Starting', 'The model is starting on this computer. It takes a few seconds.'],
     ready: ['Ready', 'Say what to do. OASIS acts in the window in front.'],
   });
@@ -208,7 +208,7 @@
       </Head>
       <div class="srow">
         <Ico n="chip" />
-        <div class="rtext"><div class="rname">Model</div><div class="hint">D1-Omni 600M, on this computer. It helps choose what to click when the words alone do not decide. Nothing is sent anywhere.</div></div>
+        <div class="rtext"><div class="rname">Model</div><div class="hint">d1-2B by Liquid AI, on this computer. It helps choose what to click when the words alone do not decide. Nothing is sent anywhere.</div></div>
         <!-- One cell: the row's grid has a column for the control, so the state and the button share it. -->
         <div class="ctl">
           {#if screen.phase === 'missing'}

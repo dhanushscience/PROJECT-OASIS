@@ -156,7 +156,7 @@ pub fn measure(models_dir: &Path, speech_folder: &str, polish: bool) -> Result<T
     let (audio_s, decode_s) = time_speech(&models_dir.join("stt").join(speech_folder))?;
     let mut timings = Timings { audio_s, decode_s, polish_ms: None, polish_error: None };
     if polish {
-        match time_polish(&models_dir.join("runtime").join("llama-vulkan"), &models_dir.join("llm").join("s1-mini").join("s1-mini-q4_k_m.gguf")) {
+        match time_polish(&oasis_core::voice::models::runtime_dir(models_dir), &models_dir.join("llm").join("s1-mini").join("s1-mini-q4_k_m.gguf")) {
             Ok(ms) => timings.polish_ms = Some(ms),
             Err(why) => timings.polish_error = Some(why),
         }

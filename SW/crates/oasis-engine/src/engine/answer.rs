@@ -41,7 +41,6 @@ impl LearnStore {
 pub(super) enum Choice {
     Run,
     Type,
-    Copy,
     Cancel,
     Timeout,
 }
@@ -50,9 +49,9 @@ impl Choice {
     /// The words on the pad button (overlay label and pill). `offered`: the command that came close.
     pub(super) fn label(self, offered: &str) -> String {
         match self {
+            Choice::Run if offered.is_empty() => "Run it".into(),
             Choice::Run => format!("Run “{offered}”"),
             Choice::Type => "Type it".into(),
-            Choice::Copy => "Copy it".into(),
             Choice::Cancel | Choice::Timeout => "Cancel".into(),
         }
     }
@@ -66,12 +65,11 @@ pub(super) fn on_answer(shared: &Shared, heard: &str, offered: Option<&str>, cho
     SecurityLog::at(shared.paths.security_log()).write(&format!("Voice not-sure answer: \"{heard}\" offered {shown} → {choice:?}"));
     let label = match choice {
         Choice::Run => Label::Command,
-        Choice::Type | Choice::Copy => Label::Text,
+        Choice::Type => Label::Text,
         Choice::Cancel | Choice::Timeout => return,
     };
     let Some(e) = evidence else { return };
-    // "Copy it" says "text, not here": it teaches the weights but is not remembered as "type it".
-    let pattern = e.pattern.as_deref().filter(|_| choice != Choice::Copy);
+    let pattern = e.pattern.as_deref();
     {
         let mut store = shared.learning();
         store.learned.answer(pattern, e.context, &e.features, label, Signal::Choice);

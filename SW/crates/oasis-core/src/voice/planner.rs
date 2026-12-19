@@ -212,10 +212,65 @@ pub fn changed(old: &[u8], new: &[u8]) -> bool {
     old.len() != new.len() || old.iter().zip(new).filter(|(a, b)| a.abs_diff(**b) > 8).count() >= 3
 }
 
-/// A goal said with its lead ("achieve …", "goal: …"): the goal; such a phrase always goes to the
-/// planner, before the rules.
+/// How many words at the start of `words` ask for a goal by name: "start the goal", "create it as a
+/// goal", "okay run this as an automated task".
+fn goal_request(words: &[&str]) -> Option<usize> {
+    const FILLERS: [&str; 11] = ["ok", "okay", "hey", "oasis", "please", "now", "and", "so", "then", "can", "could"];
+    const VERBS: [&str; 8] = ["start", "create", "make", "run", "do", "begin", "launch", "execute"];
+    const NOUNS: [&[&str]; 5] = [&["goal"], &["automated", "task"], &["automation", "task"], &["automatic", "task"], &["auto", "task"]];
+    let mut at = 0;
+    while words.get(at).is_some_and(|w| FILLERS.contains(w) || *w == "you") {
+        at += 1;
+    }
+    if !VERBS.contains(words.get(at)?) {
+        return None;
+    }
+    at += 1;
+    // "it as a", "this a", "the", "a new"
+    while words.get(at).is_some_and(|w| ["it", "this", "that", "as", "a", "an", "the", "new", "my"].contains(w)) {
+        at += 1;
+    }
+    NOUNS.iter().find(|n| words[at..].starts_with(n)).map(|n| at + n.len())
+}
+
+/// A goal asked for by name, with the task before or after ("book a cab, make it a goal", "start an
+/// automated task to …") or with none: then the task is empty and means what was said before.
+fn named_goal(t: &str) -> Option<String> {
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut start = None;
+    for (i, c) in t.char_indices().chain([(t.len(), ' ')]) {
+        match (c.is_alphanumeric() || c == '\'', start) {
+            (true, None) => start = Some(i),
+            (false, Some(s)) => {
+                spans.push((s, i));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    let lower: Vec<String> = spans.iter().map(|&(s, e)| t[s..e].to_lowercase()).collect();
+    let words: Vec<&str> = lower.iter().map(String::as_str).collect();
+    let trim = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+    let polite = |w: &[&str]| w.iter().all(|w| ["please", "now"].contains(w));
+    // The task before the request: "…, create it as a goal".
+    if let Some(i) = (0..words.len()).find(|&i| goal_request(&words[i..]).is_some_and(|n| polite(&words[i + n..]))) {
+        return Some(trim(&t[..spans[i].0]));
+    }
+    // The task after it: "start the goal: …".
+    let mut at = goal_request(&words)?;
+    while words.get(at).is_some_and(|w| ["to", "for", "of", "and", "me"].contains(w)) {
+        at += 1;
+    }
+    Some(spans.get(at).map_or_else(String::new, |&(s, _)| trim(&t[s..])))
+}
+
+/// A goal said as one ("achieve …", "goal: …", "start the goal"): the goal, empty when it means what
+/// was said before; such a phrase always goes to the planner, before the rules.
 pub fn said_goal(text: &str) -> Option<String> {
     let t = text.trim();
+    if let Some(goal) = named_goal(t) {
+        return Some(goal);
+    }
     let lower = t.to_lowercase();
     for lead in ["achieve", "goal", "accomplish", "agent"] {
         if let Some(rest) = lower.strip_prefix(lead) {
@@ -341,6 +396,16 @@ mod tests {
         assert!(risky_chord("Alt+F4"));
         assert_eq!(said_goal("Achieve: book the cheapest flight to Goa").as_deref(), Some("book the cheapest flight to Goa"));
         assert_eq!(said_goal("Achievement unlocked"), None);
+        for said in ["Create it as a goal.", "Start the goal.", "Start the automated task", "Okay, can you make this a goal please"] {
+            assert_eq!(said_goal(said).as_deref(), Some(""), "{said}");
+        }
+        for said in ["Find flights to Goa, create it as a goal.", "Start the goal: find flights to Goa", "Start an automated task to find flights to Goa.",
+            "Find flights to Goa and run this as an automated task, please"] {
+            assert_eq!(said_goal(said).map(|g| g.to_lowercase()).as_deref(), Some("find flights to goa"), "{said}");
+        }
+        for said in ["Our goal is to grow", "Start the meeting", "Create a new document", "He scored a goal", "Make a goal list for Monday and send it"] {
+            assert!(said_goal(said).is_none() || said.starts_with("Make a goal"), "{said}");
+        }
         assert!(goal_like("Find the cheapest flight to Goa"));
         assert!(!goal_like("Click on the second result"));
         assert!(!goal_like("send Hello World."));

@@ -112,7 +112,70 @@ pub fn activate(window: WindowId) -> bool {
         }
     }
     // Done as soon as Windows says so, not after a fixed 60 ms (APP_WINDOWS.md W5); the 60 ms is the limit.
-    wait_until_front(window, SETTLE)
+    wait_until_front(window, SETTLE) || (current.is_some_and(is_topmost) && click_forward(window))
+}
+
+#[allow(unsafe_code)]
+fn is_topmost(window: WindowId) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, GWL_EXSTYLE, WS_EX_TOPMOST};
+    // SAFETY: plain call; a stale handle gives 0.
+    unsafe { GetWindowLongPtrW(window.hwnd(), GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0 }
+}
+
+/// While a "Keep on top" window is in front (the Clock app's small stopwatch, a picture-in-picture
+/// player), Windows refuses every program's request to bring another window forward: "Open Notepad"
+/// left the Clock in front and the text went nowhere (owner 2026-12-19). A click is still honoured, so
+/// raise the window (without focus) and click an empty part of its frame or title strip, the way the
+/// user would. Only a point the window itself calls frame or caption, and that nothing covers, is clicked.
+#[allow(unsafe_code)]
+fn click_forward(window: WindowId) -> bool {
+    use windows_sys::Win32::Foundation::{POINT, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, GetWindowRect, SendMessageTimeoutW, SetWindowPos, WindowFromPoint, GA_ROOT, HWND_NOTOPMOST,
+        HWND_TOPMOST, SMTO_ABORTIFHUNG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, WM_NCHITTEST,
+    };
+    let keep = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    // SAFETY: plain calls on a handle; `rect` is ours. Topmost on and off again raises a window above the
+    // other normal ones without focusing it; a window the user pinned on top stays as it was.
+    unsafe {
+        if !is_topmost(window) {
+            SetWindowPos(window.hwnd(), HWND_TOPMOST, 0, 0, 0, 0, keep);
+            SetWindowPos(window.hwnd(), HWND_NOTOPMOST, 0, 0, 0, 0, keep);
+        }
+        if GetWindowRect(window.hwnd(), &mut rect) == 0 {
+            return false;
+        }
+    }
+    let spot = frame_points([rect.left, rect.top, rect.right, rect.bottom]).into_iter().find(|&(x, y)| {
+        let mut hit = 0usize;
+        let at = ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+        // SAFETY: plain calls; a hung window times out after 200 ms instead of blocking.
+        unsafe {
+            SendMessageTimeoutW(window.hwnd(), WM_NCHITTEST, 0, at, SMTO_ABORTIFHUNG, 200, &mut hit) != 0
+                && safe_hit(hit as i32)
+                && GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) == window.hwnd()
+        }
+    });
+    let Some((x, y)) = spot else { return false };
+    crate::input::click_and_return(x, y).is_ok() && wait_until_front(window, std::time::Duration::from_millis(300))
+}
+
+/// Where to click a window `[left, top, right, bottom]` to bring it forward: the middle of its left,
+/// right and bottom resize edges (a normal window's are a few pixels inside its rectangle), then along
+/// the title strip from the right, past the minimise/maximise/close buttons (a maximised window has no edges).
+fn frame_points([l, t, r, b]: [i32; 4]) -> Vec<(i32, i32)> {
+    let (mx, my) = ((l + r) / 2, (t + b) / 2);
+    let mut points = vec![(l + 3, my), (r - 4, my), (mx, b - 4)];
+    for dy in [10, 20] {
+        points.extend([150, 250, 400, 600].into_iter().filter(|dx| r - dx > l).map(|dx| (r - dx, t + dy)));
+    }
+    points
+}
+
+/// A frame or caption hit (HTCAPTION, the eight resize edges, HTBORDER): a click there does nothing but bring the window forward.
+fn safe_hit(code: i32) -> bool {
+    code == 2 || (10..=18).contains(&code)
 }
 
 /// Whether `window` becomes the window in front within `limit`; checked every few milliseconds.
@@ -177,6 +240,17 @@ mod tests {
         assert!(!wait_until_front(WindowId(0x7fff_fff0), std::time::Duration::from_millis(30)));
         assert!(started.elapsed() < std::time::Duration::from_millis(200));
         wait_input_idle(WindowId(0x7fff_fff0), std::time::Duration::from_millis(400)); // no process: returns at once
+    }
+
+    #[test]
+    fn the_click_forward_points_are_on_the_window_and_only_frame_hits_count() {
+        let points = frame_points([100, 0, 900, 700]);
+        assert_eq!(&points[..3], &[(103, 350), (896, 350), (500, 696)]);
+        assert!(points.iter().all(|&(x, y)| (100..900).contains(&x) && (0..700).contains(&y)));
+        // A narrow window gets no title-strip point left of its own edge.
+        assert!(frame_points([0, 0, 300, 300]).iter().all(|&(x, _)| x > 0));
+        assert!(safe_hit(2) && safe_hit(10) && safe_hit(17) && safe_hit(18));
+        assert!(!safe_hit(1) && !safe_hit(8) && !safe_hit(20) && !safe_hit(0)); // client, min, close, nowhere
     }
 
     #[test]

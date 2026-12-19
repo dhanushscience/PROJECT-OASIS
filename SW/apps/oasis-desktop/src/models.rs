@@ -869,7 +869,7 @@ mod tests {
         let dir = folder_with_everything("remove");
         assert_eq!(remove(&dir), None);
         assert!(!dir.join("stt").join("parakeet-tdt-0.6b-v2").join("encoder.int8.onnx").exists());
-        assert!(!dir.join("runtime").join("llama-vulkan").exists());
+        assert!(!models::runtime_dir(&dir).exists());
         assert!(dir.join("stt").join("my-own-model").join("model.onnx").exists(), "the user's own model stays");
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -33,7 +33,7 @@ pub enum Group {
     Polish,
     /// The llama.cpp Vulkan runtime: polish (QUALITY) and screen control both run on it.
     Runtime,
-    /// D1-Omni, for screen control. Not part of a voice set: downloaded when the user turns screen
+    /// d1-2B, for screen control. Not part of a voice set: downloaded when the user turns screen
     /// control on ([`screen_files`]).
     Screen,
     /// Silero VAD (every set); downloaded from the k2-fsa release, see [`VAD_URL`] (owner 2026-12-17).
@@ -60,9 +60,16 @@ pub fn files_for(set: ModelSet) -> impl Iterator<Item = &'static ModelFile> {
     FILES.iter().filter(move |f| f.group.in_set(set))
 }
 
-/// The files screen control needs: D1-Omni and the runtime it runs on.
+/// The files screen control needs: d1-2B and the runtime it runs on.
 pub fn screen_files() -> impl Iterator<Item = &'static ModelFile> {
     FILES.iter().filter(|f| matches!(f.group, Group::Screen | Group::Runtime))
+}
+
+/// The llama.cpp runtime's folder in `models_dir`. It is named for its build, so a newer runtime is
+/// unpacked beside the old one, which the polish or D1 server may still hold open.
+pub fn runtime_dir(models_dir: &std::path::Path) -> std::path::PathBuf {
+    let runtime = FILES.iter().find(|f| f.group == Group::Runtime && f.unzip).expect("the manifest has the runtime");
+    models_dir.join(runtime.path.replace('/', std::path::MAIN_SEPARATOR_STR))
 }
 
 /// Where `file` is downloaded from.
@@ -113,9 +120,10 @@ mod tests {
 
     #[test]
     fn screen_control_has_its_model_and_the_runtime_but_no_voice_set_carries_the_model() {
-        assert!(screen_files().any(|f| f.path == "llm/d1-omni/d1-omni-600M-Q8_0.gguf"));
-        assert!(screen_files().any(|f| f.path == "runtime/llama-vulkan" && f.unzip), "the runtime server");
-        assert!(screen_files().any(|f| f.path.ends_with("/LICENSE") && f.path.starts_with("llm/d1-omni/")), "the licence goes with the model");
+        assert!(screen_files().any(|f| f.path == "llm/d1-2b/d1-2B-Q4_K_M.gguf"));
+        assert!(screen_files().any(|f| f.path.starts_with("runtime/llama-vulkan-b") && f.unzip), "the runtime server, in a folder named for its build");
+        assert!(runtime_dir(std::path::Path::new("M")).starts_with("M"));
+        assert!(screen_files().any(|f| f.path.ends_with("/LICENSE") && f.path.starts_with("llm/d1-2b/")), "the licence goes with the model");
         for set in [ModelSet::Light, ModelSet::Balanced, ModelSet::Quality] {
             assert!(!files_for(set).any(|f| f.group == Group::Screen), "{set:?}");
         }

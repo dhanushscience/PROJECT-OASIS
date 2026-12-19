@@ -18,6 +18,8 @@
 
 pub mod activity;
 pub mod defaults;
+#[cfg(feature = "dev-say")]
+mod dev_say;
 pub mod engine;
 pub mod events;
 pub mod groq;
@@ -35,6 +37,7 @@ pub mod stats;
 pub mod telemetry;
 pub mod use_counts;
 pub mod voice;
+pub mod errand;
 pub mod wispr;
 
 pub use engine::{

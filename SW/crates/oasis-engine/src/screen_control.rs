@@ -1,4 +1,4 @@
-//! Screen control (test, stage 2): D1-Omni on this computer sorts a spoken command into a kind,
+//! Screen control (test, stage 2): D1 (d1-2B) on this computer sorts a spoken command into a kind,
 //! picks the element in the window in front, and OASIS clicks, types or presses a key. Every phrase
 //! is logged on this computer.
 //! Design: `docs/superpowers/specs/2026-12-15-screen-control-design.md`.
@@ -43,14 +43,10 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn files(models_dir: &Path) -> (PathBuf, PathBuf) {
-    (
-        models_dir.join("runtime").join("llama-vulkan"),
-        models_dir
-            .join("llm")
-            .join("d1-omni")
-            .join("d1-omni-600M-Q8_0.gguf"),
-    )
+/// The runtime and D1's model: d1-2B (23/24 product picks against D1-Omni's 16/24, 2026-12-19; needs
+/// llama.cpp b13377 or newer).
+pub fn files(models_dir: &Path) -> (PathBuf, PathBuf) {
+    (oasis_core::voice::models::runtime_dir(models_dir), models_dir.join("llm").join("d1-2b").join("d1-2B-Q4_K_M.gguf"))
 }
 
 /// Start or stop the server to match `Voice.ScreenControl`.
@@ -89,13 +85,15 @@ fn start_locked(server: &mut Option<Running>, runtime: &Path, gguf: &Path) {
     command
         .arg("-m")
         .arg(gguf)
+        // No -ngl: llama.cpp puts on the GPU as many layers as its free memory holds (d1-2B needs
+        // about 1.3 GB). -c: the model's own 128K context reserves far more memory than a question needs.
         .args([
             "--host",
             "127.0.0.1",
             "--port",
             &port.to_string(),
-            "-ngl",
-            "99",
+            "-c",
+            "8192",
             "-b",
             "4096",
             "-ub",
@@ -154,9 +152,9 @@ fn stop_locked(server: &mut Option<Running>) {
 }
 
 /// Delete screen control's model (the owner's "Delete model"): stop the server first, since Windows
-/// will not delete a file that is open, then remove the manifest's D1-Omni files and forget them in
+/// will not delete a file that is open, then remove the manifest's d1-2B files and forget them in
 /// the install record. The runtime goes only when the polish model is not there to share it. Files
-/// the app did not put in `llm/d1-omni/` stay, and so does their folder. The server lock is held
+/// the app did not put in `llm/d1-2b/` stay, and so does their folder. The server lock is held
 /// throughout, so a `sync` cannot start the model again half way. Afterwards a switched-on screen
 /// control reports "missing" and stays stopped.
 pub fn remove_model(models_dir: &Path) -> Result<(), String> {
@@ -177,7 +175,7 @@ pub fn remove_model(models_dir: &Path) -> Result<(), String> {
         }
     }
     crate::model_download::forget(models_dir, &gone);
-    let _ = std::fs::remove_dir(models_dir.join("llm").join("d1-omni")); // fails, harmlessly, unless empty
+    let _ = std::fs::remove_dir(models_dir.join("llm").join("d1-2b")); // fails, harmlessly, unless empty
     MISSING.store(ENABLED.load(Ordering::SeqCst), Ordering::SeqCst);
     if stuck.is_empty() {
         Ok(())
@@ -347,6 +345,8 @@ pub fn goal_running() -> bool {
 pub mod planner;
 #[cfg(windows)]
 pub mod page;
+#[cfg(windows)]
+pub mod errand;
 
 /// The list item last clicked, per window title, for "next" / "previous".
 static LAST: Mutex<Option<(String, String)>> = Mutex::new(None);
@@ -776,6 +776,8 @@ fn finish(e: Element, sure: f64, field: bool, heard: &str, line: &mut serde_json
         return Ok(Some(Outcome::Done(format!("Go to {}", if e.name.is_empty() { target_words(heard).join(" ") } else { e.name.clone() }))));
     }
     let acted = Instant::now();
+    #[cfg(windows)]
+    let dialog = oasis_win::window::foreground_window();
     let (did, via) = press(&e);
     line["act_ms"] = serde_json::json!(acted.elapsed().as_millis() as u64);
     line["did"] = serde_json::json!(did);
@@ -783,7 +785,49 @@ fn finish(e: Element, sure: f64, field: bool, heard: &str, line: &mut serde_json
     if did == "gone" {
         return Err("the screen changed; nothing was pressed.".into());
     }
+    #[cfg(windows)]
+    if did == "pressed" && ends_dialog(&e) {
+        if let Some(then) = click_if_still_open(&e, dialog) {
+            line["dialog"] = serde_json::json!(then);
+        }
+    }
     Ok(Some(Outcome::Done(label)))
+}
+
+/// A button that ends a dialog ("Save", "Open", "OK").
+fn ends_dialog(e: &Element) -> bool {
+    e.role == "Button" && matches!(e.name.trim().trim_start_matches('&').to_lowercase().as_str(), "save" | "open" | "ok" | "yes" | "replace" | "done" | "finish")
+}
+
+/// Windows can take a UI Automation press on a dialog's button and do nothing (owner 2026-12-19:
+/// Notepad's Save as stayed open after two presses). When `dialog` is still the window in front,
+/// with the same title, a moment later, the button is clicked as a person would. Returns what
+/// happened then, for the log; `None` when the dialog had closed.
+#[cfg(windows)]
+fn click_if_still_open(e: &Element, dialog: Option<oasis_win::window::WindowId>) -> Option<&'static str> {
+    use oasis_win::window::{foreground_window, window_title};
+    let dialog = dialog?;
+    let title = window_title(dialog);
+    let open = || {
+        let until = Instant::now() + Duration::from_millis(1200);
+        loop {
+            if foreground_window() != Some(dialog) || window_title(dialog) != title {
+                return false;
+            }
+            if Instant::now() >= until {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    if !open() {
+        return None;
+    }
+    let (x, y) = e.centre();
+    if oasis_win::input::click_and_return(x, y).is_err() {
+        return Some("still open; the click failed");
+    }
+    Some(if open() { "still open; clicked, and it is still open" } else { "still open; clicked, then it closed" })
 }
 
 /// One numbered label for the overlay: its number (1 up) and the control's screen rectangle.
@@ -2096,6 +2140,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_dialogs_closing_button_is_checked() {
+        let b = |name: &str, role: &str| Element { name: name.into(), role: role.into(), ..Default::default() };
+        assert!(ends_dialog(&b("Save", "Button")) && ends_dialog(&b("&Open", "Button")) && ends_dialog(&b("OK", "Button")));
+        assert!(!ends_dialog(&b("Save as type:", "ComboBox")) && !ends_dialog(&b("Save", "MenuItem")) && !ends_dialog(&b("Cancel", "Button")));
+    }
+
+    #[test]
     fn a_read_made_while_speaking_stands_only_for_the_same_window_and_a_short_time() {
         assert!(pre_read_fresh(7, 7, Duration::from_millis(1400)));
         assert!(!pre_read_fresh(7, 8, Duration::from_millis(100)));
@@ -2114,16 +2165,16 @@ mod tests {
         p
     }
 
-    /// A models folder of this test only: D1-Omni, the runtime, a record, and a note of the owner's.
+    /// A models folder of this test only: d1-2B, the runtime, a record, and a note of the owner's.
     fn models_dir_with_d1(name: &str, polish: bool) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("oasis-sc-remove-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir); // only this test's own folder, named with its process id
-        for sub in ["llm/d1-omni", "runtime/llama-vulkan"] {
-            std::fs::create_dir_all(dir.join(sub)).unwrap();
-        }
-        for file in ["llm/d1-omni/d1-omni-600M-Q8_0.gguf", "llm/d1-omni/LICENSE", "llm/d1-omni/NOTICE", "llm/d1-omni/my-own-note.txt", "runtime/llama-vulkan/llama-server.exe"] {
+        std::fs::create_dir_all(dir.join("llm/d1-2b")).unwrap();
+        std::fs::create_dir_all(oasis_core::voice::models::runtime_dir(&dir)).unwrap();
+        for file in ["llm/d1-2b/d1-2B-Q4_K_M.gguf", "llm/d1-2b/LICENSE", "llm/d1-2b/NOTICE", "llm/d1-2b/my-own-note.txt"] {
             std::fs::write(dir.join(file), "x").unwrap();
         }
+        std::fs::write(files(&dir).0.join("llama-server.exe"), "x").unwrap();
         if polish {
             std::fs::create_dir_all(dir.join("llm/s1-mini")).unwrap();
         }
@@ -2135,20 +2186,21 @@ mod tests {
     #[test]
     fn deleting_the_model_keeps_the_runtime_only_for_the_polish_model_and_the_owners_own_files() {
         let with_polish = models_dir_with_d1("polish", true);
+        assert!(files(&with_polish).1.is_file(), "the model");
         remove_model(&with_polish).unwrap();
-        assert!(!with_polish.join("llm/d1-omni/d1-omni-600M-Q8_0.gguf").exists());
-        assert!(!with_polish.join("llm/d1-omni/LICENSE").exists());
-        assert!(with_polish.join("llm/d1-omni/my-own-note.txt").is_file(), "not the app's file: stays, and so does its folder");
-        assert!(with_polish.join("runtime/llama-vulkan/llama-server.exe").is_file(), "the polish model shares the runtime");
-        assert!(!std::fs::read_to_string(with_polish.join("installed.json")).unwrap().contains("d1-omni"), "forgotten in the record");
+        assert!(!with_polish.join("llm/d1-2b/d1-2B-Q4_K_M.gguf").exists());
+        assert!(!with_polish.join("llm/d1-2b/LICENSE").exists());
+        assert!(with_polish.join("llm/d1-2b/my-own-note.txt").is_file(), "not the app's file: stays, and so does its folder");
+        assert!(files(&with_polish).0.join("llama-server.exe").is_file(), "the polish model shares the runtime");
+        assert!(!std::fs::read_to_string(with_polish.join("installed.json")).unwrap().contains("d1-2b"), "forgotten in the record");
         remove_model(&with_polish).unwrap(); // nothing left to delete is not an error
         let _ = std::fs::remove_dir_all(&with_polish);
 
         let alone = models_dir_with_d1("alone", false);
-        std::fs::remove_file(alone.join("llm/d1-omni/my-own-note.txt")).unwrap();
+        std::fs::remove_file(alone.join("llm/d1-2b/my-own-note.txt")).unwrap();
         remove_model(&alone).unwrap();
-        assert!(!alone.join("llm/d1-omni").exists(), "an empty folder goes");
-        assert!(!alone.join("runtime/llama-vulkan").exists(), "nothing else uses the runtime");
+        assert!(!alone.join("llm/d1-2b").exists(), "an empty folder goes");
+        assert!(!files(&alone).0.exists(), "nothing else uses the runtime");
         assert_eq!(std::fs::read_to_string(alone.join("installed.json")).unwrap().trim_matches(['[', ']', '\n', ' ']), "");
         let _ = std::fs::remove_dir_all(&alone);
     }

@@ -203,7 +203,7 @@ pub fn clear_partials(models_dir: &Path) {
     }
 }
 
-/// Download the files screen control needs (D1-Omni and the llama.cpp runtime) that are not in place yet.
+/// Download the files screen control needs (d1-2B and the llama.cpp runtime) that are not in place yet.
 pub fn download_screen(
     models_dir: &Path,
     base_url: Option<&str>,
@@ -441,11 +441,11 @@ mod tests {
         Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
     }
 
-    /// Screen control's files, fetched from the real release into an empty folder (about 450 MB): the
+    /// Screen control's files, fetched from the real release into an empty folder (about 1.1 GB): the
     /// asset names and SHA-256s in the manifest must match what is published. Run before a release:
     /// `cargo test -p oasis-engine --lib screen_files_download -- --ignored`.
     #[test]
-    #[ignore = "downloads about 450 MB from GitHub"]
+    #[ignore = "downloads about 1.1 GB from GitHub"]
     fn screen_files_download_from_the_release_and_pass_their_checks() {
         let dir = std::env::temp_dir().join(format!("oasis-screen-dl-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
@@ -453,8 +453,8 @@ mod tests {
         let pause = AtomicBool::new(false);
         download_screen(&dir, None, &pause, &mut |_| {}).expect("download");
         assert_eq!(screen_bytes_missing(&dir), 0);
-        assert!(dir.join("llm/d1-omni/d1-omni-600M-Q8_0.gguf").is_file());
-        assert!(dir.join("runtime/llama-vulkan/llama-server.exe").is_file());
+        assert!(dir.join("llm/d1-2b/d1-2B-Q4_K_M.gguf").is_file());
+        assert!(models::runtime_dir(&dir).join("llama-server.exe").is_file());
         // Only this test's own folder, made above, is removed.
         let _ = fs::remove_dir_all(&dir);
     }

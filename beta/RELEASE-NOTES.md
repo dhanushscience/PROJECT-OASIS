@@ -1,5 +1,15 @@
 # What's new
 
+## 0.3.3
+
+- Errands on websites are faster. "Order 3 Red Bulls and a gaming pad from Zepto" gets one plan, then OASIS searches and adds each item itself (about 7 seconds on Zepto). It works on Zepto, Blinkit, Amazon, Uber and Robu.in, and on a shop whose address you say ("order a mug from chumbak.com"). OASIS never pays or orders: you check the cart.
+- Screen control has a better model on this computer: d1-2B by Liquid AI. It picks the right product or control much more often. Download it once in Screen control (about 1.1 GB).
+- Say "create it as a goal", "start the goal" or "start an automated task" to make a request a goal.
+- YouTube: "play Doomsday trailer on YouTube" opens the top video, and "search X" with YouTube in front opens its results. Nothing is typed into the page.
+- A phrase that is no known command asks: Type, Run or Cancel.
+- With the Clock's stopwatch or another "Keep on top" window in front, OASIS can still bring other windows forward.
+- With Wispr Flow as the speech source, OASIS keeps no speech or cleanup model in memory.
+
 ## 0.3.2
 
 - Spotify Free: "Play Back in Black on Spotify" opens the search and plays the top result. "Play the second song" or "play the last album" plays that row.

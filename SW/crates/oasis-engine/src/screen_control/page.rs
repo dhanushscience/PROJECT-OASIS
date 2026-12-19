@@ -71,6 +71,11 @@ pub fn screen(window_title: &str) -> Option<(String, Vec<Element>)> {
     Some((format!("Window: {window_title}\nPage controls (from the browser):\n{text}"), els.into_iter().map(|e| e.element).collect()))
 }
 
+/// The newest list came from the browser page (not UI Automation).
+pub fn from_page() -> bool {
+    lock(&LISTED).is_some()
+}
+
 /// What to do to a page control.
 pub enum PageOp<'a> {
     Click,

@@ -231,7 +231,9 @@ pub fn sync(models_dir: &Path, settings: &Settings) {
     *lock(&OPTIONS) = picked;
     // The model manager sets PolishModel; the Voice screen's switch can turn it off (stops the server).
     let wanted = voice.and_then(|v| v.get("PolishModel")).and_then(|v| v.as_str()).is_some_and(|m| !m.is_empty())
-        && voice.and_then(|v| v.get("PolishEnabled")).and_then(|v| v.as_bool()).unwrap_or(true);
+        && voice.and_then(|v| v.get("PolishEnabled")).and_then(|v| v.as_bool()).unwrap_or(true)
+        // Wispr Flow's text is already polished: no second pass, and no model in memory (owner 2026-12-19).
+        && !crate::wispr::chosen(settings);
     *lock(&MODELS) = wanted.then(|| models_dir.to_path_buf());
     let mut server = lock(&SERVER);
     if let Some(running) = server.as_mut() {
@@ -256,7 +258,7 @@ pub fn sync(models_dir: &Path, settings: &Settings) {
 /// Spawn llama-server into `server` (nothing when its files are missing); a thread marks it ready
 /// once loaded and warmed up. `restart`: log the time to ready.
 fn start_locked(server: &mut Option<Running>, models_dir: &Path, restart: bool) {
-    let runtime = models_dir.join("runtime").join("llama-vulkan");
+    let runtime = oasis_core::voice::models::runtime_dir(models_dir);
     let gguf = models_dir.join("llm").join("s1-mini").join("s1-mini-q4_k_m.gguf");
     if !runtime.join("llama-server.exe").is_file() || !gguf.is_file() {
         return;

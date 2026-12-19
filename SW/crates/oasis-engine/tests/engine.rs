@@ -2116,14 +2116,14 @@ fn a_near_miss_answered_type_it_types_into_the_same_window() {
 }
 
 #[test]
-fn nothing_matched_asks_type_copy_or_cancel_and_copy_it_only_copies() {
-    let v = ask_not_sure("unsure-copy", "Open the door.");
-    assert_eq!(choices(&v.h), ["Type it", "Copy it", "Cancel"]);
+fn nothing_matched_asks_type_run_or_cancel_and_run_it_needs_a_goal_model() {
+    let v = ask_not_sure("unsure-run-goal", "Open the door.");
+    assert_eq!(choices(&v.h), ["Type it", "Run it", "Cancel"]);
     press(&v.h, 1);
-    v.h.wait(|h| noted(h, "clipboard"), "the clipboard note");
+    v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::GoalsOff)), "the Goals are off pop-up");
     thread::sleep(Duration::from_millis(300));
     assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
-    assert!(ended(&v.h, true) && answered(&v.h, "Copy"));
+    assert!(ended(&v.h, true) && answered(&v.h, "Run"));
 }
 
 #[test]

@@ -534,13 +534,22 @@ fn call(name: &str, args: &Value, listed: &[Element], act: &Act, asker: &Asker) 
     Ok(match name {
         "press" => {
             let Some(e) = element(&args["element"]) else { return Ok("Error: no control with that number in the newest list. The numbers change after each step: use the newest list.".into()) };
-            if hands_over(&e.name) && !matches!(e.role.as_str(), "Text" | "Document") {
+            if hands_over(&e.name) && !crate::errand::starts_with_add(&e.name) && !matches!(e.role.as_str(), "Text" | "Document") {
                 return Err(format!("Check and press “{}” yourself.", e.name));
             }
-            if (sensitive || is_risky(&e.name)) && !approved(format!("Press “{}”?", e.name)) {
+            // A product card's offer ("Buy 2 at ₹38") and a page pop-up's close are no risk (owner
+            // 2026-12-19: fewer questions; only paying is the user's).
+            let page_close = super::page::from_page() && ["close", "×", "✕", "x", "dismiss", "close dialog", "close modal", "close popup"].contains(&e.name.trim().to_lowercase().as_str());
+            let risky = is_risky(&e.name) && !crate::errand::starts_with_add(&e.name) && !page_close;
+            if (sensitive || risky) && !approved(format!("Press “{}”?", e.name)) {
                 return Ok("The user declined. Ask what they want instead.".into());
             }
-            let how = match super::page::press(number(&args["element"]).unwrap_or(0)) {
+            // A shop's product card ("ADD ₹125 Red Bull …"): its own ADD button, as a press on the
+            // card opens the product page (owner 2026-12-19).
+            let n = number(&args["element"]).unwrap_or(0);
+            let n = if crate::errand::add_card(&e.name) { crate::errand::target(listed, n - 1) + 1 } else { n };
+            let e = listed.get(n.wrapping_sub(1)).cloned().unwrap_or(e);
+            let how = match super::page::press(n) {
                 Some(Ok(how)) => how,
                 Some(Err(why)) => return Ok(format!("Error: {why}")),
                 None => super::press(&e).0,
@@ -800,7 +809,7 @@ fn work(goal: &str, setup: &Setup, act: &Act, show: &Show, asker: &Asker, steps:
                                 // Owner 2026-12-18: items were missing at checkout.
                                 Err(why) if !cart_checked && about_paying(&why) => {
                                     cart_checked = true;
-                                    format!("Not yet: before the user pays, open the cart and check it against the order: “{goal}”. Each item must be there with the quantity said (1 if none). Add what is missing, fix wrong quantities, then call hand_over and name what is in the cart.")
+                                    format!("Not yet: before the user pays, open the cart and check it against the order: “{goal}”. Each item must be there with the quantity said (1 if none). Add what is missing and raise a quantity that is too low. Do not remove or lower anything: items that were in the cart before stay; name them to the user. Then call hand_over and name what is in the cart.")
                                 }
                                 Err(why) => {
                                     handed = true;

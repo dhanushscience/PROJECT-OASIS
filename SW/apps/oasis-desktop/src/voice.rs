@@ -303,7 +303,7 @@ fn screen_download() -> std::sync::MutexGuard<'static, ScreenModel> {
 #[tauri::command]
 pub fn screen_model_status(slot: State<'_, EngineSlot>) -> ScreenModel {
     let mut now = screen_download().clone();
-    now.on_disk = with_engine(&slot, |engine| Ok(engine.paths().models_folder().join("llm").join("d1-omni").join("d1-omni-600M-Q8_0.gguf").is_file())).unwrap_or(false);
+    now.on_disk = with_engine(&slot, |engine| Ok(oasis_engine::screen_control::files(&engine.paths().models_folder()).1.is_file())).unwrap_or(false);
     now
 }
 
@@ -331,7 +331,7 @@ pub fn screen_model_remove(slot: State<'_, EngineSlot>) -> Result<(), String> {
     })
 }
 
-/// Download D1-Omni and the llama.cpp runtime (screen control's files) in the background, the way the
+/// Download d1-2B and the llama.cpp runtime (screen control's files) in the background, the way the
 /// voice models are: one file at a time, resumed after a break, each checked against the built-in
 /// SHA-256. Then the engine is told, so it starts the model without a restart.
 #[tauri::command]
