@@ -16,7 +16,7 @@ Free, open-source voice control for Windows: an alternative to OpenAI Skydive th
 [![Licence](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Rust](https://img.shields.io/badge/rust-stable-B7410E?logo=rust)](SW/)
 
-<a href="https://www.opensourcealternatives.to"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
+<a href="https://www.opensourcealternatives.to/item/project-oasis"><img src="https://www.opensourcealternatives.to/badge-osa.svg" alt="As seen on Open Source Alternatives"></a>
 
 [Website](https://dhanushscience.github.io/PROJECT-OASIS/) · [Compare](#oasis-and-other-voice-agents) · [Help build Mac and Linux](#help-wanted-mac-and-linux) · [Install guide](beta/INSTALL.md) · [User guide](beta/USING.md) · [Report a bug](beta/FEEDBACK.md) · [Changelog](CHANGELOG.md)
 
@@ -104,6 +104,8 @@ Choose **Wispr Flow** under Settings, Voice. Hold the talk button and Wispr Flow
 | Spoken replies | **No** | Yes | Not listed | Optional |
 
 <sub>From each project's public pages on 18 December 2026: [OpenAI Skydive](https://openai.com/index/meet-skydive/), [OpenSky](https://github.com/saadkamal/opensky), [Freefall](https://github.com/walidboulanouar/freefall). "Not listed" means we did not find it there. Tell us if a line is wrong. Need Mac or Linux today, or a model that watches live video? One of the others fits better for now.</sub>
+
+OASIS is also covered in [Best Open-Source Alternatives to OpenAI Skydive](https://essamamdani.com/blog/best-open-source-alternatives-openai-skydive-freefall-2026), a guide by Essa Mamdani.
 
 ## Help wanted: Mac and Linux
 
