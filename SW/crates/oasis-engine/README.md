@@ -82,6 +82,7 @@ that way).
 | `src/engine/dictation.rs` | Dictation: cleanup, polish, trace log, talk cues, `paste_typed`, `dictation_style` |
 | `src/engine/bridge.rs` | The browser-extension socket (`sync_bridge`) and preferences |
 | `src/engine/layouts.rs` | Spoken layouts: save and restore open windows as a Quick Launch setup |
+| `src/engine/media_wait.rs` | Live mode waits while media plays (`MediaWait`, `media_playing`) |
 | `src/inbox.rs` | What wakes the loop (`Input`), the pad thread (`spawn_pad`), the front thread (`spawn_front`), `SharedProbe` |
 | `src/events.rs` | `EngineEvent`, `Press`, `EngineStatus`, `FrontApp` (all `Serialize`, for the page) |
 | `src/defaults.rs` | The real Windows parts (`windows::parts()`), `detect_paths` |

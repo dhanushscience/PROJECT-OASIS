@@ -74,10 +74,11 @@ pub fn on_moved(at: PhysicalPosition<i32>) {
     }
 }
 
-/// The page's pill changed size: fit the window to it (logical units).
+/// The page's pill changed size: fit the window to it (logical units). Small enough for the thin bar
+/// shown while live mode waits for media.
 #[tauri::command]
 pub fn live_fit(app: AppHandle, width: f64, height: f64) {
-    *lock(&FIT) = (width.clamp(80.0, 900.0), height.clamp(40.0, 200.0));
+    *lock(&FIT) = (width.clamp(40.0, 900.0), height.clamp(16.0, 200.0));
     if let Some(window) = app.get_webview_window(LABEL) {
         let _ = place(&app, &window);
     }
@@ -111,6 +112,24 @@ pub fn goal_control(app: AppHandle, what: String) {
     }
     #[cfg(not(windows))]
     let _ = (app, what);
+}
+
+/// The pill's buttons while live mode waits for media (L7): `resume` listens with the media on,
+/// `stop` turns live mode off (Settings › Screen control › Live mode).
+#[tauri::command]
+pub async fn live_control(slot: tauri::State<'_, crate::EngineSlot>, what: String) -> Result<(), String> {
+    match what.as_str() {
+        "resume" => {
+            oasis_engine::screen_control::resume_live();
+            Ok(())
+        }
+        "stop" => crate::with_engine(&slot, |engine| {
+            engine
+                .change(|s| oasis_settings::fields::set_field(s, "screen.live", serde_json::json!(false), &Default::default()))
+                .map_err(|e| e.to_string())
+        }),
+        _ => Err(format!("Live mode has no \"{what}\" button.")),
+    }
 }
 
 fn place<R: Runtime>(app: &AppHandle<R>, window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {

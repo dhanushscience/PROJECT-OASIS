@@ -58,6 +58,7 @@ mod dictation;
 mod dispatch;
 mod handle;
 mod layouts;
+mod media_wait;
 mod parts;
 mod spoken;
 mod worker;
@@ -67,7 +68,7 @@ pub use parts::{
     BackendContext, BackendFactory, BridgeConfig, ChangeError, EngineConfig, EngineError, EngineParts, ForegroundProbe,
 };
 pub(crate) use dictation::dictation_style;
-use self::{answer::*, bridge::*, dictation::*, dispatch::*, handle::*, layouts::*, spoken::*, worker::*};
+use self::{answer::*, bridge::*, dictation::*, dispatch::*, handle::*, layouts::*, media_wait::*, spoken::*, worker::*};
 
 /// How often the loop looks at the voice session while it records or transcribes: the loudness
 /// for the pill (every 50 ms), pieces of the recording (every 250 ms) and finished text.
@@ -220,6 +221,10 @@ fn run_loop<T: PadTransport + 'static>(
     let mut capture: Option<HeldCapture> = None;
     // Wispr Flow's talk key while the talk button holds it down (Wispr Flow mode); empty otherwise.
     let mut wispr_held: Vec<u16> = Vec::new();
+    // The media sessions paused while Wispr Flow's key is held in live mode, to play again at let-go.
+    let mut wispr_paused: Vec<String> = Vec::new();
+    // Live mode waits while a video or a song plays (L6).
+    let mut media_wait = MediaWait::default();
     // What is in front, as the front thread last saw it (at most `FRONT_WATCH_EVERY` old): only for
     // the YouTube gestures, which must be judged the moment a button goes down.
     let mut front_now = ForegroundInfo::default();
@@ -659,11 +664,19 @@ fn run_loop<T: PadTransport + 'static>(
                             wispr_held = crate::wispr::talk_keys();
                             oasis_win::wispr::hold_talk(&wispr_held, true);
                             log(&format!("wispr key down keys={:?} question_open={}", wispr_held, context.confirmation_pending));
+                            // Live mode is on, so media plays only while it waits (L6): pause it while Wispr
+                            // Flow listens, as push-to-talk on this computer does. Added to: a key held from before kept its media paused.
+                            if crate::screen_control::live_on() {
+                                wispr_paused.extend(oasis_win::media::pause_playing());
+                            }
                         }
                         ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture => {
                             if !wispr_held.is_empty() {
                                 oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
                                 log("wispr key up");
+                            }
+                            if !wispr_paused.is_empty() {
+                                oasis_win::media::resume(std::mem::take(&mut wispr_paused));
                             }
                         }
                         _ => {}
@@ -673,6 +686,9 @@ fn run_loop<T: PadTransport + 'static>(
             } else if !wispr_held.is_empty() {
                 // Wispr Flow was switched off while its key was held: let it go.
                 oasis_win::wispr::hold_talk(&std::mem::take(&mut wispr_held), false);
+                if !wispr_paused.is_empty() {
+                    oasis_win::media::resume(std::mem::take(&mut wispr_paused));
+                }
             }
         }
         let begins = effects.iter().any(|e| matches!(e, ArbiterEffect::StartVoiceCapture));
@@ -778,9 +794,18 @@ fn run_loop<T: PadTransport + 'static>(
                 voice.discard_preroll();
             }
             // Live mode follows its switch: on while screen control and voice are ready, off otherwise.
-            // A push-to-talk recording under way finishes first.
+            // A push-to-talk recording under way finishes first. While a video or a song plays it waits,
+            // and the talk button is push-to-talk (L6).
             let live_wanted = voice_ready && crate::screen_control::live_on();
-            if live_wanted && voice.is_idle() && capture.is_none() {
+            let media = live_wanted && (youtube_playing || media_playing());
+            if crate::screen_control::take_resume() {
+                media_wait.resume(now);
+            }
+            let may_record = media_wait.may_record(now, media, !voice.is_idle() || capture.is_some() || !wispr_held.is_empty());
+            if !may_record && voice.is_live() {
+                voice.cancel_live(now, &ctx);
+            }
+            if live_wanted && may_record && voice.is_idle() && capture.is_none() {
                 voice.begin_live(now, &ctx);
             } else if !live_wanted && voice.is_live() {
                 voice.end_live(now, &ctx);
@@ -789,7 +814,7 @@ fn run_loop<T: PadTransport + 'static>(
             for mut heard in voice.tick(now, &ctx) {
                 let (timing, dictate, words) = (heard.timing, heard.dictate, heard.text.split_whitespace().count());
                 let text_ms = timing.released.map(|r| r.elapsed().as_millis());
-                log_voice_timing(shared, &settings, timing, dictate, words, text_ms);
+                log_voice_timing(shared, &settings, timing, dictate, words, text_ms, heard.live);
                 if heard.live {
                     // Noise words ("Mm-hmm.", "uh") and a self-correction ("open Chrome, wait, open
                     // WhatsApp") are cleaned off first (owner 2026-12-17).
@@ -929,7 +954,7 @@ fn run_loop<T: PadTransport + 'static>(
             }
             // What live mode is doing, for its character on screen; said only when it changes.
             let phase = if !voice.is_live() {
-                "off"
+                if live_wanted && !may_record { "paused" } else { "off" }
             } else if pending.is_some() {
                 "asking"
             } else if crate::screen_control::busy() || !asked.is_empty() || !pieces.is_empty() {
@@ -1179,6 +1204,8 @@ fn apply_input(buttons: &mut Option<Box<dyn ButtonSource>>, input: &InputSetting
 /// Durations and counts only, never what was said. `text_ms`: release until the text was ready;
 /// `handed_ms`: release until it was cleaned and handed to the paste (or the command decided).
 /// The paste itself (clipboard, a fixed 120 ms wait, Ctrl+V) runs after that, on the worker.
+/// Wispr Flow: from its key's let-go. Live mode: from the last word, and `end_ms` until the phrase end
+/// was noticed.
 fn log_voice_timing(
     shared: &Shared,
     settings: &Settings,
@@ -1186,13 +1213,14 @@ fn log_voice_timing(
     dictate: bool,
     words: usize,
     text_ms: Option<u128>,
+    live: bool,
 ) {
     let since = |ms: Option<u128>| ms.map_or_else(|| "-".to_string(), |m| m.to_string());
     let line =
         format!(
-        "{} stt={} audio_ms={} segments={} load_ms={} stt_ms={} text_ms={} handed_ms={} words={} vad={} vad_ms={}",
+        "{} stt={} audio_ms={} segments={} load_ms={} stt_ms={} text_ms={} handed_ms={} words={} vad={} vad_ms={}{}",
         if dictate { "dictate" } else { "command" },
-        if VoiceSettings::from(settings).use_groq { "groq" } else { "local" },
+        if VoiceSettings::from(settings).use_groq { "groq" } else if !live && crate::wispr::chosen(settings) { "wispr" } else { "local" },
         timing.audio_ms,
         timing.segments,
         timing.load_ms,
@@ -1202,6 +1230,7 @@ fn log_voice_timing(
         words,
         if timing.vad { "on" } else { "off" },
         timing.vad_ms,
+        if live { format!(" end_ms={}", timing.end_ms) } else { String::new() },
     );
     SecurityLog::at(shared.paths.voice_timing_log()).write(&line);
     if let Some(why) = crate::groq::take_fallback() {

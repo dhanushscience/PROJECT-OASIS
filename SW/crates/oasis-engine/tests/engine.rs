@@ -1570,6 +1570,38 @@ fn a_spoken_open_launches_the_app_when_routine_commands_may_run() {
     assert_eq!(v.h.expect_actions(1), ["app code"]);
 }
 
+/// The timing log says when a spoken command's action started, counted from the release (the wait
+/// the user feels), with the kind of action and never the words.
+/// L7: "start live mode" is the live switch, not a command for an app; without Screen control it says
+/// what live mode needs.
+#[test]
+fn start_live_mode_said_without_screen_control_says_what_it_needs() {
+    let v = start_commands("cmd-live-switch", true, COMMAND_MODE, "Start live mode.");
+    hold_to_talk(&v.h);
+    wait_for_command(&v.h);
+    let told = v.h.events.lock().unwrap().iter().find_map(|e| match e {
+        EngineEvent::VoiceCommand { outcome, detail, .. } => Some((outcome.clone(), detail.clone())),
+        _ => None,
+    });
+    assert_eq!(told, Some(("no_match".to_string(), "Live mode needs Screen control: Settings › Screen control.".to_string())));
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+}
+
+#[test]
+fn a_spoken_command_logs_when_its_action_started() {
+    let v = start_commands("cmd-act-ms", true, COMMAND_MODE, "Open VS Code.");
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(1), ["app code"]);
+    let read_log = || fs::read_to_string(v.h.paths.voice_timing_log()).unwrap_or_default();
+    v.h.wait(|_| read_log().contains(" - act "), "the act line");
+    let log = read_log();
+    let act = log.lines().find(|l| l.contains(" - act ")).unwrap_or_default();
+    assert!(act.contains(" - act kind=LaunchApp act_ms="), "{log}");
+    let ms: u64 = act.rsplit("act_ms=").next().unwrap_or_default().parse().unwrap_or(u64::MAX);
+    assert!(ms < 10_000, "a number of ms since the release: {act}");
+    assert!(!log.to_lowercase().contains("vs code"), "no words in the log: {log}");
+}
+
 #[test]
 fn a_new_app_asks_on_the_pad_and_button_1_runs_it_and_remembers_it() {
     let v = start_commands("cmd-ask-yes", true, "\"CaptureMode\": 1", "Open notepad.");

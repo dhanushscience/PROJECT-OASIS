@@ -23,6 +23,19 @@ pub fn pause_playing() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// Whether any session is playing; false when Windows could not be asked.
+pub fn playing() -> bool {
+    on_own_thread(|| -> windows::core::Result<bool> {
+        for session in Manager::RequestAsync()?.join()?.GetSessions()? {
+            if session.GetPlaybackInfo()?.PlaybackStatus()? == Status::Playing {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    })
+    .unwrap_or(false)
+}
+
 /// Plays the sessions [`pause_playing`] paused, unless they were started again or closed since.
 pub fn resume(ids: Vec<String>) {
     on_own_thread(move || -> windows::core::Result<Vec<String>> {

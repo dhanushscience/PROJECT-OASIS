@@ -42,14 +42,24 @@
   #line { font-size: 10.5px; font-weight: 600; color: var(--accent); white-space: nowrap; padding: 2px 7px; border-radius: 999px;
     border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent); }
   #line:empty { display: none; }
-  /* a goal's buttons: Pause / Continue and Stop */
-  #acts { display: flex; gap: 6px; margin-left: 4px; }
-  #acts[hidden] { display: none; }
-  #acts button { height: 30px; padding: 0 12px; border-radius: 999px; font: 600 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
+  /* the pill's buttons: a goal's Pause / Continue and Stop; live mode's Resume and Stop while media plays */
+  .acts { display: flex; gap: 6px; margin-left: 4px; }
+  .acts[hidden] { display: none; }
+  .acts button { height: 30px; padding: 0 12px; border-radius: 999px; font: 600 12px "Segoe UI", system-ui, sans-serif; cursor: pointer;
     border: 1px solid color-mix(in srgb, var(--ink) 18%, transparent); background: transparent; color: var(--ink); }
-  #acts button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
-  #acts button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-  #acts #stop { border-color: color-mix(in srgb, var(--ask) 60%, transparent); color: var(--ask); }
+  .acts button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); }
+  .acts button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .acts .stop { border-color: color-mix(in srgb, var(--ask) 60%, transparent); color: var(--ask); }
+
+  /* live mode waits while media plays (L7): a thin, faint bar; the pointer on it opens a small pill */
+  .paused #bar { height: 6px; max-width: 44px; padding: 0; gap: 0; overflow: hidden; opacity: .6; box-shadow: none;
+    transition: max-width .22s var(--ease), height .22s var(--ease), padding .22s var(--ease), opacity .22s var(--ease); }
+  .paused #bar > * { opacity: 0; transition: opacity .1s; }
+  .paused.open #bar { height: 40px; max-width: 340px; padding: 0 6px 0 4px; gap: 8px; opacity: 1; box-shadow: var(--lift); }
+  .paused.open #bar > * { opacity: 1; transition: opacity .16s .08s; }
+  .paused #me, .paused #me .of { width: 30px; height: 30px; }
+  .paused #word small, .paused #line { display: none; }
+  .paused .acts button { height: 26px; padding: 0 10px; font-size: 11.5px; }
 
   /* the face (the one drawing from docs/face-expressions-snippet.html): a pose and a mark for each phase */
   #me { position: relative; width: 40px; height: 40px; flex: none; }
@@ -60,7 +70,7 @@
   .thinking .dots i:nth-child(3) { animation-delay: .4s; }
   @keyframes dot { 30% { opacity: 1; } 60%, 100% { opacity: .25; } }
   .asking #bar { border-color: var(--ask); }
-  @media (prefers-reduced-motion: reduce) { #bar, .dots i { animation: none !important; } }
+  @media (prefers-reduced-motion: reduce) { #bar, .dots i { animation: none !important; } .paused #bar, .paused #bar > * { transition: none; } }
   /*FACE*/
 /* OASIS face: one pose per state (docs/FACE_EXPRESSIONS.md). Set data-s on the svg: listening hearing thinking working asking done stopped.
    Needs --accent (blue) and --ask (orange) from the page; the fallbacks are the light theme. */
@@ -142,9 +152,13 @@
     </div>
     <div id="word">Listening<small>Live mode is on</small></div>
     <div id="line"></div>
-    <div id="acts" hidden>
+    <div id="acts" class="acts" hidden>
       <button type="button" id="hold">Pause</button>
-      <button type="button" id="stop">Stop</button>
+      <button type="button" id="stop" class="stop">Stop</button>
+    </div>
+    <div id="live-acts" class="acts" hidden>
+      <button type="button" id="resume" aria-label="Resume live mode">Resume</button>
+      <button type="button" id="live-stop" class="stop" aria-label="Stop live mode">Stop</button>
     </div>
   </div>
   <ol id="plan" hidden aria-label="The goal's plan"></ol>
@@ -158,14 +172,20 @@
     thinking: ['Thinking', ''],
     working: ['Working', 'One thing at a time'],
     asking: ['Your answer?', 'Say run or cancel'],
+    paused: ['Media playing', ''],
   };
   const word = document.getElementById('word');
   const face = document.querySelector('#me .of');
   function show(phase) {
     const [big, small] = WORDS[phase] || WORDS.listening;
     const p = phase in WORDS ? phase : 'listening';
-    document.body.className = p;
-    face.dataset.s = p;
+    const was = paused();
+    if (p !== 'paused') open = false;
+    document.body.className = p + (open ? ' open' : '');
+    face.dataset.s = p === 'paused' ? 'stopped' : p;
+    liveActs.hidden = p !== 'paused';
+    // Just closed into the bar: fit the window once the motion is over.
+    if (p === 'paused' && !was) setTimeout(fitBar, 260);
     word.innerHTML = '';
     word.append(big);
     if (phase === 'thinking') {
@@ -195,8 +215,10 @@
   const TITLE = { working: 'Goal', yours: 'Your turn', paused: 'Paused', done: 'Goal' };
   function showGoal() {
     const p = goal.state === 'working' ? 'working' : goal.state === 'done' ? 'listening' : 'asking';
+    open = false;
     document.body.className = p;
     face.dataset.s = p;
+    liveActs.hidden = true;
     const s = document.createElement('small');
     s.textContent = goal.text;
     word.replaceChildren(TITLE[goal.state] || 'Goal', s);
@@ -225,7 +247,35 @@
     plan.hidden = !steps.length;
     planShown = steps.length ? Date.now() : 0;
   }
-  new ResizeObserver(() => invoke('live_fit', { width: Math.ceil(wrap.offsetWidth) + 24, height: Math.ceil(wrap.offsetHeight) + 20 })).observe(wrap);
+  function fit() { invoke('live_fit', { width: Math.ceil(wrap.offsetWidth) + 24, height: Math.ceil(wrap.offsetHeight) + 20 }); }
+  // While live mode waits for media, the window is fitted by hand: it grows before the pill opens and
+  // shrinks after it closes, so the motion is never cut off.
+  new ResizeObserver(() => { if (!paused()) fit(); }).observe(wrap);
+  // Live mode waits for media (L7): the pointer on the bar opens a small pill with Resume and Stop.
+  const liveActs = document.getElementById('live-acts');
+  const OPEN = { width: 364, height: 64 };
+  let open = false, openTimer = 0, closeTimer = 0;
+  function paused() { return document.body.classList.contains('paused'); }
+  function fitBar() { if (paused() && !open) fit(); }
+  function setOpen(want) {
+    open = want;
+    if (want) {
+      invoke('live_fit', OPEN).then(() => requestAnimationFrame(() => document.body.classList.toggle('open', open && paused())));
+    } else {
+      document.body.classList.remove('open');
+      setTimeout(fitBar, 260);
+    }
+  }
+  document.documentElement.addEventListener('mouseenter', () => {
+    clearTimeout(closeTimer);
+    if (paused() && !open) openTimer = setTimeout(() => setOpen(true), 100);
+  });
+  document.documentElement.addEventListener('mouseleave', () => {
+    clearTimeout(openTimer);
+    if (open) closeTimer = setTimeout(() => setOpen(false), 600);
+  });
+  document.getElementById('resume').addEventListener('click', () => invoke('live_control', { what: 'resume' }));
+  document.getElementById('live-stop').addEventListener('click', () => invoke('live_control', { what: 'stop' }));
   listen('engine-event', ({ payload: e }) => {
     if (e.type === 'goal_step' && e.state === 'plan') return showPlan(e.text);
     if (e.type === 'goal_step') {

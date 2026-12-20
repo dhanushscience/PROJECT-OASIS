@@ -20,7 +20,7 @@ use core::ptr::{null, null_mut};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, Once};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{CloseHandle, HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::DataExchange::{
@@ -53,6 +53,8 @@ static TEXTS: Mutex<VecDeque<String>> = Mutex::new(VecDeque::new());
 /// The last text Wispr Flow put on the clipboard, until its own restore of the user's clipboard.
 static LAST: Mutex<Option<String>> = Mutex::new(None);
 static START: Once = Once::new();
+/// When OASIS last let go of Wispr Flow's talk key ([`take_released`]).
+static RELEASED: Mutex<Option<Instant>> = Mutex::new(None);
 
 fn now() -> u64 {
     // SAFETY: no arguments, no preconditions.
@@ -92,6 +94,15 @@ pub fn hold_talk(keys: &[u16], down: bool) {
     for vk in order {
         let _ = send_key(KeyEvent { vk, release: !down, scancode_only: false, extended: false });
     }
+    if !down {
+        *RELEASED.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+    }
+}
+
+/// When OASIS last let go of the talk key, once: the next Wispr Flow text is timed from it.
+// shortcut: a let-go that brought no text times the next one said with Wispr Flow's own key; fine for a log number.
+pub fn take_released() -> Option<Instant> {
+    RELEASED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 /// The text on the clipboard, once it is the user's own: for a few moments after a Wispr Flow dictation
@@ -203,5 +214,15 @@ fn listen() {
             }
             DispatchMessageW(&msg);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn letting_go_of_the_talk_key_is_timed_once() {
+        super::hold_talk(&[], false); // no keys: nothing is pressed on the test PC
+        assert!(super::take_released().is_some_and(|t| t.elapsed() < std::time::Duration::from_secs(1)));
+        assert!(super::take_released().is_none(), "one text per let-go");
     }
 }

@@ -2,6 +2,14 @@
 
 All notable changes to OASIS. The format follows [Keep a Changelog](https://keepachangelog.com). Full notes: [beta/RELEASE-NOTES.md](beta/RELEASE-NOTES.md).
 
+## [0.3.4]
+
+- Live mode waits while a video or song plays, so it does not hear the speakers. Hold the talk button to speak meanwhile. Live mode listens again 2 seconds after the sound stops.
+- While live mode waits, its pill becomes a thin bar at the top of the screen. Put the mouse on it to open it, then click Resume (listen with the video playing) or Stop (live mode off).
+- Say "start live mode" or "stop live mode" to switch it on or off.
+- With Wispr Flow as the speech source and live mode on, OASIS pauses the video or song while you hold the key, then plays it again.
+- The log now records how long each spoken request takes, from your last word to the action.
+
 ## [0.3.3]
 
 - Errands on websites are faster. "Order 3 Red Bulls and a gaming pad from Zepto" gets one plan, then OASIS searches and adds each item itself (about 7 seconds on Zepto). It works on Zepto, Blinkit, Amazon, Uber and Robu.in, and on a shop whose address you say ("order a mug from chumbak.com"). OASIS never pays or orders: you check the cart.

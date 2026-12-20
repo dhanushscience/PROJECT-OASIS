@@ -59,7 +59,8 @@ pub enum EngineEvent {
     Voice { phase: String },
     /// Live mode (Settings › Screen control, owner 2026-12-16): `off`, `listening`, `hearing` (the
     /// user is talking), `thinking` (what was said is being turned into text and matched), `working`
-    /// (a request or goal is running, or waits in line) or `asking` (a question waits for an answer).
+    /// (a request or goal is running, or waits in line), `asking` (a question waits for an answer) or
+    /// `paused` (a video or a song plays: live mode waits, the talk button is push-to-talk).
     /// `waiting`: live requests in line; `held`: the line is held ("wait"), until "continue".
     Live { phase: String, waiting: usize, held: bool },
     /// What a goal is doing now, for the top pill. `state`: `working`, `yours` (the user's turn:

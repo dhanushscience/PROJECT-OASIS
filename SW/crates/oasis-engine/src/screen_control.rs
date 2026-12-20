@@ -36,6 +36,8 @@ static SPLIT: AtomicBool = AtomicBool::new(true);
 static OTHER_WINDOWS: AtomicBool = AtomicBool::new(true);
 static OCR: AtomicBool = AtomicBool::new(true);
 static LIVE: AtomicBool = AtomicBool::new(false);
+/// Set by [`resume_live`], taken by the engine loop.
+static RESUME: AtomicBool = AtomicBool::new(false);
 /// Appends from several dry-run threads must not interleave.
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -198,6 +200,16 @@ pub fn live_set(settings: &Settings) -> bool {
 /// Whether live mode is wanted (Settings › Screen control).
 pub fn live_on() -> bool {
     enabled() && LIVE.load(Ordering::SeqCst)
+}
+
+/// Live mode listens again while media plays (L7): the live pill's Resume, or "start live mode".
+pub fn resume_live() {
+    RESUME.store(true, Ordering::SeqCst);
+}
+
+/// Taken once by the engine loop.
+pub(crate) fn take_resume() -> bool {
+    RESUME.swap(false, Ordering::SeqCst)
 }
 
 /// Whether a phrase may be cut into several requests (Settings › Screen control).

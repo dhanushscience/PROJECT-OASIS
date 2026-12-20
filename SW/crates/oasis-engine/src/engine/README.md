@@ -17,6 +17,7 @@
 - `dictation.rs`: `type_dictation` queues a job whose `prepare` does cleanup, S1-mini polish, history and the trace log. Also the talk cues (`cue`) and `paste_typed`.
 - `bridge.rs`: starts, moves, updates or stops the browser-extension socket from the settings; pushes the preferred browser to the action backend.
 - `layouts.rs`: "save this layout" and "restore layout" as a Quick Launch setup named "<name> layout".
+- `media_wait.rs`: live mode waits while a video or a song plays (`MediaWait`: 2 s after the media and push-to-talk end); `media_playing` reads the Windows media sessions every 0.5 s on the `oasis-media` thread while live mode is on.
 
 ## Interface
 
@@ -30,6 +31,7 @@
 | `dictation.rs` | `dictation_style`, `type_dictation`, `dictation_text`, `write_dictation_trace`, `cue`, `VOICE_IN`, `VOICE_OUT`, `VOICE_WAKE`, `paste_typed`, `show_typed`, `clean_dictation` |
 | `bridge.rs` | `is_youtube_gesture_button`, `sync_preferences`, `sync_bridge` |
 | `layouts.rs` | `layout_name`, `run_layout` |
+| `media_wait.rs` | `LIVE_MEDIA_QUIET`, `MediaWait` (`may_record`), `media_playing` |
 
 ## Invariants
 - Lock order is always `settings` then `store`.
@@ -46,4 +48,4 @@
 - `handle.rs`: reads and writes `profiles.json` through the store; emits events through the callback given to `start`.
 
 ## Verification
-- Run: `cargo test -p oasis-engine` (unit tests in `layouts.rs` and `spoken.rs`; end-to-end tests in `../../tests/engine.rs`).
+- Run: `cargo test -p oasis-engine` (unit tests in `layouts.rs`, `media_wait.rs` and `spoken.rs`; end-to-end tests in `../../tests/engine.rs`).

@@ -391,6 +391,7 @@ fn main() {
             live::live_fit,
             live::live_center,
             live::goal_control,
+            live::live_control,
             profiles::save_button,
             profiles::set_typing,
             profiles::press_button,

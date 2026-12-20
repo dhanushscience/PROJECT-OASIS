@@ -79,6 +79,29 @@ pub fn lanes(said: &str) -> Vec<Lane> {
     if found.len() > 1 { found } else { vec![lane(said)] }
 }
 
+const LIVE_ON: [&str; 8] = [
+    "start live mode", "resume live mode", "turn on live mode", "switch on live mode", "enable live mode",
+    "turn live mode on", "switch live mode on", "live mode on",
+];
+const LIVE_OFF: [&str; 9] = [
+    "stop live mode", "end live mode", "exit live mode", "turn off live mode", "switch off live mode",
+    "disable live mode", "turn live mode off", "switch live mode off", "live mode off",
+];
+
+/// "Start live mode" (`Some(true)`) or "stop live mode" (`Some(false)`), said as the whole phrase
+/// (owner 2026-12-20, L7).
+pub fn live_switch(said: &str) -> Option<bool> {
+    let words: Vec<String> = said.split_whitespace().map(clean).filter(|w| !matches!(w.as_str(), "" | "um" | "uh" | "please" | "oasis" | "the")).collect();
+    let phrase = words.join(" ");
+    if LIVE_ON.contains(&phrase.as_str()) {
+        Some(true)
+    } else if LIVE_OFF.contains(&phrase.as_str()) {
+        Some(false)
+    } else {
+        None
+    }
+}
+
 fn clean(word: &str) -> String {
     word.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'').to_lowercase()
 }
@@ -117,6 +140,18 @@ mod tests {
         for said in ["open chrome", "click send", "type hello", "play some jazz", "snap window left", "next", "pause"] {
             assert_eq!(lane(said), Lane::Line, "{said}");
         }
+    }
+
+    #[test]
+    fn live_mode_is_switched_by_its_whole_phrase() {
+        assert_eq!(live_switch("Start live mode."), Some(true));
+        assert_eq!(live_switch("please resume the live mode"), Some(true));
+        assert_eq!(live_switch("Live mode on"), Some(true));
+        assert_eq!(live_switch("Turn off live mode"), Some(false));
+        assert_eq!(live_switch("stop the live mode"), Some(false));
+        assert_eq!(live_switch("what is live mode"), None);
+        assert_eq!(live_switch("start"), None);
+        assert_eq!(live_switch("stop"), None);
     }
 
     #[test]

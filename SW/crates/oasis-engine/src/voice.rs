@@ -156,6 +156,9 @@ pub struct Timing {
     pub vad: bool,
     /// Time spent in the detector for it (CPU cost, visible in the timing log).
     pub vad_ms: u64,
+    /// Live mode: from the last word (about: the detector's linger is counted as 150 ms) until the
+    /// phrase end was noticed; `released` is that last word. 0 for push-to-talk.
+    pub end_ms: u64,
 }
 
 struct SttJob {
@@ -258,6 +261,8 @@ pub struct Voice {
     lead_quiet_ms: usize,
     /// Live mode: the phrase has ended; hand it over once its pieces are decoded.
     flush_due: bool,
+    /// Pieces of a cancelled live phrase still with the speech model: thrown away as they come back.
+    stale_pieces: usize,
     /// The recording about to begin is live mode ([`Voice::begin_live`]).
     live_session: bool,
     /// The voice activity detector, once loaded (`vad_tried`: it is only tried once).
@@ -447,6 +452,7 @@ impl Voice {
             live_long: false,
             lead_quiet_ms: 0,
             flush_due: false,
+            stale_pieces: 0,
             live_session: false,
             vad: None,
             vad_tried: false,
@@ -579,6 +585,25 @@ impl Voice {
         }
     }
 
+    /// Stop live mode at once and drop the phrase being said (media started: most likely its words).
+    /// Not while a live recording that ended by itself is still decoded: its last piece ends it.
+    pub fn cancel_live(&mut self, now: Instant, ctx: &VoiceContext<'_>) {
+        if !self.live || !matches!(self.host.state(), VoiceState::Capturing { .. }) {
+            return;
+        }
+        (ctx.log)(&format!("live cancelled pieces_in_flight={}", self.paragraph_before.len()));
+        // Each piece sent and not decoded has one entry here and comes back once.
+        self.stale_pieces += self.paragraph_before.len();
+        self.paragraph_before.clear();
+        self.texts.clear();
+        self.openings.clear();
+        self.failed = None;
+        (self.flush_due, self.live_long) = (false, false);
+        self.timing = Timing::default();
+        self.request(VoiceEvent::CancelRequested, now, ctx);
+        self.live = false;
+    }
+
     /// What live mode is doing on its own side: `hearing` while the user talks, `thinking` while a
     /// phrase that ended is turned into text, else `listening`.
     pub fn live_phase(&self) -> &'static str {
@@ -623,6 +648,7 @@ impl Voice {
     pub fn request(&mut self, event: VoiceEvent, now: Instant, ctx: &VoiceContext<'_>) {
         match event {
             VoiceEvent::BeginRequested { dictate, enabled, .. } if self.is_idle() => {
+                self.timing = Timing::default();
                 self.live = self.live_session;
                 self.live_long = false;
                 self.lead_quiet_ms = 0;
@@ -721,7 +747,14 @@ impl Voice {
         let mut typed = Vec::new();
         let mut events = VecDeque::new();
         while let Ok(outcome) = self.results.try_recv() {
+            if self.stale_pieces > 0 {
+                self.stale_pieces -= 1;
+                continue;
+            }
             let paragraph = self.paragraph_before.pop_front().unwrap_or(false);
+            if self.live {
+                self.timing.segments += 1; // a live phrase's pieces, as push-to-talk counts a recording's
+            }
             let last = match outcome {
                 SttOutcome::Heard { text, load_ms, stt_ms, last } => {
                     let text = text.trim();
@@ -741,7 +774,8 @@ impl Voice {
                             crate::polish::prewarm(&so_far, ctx.settings, &self.openings);
                         }
                     }
-                    if last {
+                    // Live mode: the piece decoded last is the one the phrase waits for.
+                    if last || self.live {
                         self.timing = Timing { load_ms, stt_ms, ..self.timing };
                     }
                     last
@@ -781,6 +815,7 @@ impl Voice {
         // is handed over now; the microphone keeps listening for the next one.
         if self.live && self.flush_due && self.paragraph_before.is_empty() {
             self.flush_due = false;
+            let timing = std::mem::take(&mut self.timing); // the next phrase starts its own
             let long = std::mem::replace(&mut self.live_long, false);
             let pieces = std::mem::take(&mut self.texts);
             self.openings.clear();
@@ -799,7 +834,7 @@ impl Voice {
                         (ctx.log)(&format!("live phrase words={words} vad={} vad_ms={vad_ms} pc_sound_ticks={pc_ticks} user_ticks={user_ticks}", if vad { "on" } else { "off" }));
                         self.fast_line(&text);
                         // The focus is looked at again when it runs: earlier requests may have moved it.
-                        typed.push(Heard { text, dictate: false, focus: Focus::Unknown, timing: Timing { handed: Some(StdInstant::now()), ..self.timing }, paragraphs: Vec::new(), audio: None, live: true });
+                        typed.push(Heard { text, dictate: false, focus: Focus::Unknown, timing: Timing { handed: Some(StdInstant::now()), vad, vad_ms, ..timing }, paragraphs: Vec::new(), audio: None, live: true });
                     }
                 }
             }
@@ -814,7 +849,7 @@ impl Voice {
                     continue;
                 }
                 let focus = wants_dictation(ctx.settings, "", &|| Focus::Unknown);
-                typed.push(Heard { text, dictate: focus == Focus::Editable, focus, timing: Timing { handed: Some(StdInstant::now()), ..Timing::default() }, paragraphs: Vec::new(), audio: None, live: false });
+                typed.push(Heard { text, dictate: focus == Focus::Editable, focus, timing: Timing { released: oasis_win::wispr::take_released(), handed: Some(StdInstant::now()), ..Timing::default() }, paragraphs: Vec::new(), audio: None, live: false });
             }
         }
         #[cfg(feature = "dev-say")]
@@ -915,6 +950,10 @@ impl Voice {
                 }
                 self.lead_quiet_ms = quiet;
                 self.flush_due = true;
+                // The wait the user feels starts at the last word; the detector's quiet starts after its linger.
+                let since_word = quiet + if self.marks.is_some() { oasis_voice::vad::MIN_SILENCE_MS } else { 0 };
+                self.timing.end_ms = since_word as u64;
+                self.timing.released = StdInstant::now().checked_sub(std::time::Duration::from_millis(since_word as u64));
                 if let Some(s) = self.fast.as_mut() {
                     s.ended = Some((s.no, s.end.take()));
                     (s.no, s.from, s.sent) = (s.no + 1, self.sent_samples + self.unsent.len(), usize::MAX);
@@ -1398,6 +1437,109 @@ mod tests {
     fn dictionary_names_are_the_capitalised_written_words() {
         let words = settings(serde_json::json!({ "Enabled": true, "DictationGlossary": [{ "Spoken": "kay cad", "Canonical": "KiCad" }, { "Spoken": "dc", "Canonical": "pc" }, { "Spoken": "Sheshank", "Canonical": "Shashank" }] }));
         assert_eq!(dictionary_names(&words), ["kicad", "shashank"]);
+    }
+
+    /// Gives the next prepared phrase, else 100 ms of quiet, as a real microphone would.
+    struct Mic(Arc<Mutex<VecDeque<Vec<f32>>>>);
+    impl VoiceMic for Mic {
+        fn start(&mut self) -> Result<(), String> {
+            Ok(())
+        }
+        fn stop(&mut self) -> AudioClip {
+            AudioClip { samples: Vec::new(), sample_rate: 16_000 }
+        }
+        fn take(&mut self) -> AudioClip {
+            AudioClip { samples: self.0.lock().unwrap().pop_front().unwrap_or_else(|| vec![0.0; 1_600]), sample_rate: 16_000 }
+        }
+    }
+
+    /// A voice for live mode tests (no detector, no PC-sound gate) with the speech model `stt`; the
+    /// queue gives the microphone its phrases.
+    fn live_voice(stt: impl Fn() -> Box<dyn SttEngine> + Send + 'static) -> (Voice, Arc<Mutex<VecDeque<Vec<f32>>>>) {
+        let phrases: Arc<Mutex<VecDeque<Vec<f32>>>> = Arc::default();
+        let feed = Arc::clone(&phrases);
+        let voice = Voice::new(VoiceParts {
+            make_mic: Box::new(move |_| Box::new(Mic(Arc::clone(&feed)))),
+            model_ready: Box::new(|_| true),
+            load_stt: Box::new(move |_| Ok(stt())),
+            editable_focus: Box::new(|| Focus::NotEditable),
+            running_apps: Box::new(Vec::new),
+            app_installed: Box::new(|_| true),
+            on_screen: Arc::new(Vec::new),
+            app_names: Box::new(Vec::new),
+            pause_media: Box::new(Vec::new),
+            resume_media: Box::new(|_| {}),
+            make_vad: Box::new(|| None),
+            make_loopback: Box::new(|| Err("test".into())),
+            make_fast: Arc::new(|| Err("test".into())),
+            fast_log: std::path::PathBuf::new(),
+        });
+        (voice, phrases)
+    }
+
+    /// Ticks as the engine does (every 110 ms) until `want` phrases are heard, at most 5 s.
+    fn tick_until(voice: &mut Voice, ctx: &VoiceContext<'_>, heard: &mut Vec<Heard>, want: usize) {
+        let started = StdInstant::now();
+        while heard.len() < want && started.elapsed() < std::time::Duration::from_secs(5) {
+            thread::sleep(std::time::Duration::from_millis(110));
+            heard.extend(voice.tick(Instant::from_millis(0), ctx));
+        }
+    }
+
+    /// The timing log's numbers for live mode: each phrase from its own last word, its own pieces.
+    #[test]
+    fn a_live_phrase_is_timed_from_its_last_word() {
+        struct Said;
+        impl SttEngine for Said {
+            fn transcribe(&mut self, _: &AudioClip) -> Result<String, oasis_models::ModelError> {
+                Ok("Open Chrome.".into())
+            }
+        }
+        let (mut voice, phrases) = live_voice(|| Box::new(Said));
+        let on = settings(serde_json::json!({ "Enabled": true }));
+        let ctx = VoiceContext { emit: &|_| {}, settings: &on, bridge: None, youtube_playing: false, log: &|_| {} };
+        voice.begin_live(Instant::from_millis(0), &ctx);
+        let mut heard = Vec::new();
+        for phrase in 1..=2 {
+            // Half a second of speech, then a second of quiet: past the live end.
+            phrases.lock().unwrap().push_back([vec![0.1; 8_000], vec![0.0; 16_000]].concat());
+            tick_until(&mut voice, &ctx, &mut heard, phrase);
+        }
+        assert_eq!(heard.len(), 2, "two phrases heard");
+        for h in &heard {
+            assert_eq!(h.timing.segments, 1, "pieces of this phrase only");
+            assert!(h.timing.end_ms >= LIVE_PAUSE_MS as u64, "ended after the live pause: {}", h.timing.end_ms);
+            let since = h.timing.released.map(|r| r.elapsed().as_millis() as u64);
+            assert!(since.is_some_and(|ms| ms >= h.timing.end_ms), "timed from the last word: {since:?}");
+        }
+    }
+
+    /// Media started (L6): the phrase being said goes, also its piece the speech model is still decoding.
+    #[test]
+    fn a_cancelled_live_phrase_is_dropped_even_when_its_piece_comes_back_late() {
+        /// Decodes slowly, as the real model does: a short piece is "Open Chrome.", a long one "Play music.".
+        struct Slow;
+        impl SttEngine for Slow {
+            fn transcribe(&mut self, clip: &AudioClip) -> Result<String, oasis_models::ModelError> {
+                thread::sleep(std::time::Duration::from_millis(300));
+                Ok(if clip.samples.len() < 30_000 { "Open Chrome." } else { "Play music." }.into())
+            }
+        }
+        let (mut voice, phrases) = live_voice(|| Box::new(Slow));
+        let on = settings(serde_json::json!({ "Enabled": true }));
+        let ctx = VoiceContext { emit: &|_| {}, settings: &on, bridge: None, youtube_playing: false, log: &|_| {} };
+        let now = Instant::from_millis(0);
+        voice.begin_live(now, &ctx);
+        phrases.lock().unwrap().push_back([vec![0.1; 8_000], vec![0.0; 16_000]].concat());
+        thread::sleep(std::time::Duration::from_millis(110));
+        let mut heard = voice.tick(now, &ctx); // its piece goes to the speech model, back in 300 ms
+        voice.cancel_live(now, &ctx);
+        assert!(voice.is_idle(), "the live recording stopped");
+        voice.begin_live(now, &ctx);
+        phrases.lock().unwrap().push_back([vec![0.1; 48_000], vec![0.0; 16_000]].concat());
+        tick_until(&mut voice, &ctx, &mut heard, 1);
+        let texts: Vec<&str> = heard.iter().map(|h| h.text.as_str()).collect();
+        assert_eq!(texts, ["Play music."], "the cancelled phrase never comes back, alone or joined");
     }
 
     #[test]

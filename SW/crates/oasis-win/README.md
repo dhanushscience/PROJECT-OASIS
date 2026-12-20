@@ -16,7 +16,7 @@ Safe wrappers over the Win32 calls OASIS needs (`windows-sys`, plus the `windows
 - `uia`: `FieldReader` (`edit_fields`, `editable_focus` (`Some(true/false)`, or `None` when it cannot tell), `focused_text`, `focus_chain`, `scan_window`). `uia_panel`: `focus_chain`, `scan_window`, `control_type_name`, `RawNode`, `RawScanNode`.
 - `hardware::read` (`Hardware`), `network::connection` (`Connection`), `power::status` (`Power`).
 - `system`: `is_elevated`, `current_user_sid`, `run_elevated_and_wait`, `SingleInstance` (`try_own`, `is_held`, `signal_show`, `watch_show_requests`), `run_key_value`, `set_run_key_value`, `app_paths`, `utc_offset_seconds`, `beep`, `default_browser_exe`, `executable_of`, `play_wav`.
-- `audio`: `play_wav_blocking`, `stop`. `media`: `pause_playing`, `resume`.
+- `audio`: `play_wav_blocking`, `stop`. `media`: `pause_playing`, `resume`, `playing`.
 - Example: `examples/focused_text.rs` (`cargo run -p oasis-win --example focused_text -- 6`) prints a focused field's text.
 
 ## Invariants

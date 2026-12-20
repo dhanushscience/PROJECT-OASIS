@@ -112,6 +112,13 @@ pub(super) struct SpokenContext<'a> {
 
 /// The last phrase heard, for "start the goal" said after the task.
 static LAST_SAID: std::sync::Mutex<Option<(std::time::Instant, String)>> = std::sync::Mutex::new(None);
+
+thread_local! {
+    /// When the phrase being handled ended (release, Wispr Flow key-up, last live word), so its action's
+    /// start is timed from it (`act` in `voice-timing.log`).
+    // shortcut: a phrase that only asked leaves it set, so the Run answer is timed from that phrase; fine for a log number.
+    static SAID_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
 const LAST_SAID_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Something was said. `decide` (`docs/VOICE_DECISIONS.md` V3, V4) says whether it is typed, run,
@@ -129,6 +136,12 @@ pub(super) fn handle_heard(
     heard: Heard,
     now: Instant,
 ) -> Option<Pending> {
+    SAID_AT.set(heard.timing.released.or(heard.timing.handed));
+    // "Start live mode" / "stop live mode" (owner 2026-12-20, L7): the switch in Settings › Screen control.
+    if let Some(on) = oasis_core::voice::lane::live_switch(&heard.text) {
+        switch_live(ctx, &heard.text, on);
+        return None;
+    }
     let in_text_field = heard.in_text_field();
     // Live mode: "type …" always types the words after it where the cursor is, whatever the focus
     // check says (it cannot see into every app's text box; owner 2026-12-16).
@@ -445,6 +458,25 @@ pub(super) fn launched_name(action: &ButtonAction, label: String, heard: &str) -
 }
 
 /// Whether the window in front is OASIS's own (the engine runs inside the desktop app).
+/// Live mode on or off, said. On also listens while media plays (the pill's Resume).
+fn switch_live(ctx: &SpokenContext<'_>, said: &str, on: bool) {
+    let tell = |label: &str, outcome: &str, detail: &str| {
+        ctx.shared.emit(EngineEvent::VoiceCommand { heard: said.to_string(), label: label.into(), outcome: outcome.into(), detail: detail.into() });
+    };
+    if on && !crate::screen_control::enabled() {
+        return tell("", "no_match", "Live mode needs Screen control: Settings › Screen control.");
+    }
+    if crate::screen_control::live_set(ctx.settings) != on {
+        if let Err(why) = ctx.shared.change(|s| oasis_settings::fields::set_field(s, "screen.live", serde_json::json!(on), &Default::default())) {
+            return tell("", "no_match", &format!("Live mode: {why}"));
+        }
+    }
+    if on {
+        crate::screen_control::resume_live();
+    }
+    tell(if on { "Live mode on" } else { "Live mode off" }, "ran", "");
+}
+
 pub(super) fn is_oasis(info: &ForegroundInfo) -> bool {
     info.pid == Some(std::process::id())
 }
@@ -542,6 +574,9 @@ pub(super) fn run_voice_action(
         detail: if runs { String::new() } else { "Actions are off, so nothing happened.".into() },
     });
     if runs {
+        if let Some(said) = SAID_AT.take() {
+            SecurityLog::at(shared.paths.voice_timing_log()).write(&format!("act kind={} act_ms={}", action.kind, said.elapsed().as_millis()));
+        }
         let what = format!("{} {}", action.kind, action.value);
         shared.emit(EngineEvent::VoiceOutcome { state: "command".into(), label: label.to_string() });
         let _ = jobs.send(Job { action: action.clone(), button: -1, what, allow_run_script: false, prepare: None, outcome: Outcome::Command(label.to_string()) });
