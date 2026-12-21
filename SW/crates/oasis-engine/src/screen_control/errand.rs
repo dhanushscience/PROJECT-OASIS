@@ -210,7 +210,7 @@ impl Errand<'_> {
     /// The local D1 picks among products that all fit (owner: "for slight confusion, the D1 model,
     /// very fast"); `None` when it is not running or not sure.
     fn d1(&mut self, w: &Want, found: &[&Product]) -> Option<usize> {
-        let base = super::ready_base()?;
+        let base = super::use_base()?;
         let mut criteria = serde_json::Map::new();
         for (k, p) in found.iter().enumerate().take(8) {
             criteria.insert(format!("p{}", k + 1), json!(p.card));

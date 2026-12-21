@@ -59,6 +59,10 @@ that way).
   - `oasis-speech` (in `src/voice.rs`): transcribes recordings. The loop polls its results. After
     10 minutes without a command it calls `SttEngine::release_idle` (frees the beam recognizer the
     names need); it checks once a minute, so this happens on battery and with Groq too.
+    With voice unused for 10 minutes and live mode off, `Voice::free_unused` frees the speech model
+    itself; the next talk-button press or live start loads it again (`Voice::use_model`). The
+    screen control server (`screen_control::tick` / `wake`) and the polish server stop the same
+    way and start again at the next press. Each stop writes a line to `voice-timing.log`.
   - Short-lived threads: the Google Calendar refresh (every 60 s, because the network can be
     slow), polish model start-up and downloads.
   - The foreground probe is shared (`SharedProbe`, a mutex held for one read), because the loop

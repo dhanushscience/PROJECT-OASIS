@@ -226,6 +226,10 @@ pub struct Voice {
     warmed: String,
     /// When the speech model was last given work (a load, a piece or a wake).
     last_stt: StdInstant,
+    /// When the user last used voice (a talk-button press, or live mode on), for [`MODEL_IDLE`].
+    used: StdInstant,
+    /// The model was freed as unused: the next press or live start loads it again.
+    freed: bool,
     /// Audio of this recording taken from the microphone but not yet sent as a piece.
     unsent: Vec<f32>,
     /// Samples of this recording already sent as pieces, and how many pieces.
@@ -433,6 +437,8 @@ impl Voice {
             worker,
             warmed: String::new(),
             last_stt: StdInstant::now(),
+            used: StdInstant::now(),
+            freed: false,
             unsent: Vec::new(),
             sent_samples: 0,
             sent_pieces: 0,
@@ -476,6 +482,7 @@ impl Voice {
             if let (false, Some(jobs)) = (self.warmed.is_empty(), &self.jobs) {
                 if jobs.send(SttJob { clip: None, settings: settings.clone(), last: true, wake: false, hotwords: Arc::default() }).is_ok() {
                     self.warmed.clear();
+                    self.freed = false;
                 }
             }
             return;
@@ -487,6 +494,39 @@ impl Voice {
             if jobs.send(SttJob { clip: None, settings: settings.clone(), last: false, wake: false, hotwords: Arc::default() }).is_ok() {
                 self.warmed = key;
                 self.last_stt = StdInstant::now();
+                self.freed = false;
+            }
+        }
+    }
+
+    /// Unused for [`MODEL_IDLE`] with live mode off: free the speech model (600-700 MB; owner
+    /// 2026-12-21: OASIS left unused must hold very little memory). [`Voice::use_model`] loads it again.
+    fn free_unused(&mut self, ctx: &VoiceContext<'_>) {
+        if self.live_session || crate::screen_control::live_on() {
+            self.used = StdInstant::now();
+        }
+        if self.freed || self.warmed.is_empty() || !self.is_idle() || !model_unused(self.used.elapsed()) {
+            return;
+        }
+        if let Some(jobs) = &self.jobs {
+            if jobs.send(SttJob { clip: None, settings: ctx.settings.clone(), last: true, wake: false, hotwords: Arc::default() }).is_ok() {
+                self.freed = true;
+                (ctx.log)(&format!("speech model freed after {} s unused; loads again at the next talk-button press", self.used.elapsed().as_secs()));
+            }
+        }
+    }
+
+    /// Voice is used now (a press, live mode starting): a model freed as unused loads again, while the
+    /// user talks.
+    fn use_model(&mut self, settings: &Settings) {
+        self.used = StdInstant::now();
+        if !self.freed {
+            return;
+        }
+        if let Some(jobs) = &self.jobs {
+            if jobs.send(SttJob { clip: None, settings: settings.clone(), last: false, wake: false, hotwords: Arc::default() }).is_ok() {
+                self.freed = false;
+                self.last_stt = StdInstant::now();
             }
         }
     }
@@ -495,7 +535,7 @@ impl Voice {
     /// so Windows does not move it out of memory. One recording after two idle hours took 22 s to
     /// decode (the timing log, 2026-11-13). On battery the wake at button-down is the only one.
     fn keep_warm(&mut self, settings: &Settings) {
-        if self.last_stt.elapsed() < KEEP_WARM_EVERY || !self.is_idle() || self.warmed.is_empty() {
+        if self.last_stt.elapsed() < KEEP_WARM_EVERY || !self.is_idle() || self.warmed.is_empty() || self.freed {
             return;
         }
         self.last_stt = StdInstant::now();
@@ -558,6 +598,7 @@ impl Voice {
             return;
         }
         self.live_session = true;
+        self.use_model(ctx.settings);
         self.warm(ctx.settings);
         // shortcut: always on in live mode when the 110M model is installed (+~0.23 GB RAM); make it a setting before release.
         // The model is loaded for each live session and freed with it (`stop_mic`); a failed load is not retried.
@@ -666,6 +707,10 @@ impl Voice {
                     });
                 }
                 if enabled {
+                    self.use_model(ctx.settings);
+                    if !dictate {
+                        crate::screen_control::wake();
+                    }
                     self.wake(ctx.settings);
                 }
             }
@@ -736,6 +781,7 @@ impl Voice {
         let wispr = { let v = VoiceSettings::from(ctx.settings); v.enabled && v.use_wispr };
         oasis_win::wispr::listen_always(wispr);
         self.keep_warm(ctx.settings);
+        self.free_unused(ctx);
         self.fast_drain(ctx);
         self.send_finished_pieces(ctx);
         if !self.is_idle() && !self.live && self.mic_running && self.last_level.elapsed() >= LEVEL_EVERY {
@@ -1360,6 +1406,13 @@ const HOTWORDS_IDLE: std::time::Duration = std::time::Duration::from_secs(600);
 /// How often the speech thread, waiting for work, checks [`HOTWORDS_IDLE`].
 const IDLE_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
+/// Voice unused this long (live mode off): the speech model is freed ([`Voice::free_unused`]).
+const MODEL_IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn model_unused(since_use: std::time::Duration) -> bool {
+    since_use >= MODEL_IDLE
+}
+
 /// A speech model not used for this long is woken when the talk button goes down.
 const STT_IDLE: std::time::Duration = std::time::Duration::from_secs(20);
 /// How often an idle speech model is kept in memory while the PC is plugged in.
@@ -1395,6 +1448,13 @@ fn ms_since(start: StdInstant) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Owner 2026-12-21: the speech model is freed after 10 minutes unused.
+    #[test]
+    fn the_speech_model_is_freed_after_ten_minutes_unused() {
+        assert!(!model_unused(std::time::Duration::from_secs(9 * 60 + 59)));
+        assert!(model_unused(std::time::Duration::from_secs(10 * 60)));
+    }
 
     fn settings(voice: serde_json::Value) -> Settings {
         serde_json::from_value(serde_json::json!({ "Profiles": [], "Voice": voice })).expect("settings")

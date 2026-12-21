@@ -36,7 +36,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 fn show<R: Runtime>(app: &AppHandle<R>, badges: Option<Vec<oasis_engine::screen_control::Badge>>) {
     let Some(window) = app.get_webview_window(LABEL) else { return };
     let Some(badges) = badges else {
-        let _ = window.hide();
+        let _ = crate::hide_window(&window);
         let _ = window.emit("labels", Vec::<()>::new());
         return;
     };

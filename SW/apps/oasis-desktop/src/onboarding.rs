@@ -297,10 +297,11 @@ fn show(app: &AppHandle, before: &Progress, after: &Progress) {
         if over_another_program {
             let animation = if after.step == StepId::Return { "point" } else { "idle" };
             let _ = app.emit_to(PANEL, "guide-overlay", json!({ "animation": animation, "step": after.step.id(), "line": 0 }));
+            let _ = crate::show_page(&panel);
             let _ = panel.show();
         } else {
             let _ = app.emit_to(PANEL, "guide-overlay", json!({}));
-            let _ = panel.hide();
+            let _ = crate::hide_window(&panel);
         }
     }
     // After the voice steps the practice opens in the welcome window; closing it brings OASIS back in front.
@@ -786,6 +787,7 @@ pub fn create_panel(app: &AppHandle) -> tauri::Result<()> {
         let y = f64::from(screen.position().y) + f64::from(screen.size().height) - (h + 72.0) * scale;
         panel.set_position(PhysicalPosition::new(x.round(), y.round()))?;
     }
+    crate::hide_window(&panel)?;
     Ok(())
 }
 

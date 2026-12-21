@@ -229,6 +229,7 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
 pub fn show_quiet<R: Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
     #[cfg(windows)]
     let before = oasis_win::window::foreground_window();
+    crate::show_page(window)?;
     window.show()?;
     #[cfg(windows)]
     if let (Some(before), Ok(hwnd)) = (before, window.hwnd()) {
@@ -250,7 +251,7 @@ fn apply<R: Runtime>(app: &AppHandle<R>, mode: Mode) -> tauri::Result<()> {
     static SHOWN: std::sync::Mutex<Option<Shown>> = std::sync::Mutex::new(None);
     if mode == Mode::Hidden {
         *SHOWN.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        return window.hide();
+        return crate::hide_window(&window);
     }
     // Only the buttons take clicks (tick and cross, the question's Run / Cancel, the offers); everything
     // else lets them through. The window still never takes focus.

@@ -225,6 +225,8 @@ fn run_loop<T: PadTransport + 'static>(
     let mut wispr_paused: Vec<String> = Vec::new();
     // Live mode waits while a video or a song plays (L6).
     let mut media_wait = MediaWait::default();
+    // What the live block last allowed, so each change is logged once.
+    let mut live_could_record = true;
     // What is in front, as the front thread last saw it (at most `FRONT_WATCH_EVERY` old): only for
     // the YouTube gestures, which must be judged the moment a button goes down.
     let mut front_now = ForegroundInfo::default();
@@ -664,6 +666,7 @@ fn run_loop<T: PadTransport + 'static>(
                             wispr_held = crate::wispr::talk_keys();
                             oasis_win::wispr::hold_talk(&wispr_held, true);
                             log(&format!("wispr key down keys={:?} question_open={}", wispr_held, context.confirmation_pending));
+                            crate::screen_control::wake(); // stopped as unused: starts while the user talks
                             // Live mode is on, so media plays only while it waits (L6): pause it while Wispr
                             // Flow listens, as push-to-talk on this computer does. Added to: a key held from before kept its media paused.
                             if crate::screen_control::live_on() {
@@ -797,11 +800,22 @@ fn run_loop<T: PadTransport + 'static>(
             // A push-to-talk recording under way finishes first. While a video or a song plays it waits,
             // and the talk button is push-to-talk (L6).
             let live_wanted = voice_ready && crate::screen_control::live_on();
-            let media = live_wanted && (youtube_playing || media_playing());
+            let playing = if live_wanted { media_playing() } else { None };
             if crate::screen_control::take_resume() {
                 media_wait.resume(now);
+                (ctx.log)("live resumed by the user: listens while this media plays");
             }
-            let may_record = media_wait.may_record(now, media, !voice.is_idle() || capture.is_some() || !wispr_held.is_empty());
+            let held = crate::screen_control::live_held();
+            let may_record = media_wait.may_record(now, playing.is_some(), !voice.is_idle() || capture.is_some() || !wispr_held.is_empty()) && !held;
+            if live_wanted && may_record != live_could_record {
+                (ctx.log)(&match playing {
+                    _ if may_record => "live listens again".to_string(),
+                    _ if held => "live waits: paused by the user".to_string(),
+                    Some(source) => format!("live waits: media plays ({source})"),
+                    None => "live waits: push-to-talk during the wait".to_string(),
+                });
+            }
+            live_could_record = may_record;
             if !may_record && voice.is_live() {
                 voice.cancel_live(now, &ctx);
             }
@@ -954,7 +968,7 @@ fn run_loop<T: PadTransport + 'static>(
             }
             // What live mode is doing, for its character on screen; said only when it changes.
             let phase = if !voice.is_live() {
-                if live_wanted && !may_record { "paused" } else { "off" }
+                if live_wanted && held { "user_paused" } else if live_wanted && !may_record { "paused" } else { "off" }
             } else if pending.is_some() {
                 "asking"
             } else if crate::screen_control::busy() || !asked.is_empty() || !pieces.is_empty() {
@@ -992,6 +1006,10 @@ fn run_loop<T: PadTransport + 'static>(
         }
         // The polish server is stopped after 10 idle minutes (frees ~1.2 GB) and started at the next press.
         for line in crate::polish::tick(voice.as_ref().is_some_and(|v| !v.is_idle())) {
+            SecurityLog::at(shared.paths.voice_timing_log()).write(&line);
+        }
+        // So is screen control's server (owner 2026-12-21), unless live mode or a task needs it.
+        if let Some(line) = crate::screen_control::tick() {
             SecurityLog::at(shared.paths.voice_timing_log()).write(&line);
         }
         if StdInstant::now() >= next_memory_log {

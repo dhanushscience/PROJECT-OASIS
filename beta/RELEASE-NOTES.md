@@ -1,5 +1,12 @@
 # What's new
 
+## 0.3.5
+
+- Live mode waits for any video or song, also a YouTube video you open yourself: it listens to what the speakers play. Pause the video or let it end, and live mode listens again 2 seconds later.
+- Put the mouse on the live pill: a pause icon pauses live mode until you click Resume, and a settings icon opens Settings › Screen control.
+- Quit closes OASIS in 3 seconds or less, also while it is busy.
+- OASIS left unused uses less: hidden windows no longer use the graphics card, and after 10 minutes without use OASIS frees its speech model and stops the screen control model. The next talk-button press loads them again (the first command can take a few seconds more).
+
 ## 0.3.4
 
 - Live mode waits while a video or song plays, so it does not hear the speakers. Hold the talk button to speak meanwhile. Live mode listens again 2 seconds after the sound stops.

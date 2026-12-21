@@ -318,8 +318,21 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn show_main(app: &AppHandle) {
+/// Hide a window and its page. `hide()` alone leaves WebView2 drawing: the hidden pages' endless
+/// animations kept the graphics card at 2-3 % while OASIS sat unused (owner 2026-12-21).
+pub(crate) fn hide_window<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    AsRef::<tauri::Webview<R>>::as_ref(window).hide()?;
+    window.hide()
+}
+
+/// Show a window hidden by [`hide_window`]: the page first, so the window opens on a fresh frame.
+pub(crate) fn show_page<R: tauri::Runtime>(window: &tauri::WebviewWindow<R>) -> tauri::Result<()> {
+    AsRef::<tauri::Webview<R>>::as_ref(window).show()
+}
+
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        let _ = show_page(&window);
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
@@ -329,9 +342,12 @@ fn show_main(app: &AppHandle) {
 /// Stop the engine so the pad is released cleanly.
 fn stop_engine(app: &AppHandle) {
     // An OASIS that ends with no line here and no crash.log entry was ended from outside (Task Manager).
-    if let Some(paths) = oasis_platform::paths::OasisPaths::detect() {
-        oasis_platform::security_log::SecurityLog::at(paths.security_log()).write("OASIS stopping (quit, restart or update).");
-    }
+    let log = |line: &str| {
+        if let Some(paths) = oasis_platform::paths::OasisPaths::detect() {
+            oasis_platform::security_log::SecurityLog::at(paths.security_log()).write(line);
+        }
+    };
+    log("OASIS stopping (quit, restart or update).");
     if let Some(mut engine) = app
         .state::<EngineSlot>()
         .handle
@@ -339,7 +355,18 @@ fn stop_engine(app: &AppHandle) {
         .ok()
         .and_then(|mut h| h.take())
     {
-        engine.stop();
+        // A busy engine (a long recording in speech-to-text, the pad) must not hold Quit: it waited
+        // with no end and the app did not close (owner 2026-12-21). The process ends anyway.
+        let started = std::time::Instant::now();
+        let (done, stopped) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            engine.stop();
+            let _ = done.send(());
+        });
+        match stopped.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(()) => log(&format!("OASIS engine stopped in {} ms.", started.elapsed().as_millis())),
+            Err(_) => log("OASIS engine did not stop in 3 s; leaving without it."),
+        }
     }
 }
 
@@ -566,6 +593,12 @@ fn main() {
             hud::create(app.handle())?;
             live::create(app.handle())?;
             labels::create(app.handle())?;
+            // The windows that start hidden: their pages stop drawing too, until shown.
+            for window in app.webview_windows().values() {
+                if !window.is_visible().unwrap_or(true) {
+                    let _ = hide_window(window);
+                }
+            }
             voice::watch_microphones(app.handle());
             #[cfg(windows)]
             follow_the_screen_in_use(app.handle().clone());
@@ -612,7 +645,10 @@ fn main() {
             }
             WindowEvent::CloseRequested { api, .. } => {
                 api.prevent_close();
-                let _ = window.hide();
+                match window.app_handle().get_webview_window(window.label()) {
+                    Some(page) => drop(hide_window(&page)),
+                    None => drop(window.hide()),
+                }
             }
             WindowEvent::Moved(at) if window.label() == live::LABEL => live::on_moved(*at),
             WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {

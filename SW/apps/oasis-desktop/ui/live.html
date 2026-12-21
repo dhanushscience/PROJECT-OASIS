@@ -51,6 +51,17 @@
   .acts button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .acts .stop { border-color: color-mix(in srgb, var(--ask) 60%, transparent); color: var(--ask); }
 
+  /* the pointer on the pill (owner 2026-12-21): a pause icon and a settings icon (Settings › Screen control) */
+  #tools { display: none; gap: 2px; margin: 0 -8px 0 -2px; }
+  .hover body:not(.paused):not(.asking) #tools { display: flex; }
+  #acts:not([hidden]) ~ #tools { display: none !important; }
+  #tools button { width: 28px; height: 28px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--muted);
+    display: grid; place-items: center; cursor: pointer; animation: fade .16s var(--ease); }
+  #tools button:hover { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); }
+  #tools button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #tools svg { width: 15px; height: 15px; }
+  @keyframes fade { from { opacity: 0; } }
+
   /* live mode waits while media plays (L7): a thin, faint bar; the pointer on it opens a small pill */
   .paused #bar { height: 6px; max-width: 44px; padding: 0; gap: 0; overflow: hidden; opacity: .6; box-shadow: none;
     transition: max-width .22s var(--ease), height .22s var(--ease), padding .22s var(--ease), opacity .22s var(--ease); }
@@ -160,6 +171,14 @@
       <button type="button" id="resume" aria-label="Resume live mode">Resume</button>
       <button type="button" id="live-stop" class="stop" aria-label="Stop live mode">Stop</button>
     </div>
+    <div id="tools">
+      <button type="button" id="t-pause" aria-label="Pause live mode" title="Pause live mode">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="2.5" width="3" height="11" rx="1"/><rect x="9.5" y="2.5" width="3" height="11" rx="1"/></svg>
+      </button>
+      <button type="button" id="t-settings" aria-label="Screen control settings" title="Screen control settings">
+        <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/></svg>
+      </button>
+    </div>
   </div>
   <ol id="plan" hidden aria-label="The goal's plan"></ol>
   </div>
@@ -173,19 +192,22 @@
     working: ['Working', 'One thing at a time'],
     asking: ['Your answer?', 'Say run or cancel'],
     paused: ['Media playing', ''],
+    user_paused: ['Live paused', ''],
   };
   const word = document.getElementById('word');
   const face = document.querySelector('#me .of');
   function show(phase) {
     const [big, small] = WORDS[phase] || WORDS.listening;
-    const p = phase in WORDS ? phase : 'listening';
+    // Media playing and a pause by hand both make the thin bar.
+    const p = phase === 'user_paused' ? 'paused' : phase in WORDS ? phase : 'listening';
     const was = paused();
     if (p !== 'paused') open = false;
     document.body.className = p + (open ? ' open' : '');
     face.dataset.s = p === 'paused' ? 'stopped' : p;
     liveActs.hidden = p !== 'paused';
     // Just closed into the bar: fit the window once the motion is over.
-    if (p === 'paused' && !was) setTimeout(fitBar, 260);
+    // Paused with the pointer on the pill (its pause icon): open at once, Resume under the pointer.
+    if (p === 'paused' && !was) { if (hovering) setOpen(true); else setTimeout(fitBar, 260); }
     word.innerHTML = '';
     word.append(big);
     if (phase === 'thinking') {
@@ -254,7 +276,7 @@
   // Live mode waits for media (L7): the pointer on the bar opens a small pill with Resume and Stop.
   const liveActs = document.getElementById('live-acts');
   const OPEN = { width: 364, height: 64 };
-  let open = false, openTimer = 0, closeTimer = 0;
+  let open = false, openTimer = 0, closeTimer = 0, hovering = false;
   function paused() { return document.body.classList.contains('paused'); }
   function fitBar() { if (paused() && !open) fit(); }
   function setOpen(want) {
@@ -267,15 +289,21 @@
     }
   }
   document.documentElement.addEventListener('mouseenter', () => {
+    hovering = true;
+    document.documentElement.classList.add('hover');
     clearTimeout(closeTimer);
     if (paused() && !open) openTimer = setTimeout(() => setOpen(true), 100);
   });
   document.documentElement.addEventListener('mouseleave', () => {
+    hovering = false;
+    document.documentElement.classList.remove('hover');
     clearTimeout(openTimer);
     if (open) closeTimer = setTimeout(() => setOpen(false), 600);
   });
   document.getElementById('resume').addEventListener('click', () => invoke('live_control', { what: 'resume' }));
   document.getElementById('live-stop').addEventListener('click', () => invoke('live_control', { what: 'stop' }));
+  document.getElementById('t-pause').addEventListener('click', () => invoke('live_control', { what: 'pause' }));
+  document.getElementById('t-settings').addEventListener('click', () => invoke('live_control', { what: 'settings' }));
   listen('engine-event', ({ payload: e }) => {
     if (e.type === 'goal_step' && e.state === 'plan') return showPlan(e.text);
     if (e.type === 'goal_step') {

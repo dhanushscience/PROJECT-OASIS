@@ -65,6 +65,9 @@
     startRestart();
     startPad();
     if (window.__TAURI__) startActivity();
+    // The live pill's settings icon: Settings at the part it names.
+    const off = window.__TAURI__?.event.listen('open-settings', (/** @type {{ payload: string }} */ e) => openSettings(e.payload));
+    return () => off?.then((/** @type {() => void} */ f) => f());
   });
 </script>
 

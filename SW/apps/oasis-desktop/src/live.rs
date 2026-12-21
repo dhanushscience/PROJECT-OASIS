@@ -58,7 +58,7 @@ pub fn on_engine_event<R: Runtime>(app: &AppHandle<R>, event: &oasis_engine::Eng
     // Its changing words must not count as a screen change, nor be in the pictures a goal sends.
     let _ = window.set_content_protected(GOAL.load(Ordering::Relaxed));
     if !LIVE.load(Ordering::Relaxed) && !GOAL.load(Ordering::Relaxed) {
-        let _ = window.hide();
+        let _ = crate::hide_window(&window);
         return;
     }
     if !window.is_visible().unwrap_or(false) {
@@ -117,13 +117,23 @@ pub fn goal_control(app: AppHandle, what: String) {
 /// The pill's buttons while live mode waits for media (L7): `resume` listens with the media on,
 /// `stop` turns live mode off (Settings › Screen control › Live mode).
 #[tauri::command]
-pub async fn live_control(slot: tauri::State<'_, crate::EngineSlot>, what: String) -> Result<(), String> {
+pub async fn live_control(app: AppHandle, slot: tauri::State<'_, crate::EngineSlot>, what: String) -> Result<(), String> {
     match what.as_str() {
         "resume" => {
             oasis_engine::screen_control::resume_live();
             Ok(())
         }
+        "pause" => {
+            oasis_engine::screen_control::hold_live(true);
+            Ok(())
+        }
+        // Settings › Screen control, in the main window.
+        "settings" => {
+            crate::show_main(&app);
+            app.emit_to("main", "open-settings", "screen").map_err(|e| e.to_string())
+        }
         "stop" => crate::with_engine(&slot, |engine| {
+            oasis_engine::screen_control::hold_live(false);
             engine
                 .change(|s| oasis_settings::fields::set_field(s, "screen.live", serde_json::json!(false), &Default::default()))
                 .map_err(|e| e.to_string())

@@ -26,6 +26,14 @@ struct Running {
 }
 
 static SERVER: Mutex<Option<Running>> = Mutex::new(None);
+/// When D1 was last asked anything (or started); [`tick`] stops it after [`IDLE_STOP`] of nothing.
+static LAST_USE: Mutex<Option<Instant>> = Mutex::new(None);
+/// The server was stopped for idleness: [`wake`] starts it again from [`FILES`].
+static IDLE_STOPPED: AtomicBool = AtomicBool::new(false);
+static FILES: Mutex<Option<(PathBuf, PathBuf)>> = Mutex::new(None);
+/// Unused this long (and live mode off), the server stops to give back its ~1.7-2.3 GB (owner
+/// 2026-12-21: OASIS left unused must hold very little memory). Like the polish server.
+const IDLE_STOP: Duration = Duration::from_secs(10 * 60);
 /// Whether the switch is on and the model files exist (set by [`sync`]).
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static MISSING: AtomicBool = AtomicBool::new(false);
@@ -38,6 +46,8 @@ static OCR: AtomicBool = AtomicBool::new(true);
 static LIVE: AtomicBool = AtomicBool::new(false);
 /// Set by [`resume_live`], taken by the engine loop.
 static RESUME: AtomicBool = AtomicBool::new(false);
+/// The user paused live mode by hand (the pill's pause icon); Resume or "start live mode" ends it.
+static HELD: AtomicBool = AtomicBool::new(false);
 /// Appends from several dry-run threads must not interleave.
 static LOG_LOCK: Mutex<()> = Mutex::new(());
 
@@ -64,6 +74,7 @@ pub fn sync(models_dir: &Path, settings: &Settings) {
     let present = runtime.join("llama-server.exe").is_file() && gguf.is_file();
     MISSING.store(wanted && !present, Ordering::SeqCst);
     ENABLED.store(wanted, Ordering::SeqCst);
+    *lock(&FILES) = (wanted && present).then(|| (runtime.clone(), gguf.clone()));
     let mut server = lock(&SERVER);
     if let Some(running) = server.as_mut() {
         if wanted && matches!(running.child.try_wait(), Ok(None)) {
@@ -71,9 +82,53 @@ pub fn sync(models_dir: &Path, settings: &Settings) {
         }
         stop_locked(&mut server);
     }
-    if wanted && present {
+    // Stopped for idleness: a settings save does not bring it back, the next use does; live mode
+    // switched on needs it at once.
+    if !wanted || (IDLE_STOPPED.load(Ordering::SeqCst) && !LIVE.load(Ordering::SeqCst)) {
+        if !wanted {
+            IDLE_STOPPED.store(false, Ordering::SeqCst);
+        }
+        return;
+    }
+    if present {
+        IDLE_STOPPED.store(false, Ordering::SeqCst);
         start_locked(&mut server, &runtime, &gguf);
     }
+}
+
+/// Whether to stop the server: unused for [`IDLE_STOP`], live mode off, no task under way.
+fn should_stop(idle: Duration, live: bool, busy: bool) -> bool {
+    idle >= IDLE_STOP && !live && !busy
+}
+
+/// Engine loop, every pass: stop a server left unused. Returns a line for the timing log.
+pub fn tick() -> Option<String> {
+    let mut server = lock(&SERVER);
+    server.as_ref()?;
+    let idle = lock(&LAST_USE).map_or(Duration::ZERO, |at| at.elapsed());
+    if !should_stop(idle, live_on(), busy()) {
+        return None;
+    }
+    stop_locked(&mut server);
+    IDLE_STOPPED.store(true, Ordering::SeqCst);
+    Some(format!("screen control server stopped after {} s unused (frees its RAM); starts again at the next talk-button press", idle.as_secs()))
+}
+
+/// The talk button went down: a server stopped for idleness starts again (a few seconds, while the
+/// user talks); a request before it is ready goes the rule way.
+pub fn wake() {
+    touch();
+    let mut server = lock(&SERVER);
+    if server.is_some() || !IDLE_STOPPED.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Some((runtime, gguf)) = lock(&FILES).clone() {
+        start_locked(&mut server, &runtime, &gguf);
+    }
+}
+
+fn touch() {
+    *lock(&LAST_USE) = Some(Instant::now());
 }
 
 fn start_locked(server: &mut Option<Running>, runtime: &Path, gguf: &Path) {
@@ -114,6 +169,7 @@ fn start_locked(server: &mut Option<Running>, runtime: &Path, gguf: &Path) {
         command.creation_flags(0x0800_0000); // no console window
     }
     let Ok(child) = command.spawn() else { return };
+    touch();
     #[cfg(windows)]
     oasis_win::job::end_with_this_process(child.id());
     let ready = Arc::new(AtomicBool::new(false));
@@ -163,6 +219,7 @@ pub fn remove_model(models_dir: &Path) -> Result<(), String> {
     use oasis_core::voice::models::{screen_files, Group};
     let mut server = lock(&SERVER);
     stop_locked(&mut server);
+    *lock(&FILES) = None; // a wake must not start a model that is gone
     let keep_runtime = models_dir.join("llm").join("s1-mini").is_dir();
     let mut gone: Vec<&str> = Vec::new();
     let mut stuck: Vec<String> = Vec::new();
@@ -207,9 +264,23 @@ pub fn resume_live() {
     RESUME.store(true, Ordering::SeqCst);
 }
 
-/// Taken once by the engine loop.
+/// Taken once by the engine loop. A resume also ends a pause by hand.
 pub(crate) fn take_resume() -> bool {
-    RESUME.swap(false, Ordering::SeqCst)
+    let resumed = RESUME.swap(false, Ordering::SeqCst);
+    if resumed {
+        HELD.store(false, Ordering::SeqCst);
+    }
+    resumed
+}
+
+/// Pause live mode by hand (`true`) until Resume, or forget such a pause (`false`, live mode stopped).
+pub fn hold_live(on: bool) {
+    HELD.store(on, Ordering::SeqCst);
+}
+
+/// Live mode is paused by hand.
+pub(crate) fn live_held() -> bool {
+    HELD.load(Ordering::SeqCst)
 }
 
 /// Whether a phrase may be cut into several requests (Settings › Screen control).
@@ -231,8 +302,8 @@ pub fn status() -> &'static str {
         "off"
     } else if MISSING.load(Ordering::SeqCst) {
         "missing"
-    } else if ready_base().is_some() {
-        "ready"
+    } else if ready_base().is_some() || IDLE_STOPPED.load(Ordering::SeqCst) {
+        "ready" // stopped as unused: it starts at the next talk-button press
     } else {
         "loading"
     }
@@ -248,6 +319,12 @@ fn agent() -> ureq::Agent {
                 .into()
         })
         .clone()
+}
+
+/// D1's address when it is ready; a use, so the server is not stopped as unused.
+fn use_base() -> Option<String> {
+    touch();
+    ready_base()
 }
 
 fn ready_base() -> Option<String> {
@@ -508,7 +585,7 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     if oasis_core::voice::screen::open_and_type(heard).is_some() {
         return Ok(None);
     }
-    let Some(base) = ready_base() else {
+    let Some(base) = use_base() else {
         line["error"] = serde_json::json!("model not ready");
         return Ok(None);
     };
@@ -2150,6 +2227,16 @@ pub fn set_verdict(log: &Path, id: &str, ok: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Owner 2026-12-21: left unused 10 minutes, the server stops; never in live mode or during a task.
+    #[test]
+    fn the_server_stops_after_ten_minutes_unused_unless_live_or_busy() {
+        let min = |m: u64| Duration::from_secs(m * 60);
+        assert!(!should_stop(min(9), false, false), "9 minutes: kept");
+        assert!(should_stop(min(10), false, false), "10 minutes: stopped");
+        assert!(!should_stop(min(60), true, false), "live mode keeps it");
+        assert!(!should_stop(min(60), false, true), "a task under way keeps it");
+    }
 
     #[test]
     fn a_dialogs_closing_button_is_checked() {
