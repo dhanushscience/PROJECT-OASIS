@@ -2,6 +2,11 @@
 
 All notable changes to OASIS. The format follows [Keep a Changelog](https://keepachangelog.com). Full notes: [beta/RELEASE-NOTES.md](beta/RELEASE-NOTES.md).
 
+## [Unreleased]
+
+- Goals and errands work with current Claude models again: OASIS no longer sends settings that Anthropic refuses.
+- Goals show their plan before the first action, look only as far as needed, and end with a clearer answer.
+
 ## [0.3.5]
 
 - Live mode waits for any video or song, also a YouTube video you open yourself: it listens to what the speakers play. Pause the video or let it end, and live mode listens again 2 seconds later.

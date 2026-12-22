@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use oasis_core::voice::planner::hands_over;
+use oasis_core::voice::planner::{hands_over, is_claude, json_object};
 use oasis_core::voice::screen::Element;
 use serde_json::{json, Value};
 
@@ -48,8 +48,11 @@ pub fn errand(log: PathBuf, heard: String, chooser: Chooser, open: Open, fallbac
 fn choose(chooser: &Chooser, system: &str, user: &str) -> Result<(Value, u128), String> {
     static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
     let agent = AGENT.get_or_init(|| ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(10))).http_status_as_error(false).build().into());
-    let mut body = json!({"model": chooser.model, "temperature": 0, "response_format": {"type": "json_object"},
-        "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
+    let mut body = json!({"model": chooser.model, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
+    if !is_claude(&chooser.model) {
+        body["temperature"] = json!(0);
+        body["response_format"] = json!({"type": "json_object"});
+    }
     if chooser.quick {
         body["reasoning_effort"] = json!("low");
     }
@@ -87,7 +90,7 @@ fn choose(chooser: &Chooser, system: &str, user: &str) -> Result<(Value, u128), 
     }
     let reply: Value = serde_json::from_str(&text).map_err(|_| "the model's answer is not JSON".to_string())?;
     let content = reply["choices"][0]["message"]["content"].as_str().unwrap_or("");
-    let answer = serde_json::from_str(content.trim()).map_err(|_| "the model's answer is not JSON".to_string())?;
+    let answer = serde_json::from_str(json_object(content)).map_err(|_| "the model's answer is not JSON".to_string())?;
     Ok((answer, started.elapsed().as_millis()))
 }
 

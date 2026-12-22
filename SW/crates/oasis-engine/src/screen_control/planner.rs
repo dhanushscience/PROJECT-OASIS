@@ -12,7 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use oasis_core::actions::ButtonAction;
 use base64::Engine as _;
-use oasis_core::voice::planner::{about_paying, adds_to_cart, changed, chord, controls, hands_over, risky_chord, secret_field, Control, SYSTEM};
+use oasis_core::voice::planner::{about_paying, adds_to_cart, changed, chord, controls, hands_over, is_claude, risky_chord, secret_field, Control, SYSTEM};
 use oasis_core::voice::screen::{is_risky, Element};
 use serde_json::{json, Value};
 
@@ -336,10 +336,11 @@ fn ask(setup: &Setup, messages: &[Value], stream: bool) -> Result<Receiver<Piece
         messages: &'a [Value],
         tools: &'a Value,
         tool_choice: &'a str,
-        temperature: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        temperature: Option<u8>,
         stream: bool,
     }
-    let body = serde_json::to_vec(&Body { model: &setup.model, messages, tools: tools(), tool_choice: "auto", temperature: 0, stream }).map_err(|e| e.to_string())?;
+    let body = serde_json::to_vec(&Body { model: &setup.model, messages, tools: tools(), tool_choice: "auto", temperature: (!is_claude(&setup.model)).then_some(0), stream }).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel();
     let setup = setup.clone();
     std::thread::spawn(move || read_reply(&setup, body, &tx));
