@@ -446,6 +446,9 @@ pub enum Pressed {
     Gone,
     /// It offers no way to be pressed: the caller clicks with the pointer instead.
     No,
+    /// A row of a tree on a web page (VS Code's Explorer): nothing was done, only a real click opens
+    /// it. `expanded`: it is a folder that is open now. `at`: its centre, when it moved since the read.
+    Row { expanded: bool, at: Option<(i32, i32)> },
 }
 
 /// Press (or focus) the control at screen point `(x, y)` without the mouse. Used when the control
@@ -455,7 +458,51 @@ pub fn act_at(ui: &IUIAutomation, x: i32, y: i32, focus: bool) -> Pressed {
     use windows::Win32::Foundation::POINT;
     // SAFETY: a plain call on a live COM object of this thread.
     let Ok(element) = (unsafe { ui.ElementFromPoint(POINT { x, y }) }) else { return Pressed::No };
-    by(act_on(ui, &element, focus), false)
+    press_or_row(ui, &element, focus, false)
+}
+
+/// [`act_on`], except that a web page's tree row is left for the caller to click.
+#[allow(unsafe_code)]
+fn press_or_row(ui: &IUIAutomation, element: &IUIAutomationElement, focus: bool, moved: bool) -> Pressed {
+    if !focus {
+        if let Some((row, expanded)) = web_tree_row(ui, element) {
+            // SAFETY: a plain read on a live element of this thread.
+            let rect = if moved { unsafe { row.CurrentBoundingRectangle() }.ok() } else { None };
+            return Pressed::Row { expanded, at: rect.map(|r| ((r.left + r.right) / 2, (r.top + r.bottom) / 2)) };
+        }
+    }
+    by(act_on(ui, element, focus), moved)
+}
+
+/// The tree row `element` is, or is the text of, on a page drawn by Chromium, and whether it is
+/// expanded. VS Code accepts Expand and Collapse on such a row and does nothing (owner's log
+/// 2026-12-31: "open oasis-win" was `expand`, and the folder stayed closed).
+#[allow(unsafe_code)]
+fn web_tree_row(ui: &IUIAutomation, element: &IUIAutomationElement) -> Option<(IUIAutomationElement, bool)> {
+    use windows::Win32::UI::Accessibility::*;
+    // SAFETY: plain reads on live COM objects of this thread; a failure means "no such row".
+    unsafe {
+        let mut element = element.clone();
+        for _ in 0..3 {
+            let kind = element.CurrentControlType().ok()?;
+            if kind == UIA_TreeItemControlTypeId {
+                if !element.CurrentFrameworkId().is_ok_and(|f| f == "Chrome") {
+                    return None;
+                }
+                let expanded = element
+                    .GetCurrentPatternAs::<IUIAutomationExpandCollapsePattern>(UIA_ExpandCollapsePatternId)
+                    .and_then(|p| p.CurrentExpandCollapseState())
+                    .is_ok_and(|s| s == ExpandCollapseState_Expanded || s == ExpandCollapseState_PartiallyExpanded);
+                return Some((element, expanded));
+            }
+            // Only the row's own text stands for it; a button inside a row is pressed as itself.
+            if kind != UIA_TextControlTypeId && kind != UIA_GroupControlTypeId {
+                return None;
+            }
+            element = ui.ControlViewWalker().ok()?.GetParentElement(&element).ok()?;
+        }
+    }
+    None
 }
 
 fn by(via: Option<&'static str>, moved: bool) -> Pressed {
@@ -476,7 +523,7 @@ pub fn act_held(ui: &IUIAutomation, held: &mut Vec<Held>, index: usize, focus: b
     };
     if same {
         let element = h.element.clone();
-        return by(act_on(ui, &element, focus), false);
+        return press_or_row(ui, &element, focus, false);
     }
     let (role, name, old) = (h.role.clone(), h.name.clone(), h.rect);
     reread(held);
@@ -484,7 +531,7 @@ pub fn act_held(ui: &IUIAutomation, held: &mut Vec<Held>, index: usize, focus: b
     match found {
         Some(i) => {
             let element = held[i].element.clone();
-            by(act_on(ui, &element, focus), true)
+            press_or_row(ui, &element, focus, true)
         }
         None => Pressed::Gone,
     }

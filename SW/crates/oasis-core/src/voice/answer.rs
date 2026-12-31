@@ -35,6 +35,25 @@ pub fn answer(said: &str) -> Option<Answer> {
     }
 }
 
+/// "The second one", "two", "option 3": which of the offered things is meant, from 0. The whole phrase only.
+pub fn nth(said: &str) -> Option<usize> {
+    let words: Vec<String> = said
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase())
+        .filter(|w| !w.is_empty() && !matches!(w.as_str(), "um" | "uh" | "please" | "the" | "option" | "number" | "button" | "choose" | "pick"))
+        .collect();
+    let place = |w: &str| match w {
+        "first" | "one" | "1" | "1st" => Some(0),
+        "second" | "two" | "2" | "2nd" | "to" | "too" => Some(1),
+        "third" | "three" | "3" | "3rd" => Some(2),
+        _ => None,
+    };
+    match words.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [w] | [w, "one"] => place(w),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -50,5 +69,12 @@ mod tests {
         assert_eq!(answer("Run the tests"), None);
         assert_eq!(answer("Send a message to Kaver"), None);
         assert_eq!(answer("Open Chrome"), None);
+    }
+
+    #[test]
+    fn one_of_several_is_picked_by_its_place() {
+        for (said, want) in [("The first one.", Some(0)), ("Two", Some(1)), ("Option 3, please.", Some(2)), ("one", Some(0)), ("the first line", None), ("cancel", None)] {
+            assert_eq!(nth(said), want, "{said}");
+        }
     }
 }

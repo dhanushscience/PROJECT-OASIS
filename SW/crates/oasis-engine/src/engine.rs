@@ -133,6 +133,12 @@ struct HeldCapture {
 /// misbehaving program). Then it is typed, and the release that queued behind it goes through.
 const CAPTURE_WAIT: Duration = Duration::from_millis(1500);
 
+/// Past every button: the spoken "cancel" to "which one?".
+const NO_BUTTON: usize = 99;
+
+/// How long after the talk button moved, while scrolling, a phrase still counts as said with it.
+const TALK_IN_SCROLL: Duration = Duration::from_secs(5);
+
 fn run_loop<T: PadTransport + 'static>(
     shared: &Arc<Shared>,
     connector: PadConnector<T>,
@@ -216,6 +222,8 @@ fn run_loop<T: PadTransport + 'static>(
     // Live requests in line, and whether "wait" holds the line: shown beside the face.
     let mut live_line = (0usize, false);
     let mut line_held = false;
+    // When the talk button was last used while the microphone was open only to hear "stop" (scrolling).
+    let mut talk_in_scroll: Option<StdInstant> = None;
     // The gap the request now running needs before the next one starts.
     let mut gap = PIECE_GAP;
     let mut capture: Option<HeldCapture> = None;
@@ -443,6 +451,7 @@ fn run_loop<T: PadTransport + 'static>(
                         until: now.plus(MIC_OFFER_TIMEOUT),
                         mic: Some(name),
                         unsure: None,
+                        options: Vec::new(),
                     });
                 }
                 Input::MicOffer(_) => {}
@@ -461,6 +470,7 @@ fn run_loop<T: PadTransport + 'static>(
                         until: now.plus(spoken::CONFIRM_TIMEOUT),
                         mic: None,
                         unsure: None,
+                        options: Vec::new(),
                     });
                 }
                 // Another question is up: the text stays typed, not sent.
@@ -483,6 +493,7 @@ fn run_loop<T: PadTransport + 'static>(
                             until: now.plus(spoken::CONFIRM_TIMEOUT),
                             mic: None,
                             unsure: None,
+                            options: Vec::new(),
                         });
                     }
                 }
@@ -720,7 +731,17 @@ fn run_loop<T: PadTransport + 'static>(
         // Live mode owns the microphone: the talk button starts, ends or cancels nothing meanwhile, so
         // the pad's buttons stay free for questions (owner 2026-12-16).
         if voice.as_ref().is_some_and(|v| v.is_live()) {
-            effects.retain(|e| !matches!(e, ArbiterEffect::StartVoiceCapture | ArbiterEffect::EndVoiceCapture | ArbiterEffect::CancelVoiceCapture));
+            // Listening only for "stop" (scrolling, live mode off): the button works as always. Letting it
+            // go hands over what was said, and that may be any command.
+            let for_stop = shared.scrolling.load(Ordering::SeqCst) && !crate::screen_control::live_on();
+            if for_stop && effects.iter().any(|e| matches!(e, ArbiterEffect::StartVoiceCapture | ArbiterEffect::EndVoiceCapture)) {
+                talk_in_scroll = Some(StdInstant::now());
+            }
+            effects.retain(|e| match e {
+                ArbiterEffect::EndVoiceCapture => for_stop,
+                ArbiterEffect::StartVoiceCapture | ArbiterEffect::CancelVoiceCapture => false,
+                _ => true,
+            });
         }
         // Button 2 cancelled the recording: what live mode still had in line goes too.
         if effects.iter().any(|e| matches!(e, ArbiterEffect::CancelVoiceCapture)) {
@@ -799,13 +820,18 @@ fn run_loop<T: PadTransport + 'static>(
             // Live mode follows its switch: on while screen control and voice are ready, off otherwise.
             // A push-to-talk recording under way finishes first. While a video or a song plays it waits,
             // and the talk button is push-to-talk (L6).
-            let live_wanted = voice_ready && crate::screen_control::live_on();
-            let playing = if live_wanted { media_playing() } else { None };
+            // Scrolling until told to stop listens too, whatever plays, for "stop" (`Shared::scrolling`).
+            if shared.scrolling.load(Ordering::SeqCst) && !shared.live.load(Ordering::SeqCst) {
+                spoken::steer_scroll(shared, jobs, oasis_core::voice::scroll::Scroll::Stop, "", true);
+            }
+            let scrolling = shared.scrolling.load(Ordering::SeqCst);
+            let live_wanted = voice_ready && (scrolling || crate::screen_control::live_on());
+            let playing = if live_wanted && !scrolling { media_playing() } else { None };
             if crate::screen_control::take_resume() {
                 media_wait.resume(now);
                 (ctx.log)("live resumed by the user: listens while this media plays");
             }
-            let held = crate::screen_control::live_held();
+            let held = !scrolling && crate::screen_control::live_held();
             let may_record = media_wait.may_record(now, playing.is_some(), !voice.is_idle() || capture.is_some() || !wispr_held.is_empty()) && !held;
             if live_wanted && may_record != live_could_record {
                 (ctx.log)(&match playing {
@@ -829,6 +855,15 @@ fn run_loop<T: PadTransport + 'static>(
                 let (timing, dictate, words) = (heard.timing, heard.dictate, heard.text.split_whitespace().count());
                 let text_ms = timing.released.map(|r| r.elapsed().as_millis());
                 log_voice_timing(shared, &settings, timing, dictate, words, text_ms, heard.live);
+                // "Which one?" is open: "the second one" and "cancel" answer it, with the button held or not.
+                if pending.as_ref().is_some_and(|ask| !ask.options.is_empty()) {
+                    use oasis_core::voice::answer;
+                    let no = answer::answer(&heard.text) == Some(answer::Answer::No);
+                    if let Some(button) = answer::nth(&heard.text).or(no.then_some(NO_BUTTON)) {
+                        effects.push(ArbiterEffect::DispatchCommand { button: oasis_core::ButtonId(button as i32), claim: GestureClaimId::Confirmation });
+                        continue;
+                    }
+                }
                 if heard.live {
                     // Noise words ("Mm-hmm.", "uh") and a self-correction ("open Chrome, wait, open
                     // WhatsApp") are cleaned off first (owner 2026-12-17).
@@ -841,6 +876,20 @@ fn run_loop<T: PadTransport + 'static>(
                     if let Some(fixed) = oasis_core::voice::split::corrected(&heard.text) {
                         log.write("live corrected");
                         heard.text = fixed;
+                    }
+                    if shared.scrolling.load(Ordering::SeqCst) {
+                        if let Some(how) = oasis_core::voice::scroll::said(&heard.text, true) {
+                            log.write(&format!("live scroll {}", how.word()));
+                            spoken::steer_scroll(shared, jobs, how, &heard.text, verified);
+                            continue;
+                        }
+                        // Live mode is off: the mic is open only to hear "stop", so the rest is dropped,
+                        // unless the talk button was used for it.
+                        let by_button = talk_in_scroll.take().is_some_and(|t| t.elapsed() < TALK_IN_SCROLL);
+                        if !crate::screen_control::live_on() && !by_button {
+                            log.write("live ignored while scrolling");
+                            continue;
+                        }
                     }
                     // An open question is answered by voice: in live mode the pad's buttons end or
                     // cancel the recording. "Run" / "send it" / "yes", "type it", "cancel" / "no".
@@ -1026,7 +1075,7 @@ fn run_loop<T: PadTransport + 'static>(
             arbiter.set_context(context);
             match timed_out {
                 Some(ask) if ask.unsure.is_some() => {
-                    let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
+                    let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token, focus_name: &|| None };
                     answer_unsure(&spoken, ask, Choice::Timeout, &front_now);
                 }
                 timed_out => {
@@ -1049,8 +1098,21 @@ fn run_loop<T: PadTransport + 'static>(
                     if let (Some(choice), Some(ask)) = (choice, pending.take_if(|ask| ask.unsure.is_some())) {
                         context.confirmation_pending = false;
                         arbiter.set_context(context);
-                        let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
+                        let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token, focus_name: &|| None };
                         answer_unsure(&spoken, ask, choice, &front_now);
+                        continue;
+                    }
+                    // "Which one?": each button runs what it names; any other cancels.
+                    if let Some(ask) = pending.take_if(|ask| !ask.options.is_empty()) {
+                        context.confirmation_pending = false;
+                        arbiter.set_context(context);
+                        let picked = usize::try_from(button.0).ok().and_then(|i| ask.options.into_iter().nth(i));
+                        shared.emit(EngineEvent::ConfirmEnd { approved: picked.is_some() });
+                        shared.emit(EngineEvent::VoiceOutcome { state: "clear".into(), label: String::new() });
+                        match picked {
+                            Some((action, label)) => run_voice_action(shared, jobs, &action, &label, &ask.heard),
+                            None => shared.emit(EngineEvent::VoiceCommand { heard: ask.heard, label: String::new(), outcome: "cancelled".into(), detail: "Cancelled.".into() }),
+                        }
                         continue;
                     }
                     // Any other question: button 1 runs it, button 2 cancels, anything else is ignored.
@@ -1151,7 +1213,8 @@ fn run_loop<T: PadTransport + 'static>(
                             heard.focus = again;
                         }
                     }
-                    let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token };
+                    let focus_name = || voice.focus_name();
+                    let spoken = SpokenContext { shared, settings: &settings, verified, jobs, watch_token, focus_name: &focus_name };
                     let installed = |name: &str| voice.app_installed(name);
                     let front = info.as_ref().map(|i| ForegroundContext::from(i).app_name).unwrap_or_default();
                     let mut snapshot = FrontSnapshot(info);

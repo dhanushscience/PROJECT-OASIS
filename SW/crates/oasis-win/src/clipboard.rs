@@ -11,7 +11,7 @@ use std::fmt;
 
 use windows_sys::Win32::Foundation::{GlobalFree, GetLastError, HANDLE};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    CloseClipboard, CountClipboardFormats, EmptyClipboard, EnumClipboardFormats, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
     OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows_sys::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock, GMEM_MOVEABLE};
@@ -159,6 +159,13 @@ fn set_dword_format(name: &str, value: u32) {
 pub fn sequence() -> u32 {
     // SAFETY: no preconditions.
     unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Whether nothing is copied, of any kind.
+#[allow(unsafe_code)]
+pub fn is_empty() -> bool {
+    // SAFETY: no preconditions.
+    unsafe { CountClipboardFormats() == 0 }
 }
 
 /// The text on the clipboard now, if it holds text. `None` when it holds something else (a

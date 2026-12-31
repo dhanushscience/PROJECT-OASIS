@@ -338,6 +338,7 @@ pub mod windows {
         let vad_model = paths.silero_vad_model();
 
         let focus_reader = oasis_win::uia::FieldReader::new();
+        let name_reader = oasis_win::uia::FieldReader::new();
         let ready_folder = model_folder.clone();
         let ready_secrets = DpapiSecretStore::new(paths.secrets_folder());
         let load_secrets = DpapiSecretStore::new(paths.secrets_folder());
@@ -387,6 +388,11 @@ pub mod windows {
                 Some(true) => oasis_core::voice::Focus::Editable,
                 Some(false) => oasis_core::voice::Focus::NotEditable,
                 None => oasis_core::voice::Focus::Unknown,
+            }),
+            focus_name: Box::new(move || {
+                let window = oasis_win::window::foreground_window()?;
+                let focused = name_reader.focus_chain(window, std::time::Duration::from_millis(250)).into_iter().next()?;
+                matches!(focused.control_type.as_str(), "ControlType.Edit" | "ControlType.ComboBox").then_some(focused.name)
             }),
             running_apps: Box::new(|| {
                 oasis_win::window::visible_windows()

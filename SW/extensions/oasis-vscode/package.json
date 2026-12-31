@@ -1,0 +1,16 @@
+{
+  "name": "oasis-vscode",
+  "displayName": "OASIS for VS Code",
+  "description": "Lets the OASIS desktop app run VS Code commands you say out loud.",
+  "version": "0.3.0",
+  "publisher": "oasis",
+  "license": "SEE LICENSE IN ../../../LICENSE",
+  "private": true,
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Other"],
+  "extensionKind": ["ui"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {},
+  "scripts": { "test": "node test/match.test.js" }
+}

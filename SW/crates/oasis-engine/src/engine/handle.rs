@@ -10,6 +10,9 @@ pub(super) type Emit = Arc<dyn Fn(EngineEvent) + Send + Sync>;
 pub(super) struct Shared {
     pub(super) stop: AtomicBool,
     pub(super) live: AtomicBool,
+    /// The screen scrolls until the user says stop. The mic listens meanwhile, as in live mode, but
+    /// only for that ([`oasis_core::voice::scroll`]).
+    pub(super) scrolling: AtomicBool,
     /// False if `profiles.json` failed its signature check and was not accepted.
     pub(super) integrity_ok: AtomicBool,
     /// The settings in force. The loop re-reads them when `generation` changes.
@@ -399,6 +402,7 @@ where
     let shared = Arc::new(Shared {
         stop: AtomicBool::new(false),
         live: AtomicBool::new(config.live && verified),
+        scrolling: AtomicBool::new(false),
         integrity_ok: AtomicBool::new(verified),
         keys_held: AtomicBool::new(config.hold_keys_at_start),
         status: Mutex::new(EngineStatus {

@@ -67,6 +67,30 @@ const TABLE: &[(&str, &[&str])] = &[
     ("delete the word", &["Ctrl+Backspace"]),
     ("delete last word", &["Ctrl+Backspace"]),
     ("delete the last word", &["Ctrl+Backspace"]),
+    ("delete previous word", &["Ctrl+Backspace"]),
+    ("delete the previous word", &["Ctrl+Backspace"]),
+    ("delete one word", &["Ctrl+Backspace"]),
+    ("delete a word", &["Ctrl+Backspace"]),
+    ("remove word", &["Ctrl+Backspace"]),
+    ("remove the word", &["Ctrl+Backspace"]),
+    ("remove last word", &["Ctrl+Backspace"]),
+    ("remove the last word", &["Ctrl+Backspace"]),
+    ("erase the last word", &["Ctrl+Backspace"]),
+    ("backspace word", &["Ctrl+Backspace"]),
+    ("backspace a word", &["Ctrl+Backspace"]),
+    ("backspace one word", &["Ctrl+Backspace"]),
+    ("backspace the word", &["Ctrl+Backspace"]),
+    ("backspace the last word", &["Ctrl+Backspace"]),
+    ("backspace for a word", &["Ctrl+Backspace"]),
+    ("backspace for one word", &["Ctrl+Backspace"]),
+    ("do backspace", &["Backspace"]),
+    ("do a backspace", &["Backspace"]),
+    ("do backspace for a word", &["Ctrl+Backspace"]),
+    ("do backspace for one word", &["Ctrl+Backspace"]),
+    ("do backspace for the word", &["Ctrl+Backspace"]),
+    ("do a backspace for a word", &["Ctrl+Backspace"]),
+    ("do backspace of a word", &["Ctrl+Backspace"]),
+    ("do backspace a word", &["Ctrl+Backspace"]),
     ("delete line", &["Home", "Shift+End", "Backspace"]),
     ("delete the line", &["Home", "Shift+End", "Backspace"]),
     ("delete this line", &["Home", "Shift+End", "Backspace"]),
@@ -77,6 +101,37 @@ const TABLE: &[(&str, &[&str])] = &[
     ("clear text", &["Ctrl+A", "Backspace"]),
     ("clear the text", &["Ctrl+A", "Backspace"]),
     ("clear this", &["Ctrl+A", "Backspace"]),
+    // "Clear what's there on the text" (owner 2026-12-31): the box the cursor is in.
+    ("clear what s there", &["Ctrl+A", "Backspace"]),
+    ("clear what s there on the text", &["Ctrl+A", "Backspace"]),
+    ("clear what s there in the text", &["Ctrl+A", "Backspace"]),
+    ("clear what s in the text", &["Ctrl+A", "Backspace"]),
+    ("clear what is there", &["Ctrl+A", "Backspace"]),
+    ("clear what is there on the text", &["Ctrl+A", "Backspace"]),
+    ("clear what is there in the text", &["Ctrl+A", "Backspace"]),
+    ("clear whats there", &["Ctrl+A", "Backspace"]),
+    ("clear whats there on the text", &["Ctrl+A", "Backspace"]),
+    ("clear what i typed", &["Ctrl+A", "Backspace"]),
+    ("clear what i wrote", &["Ctrl+A", "Backspace"]),
+    ("clear what is typed", &["Ctrl+A", "Backspace"]),
+    ("clear all the text", &["Ctrl+A", "Backspace"]),
+    ("clear all text", &["Ctrl+A", "Backspace"]),
+    ("clear this text", &["Ctrl+A", "Backspace"]),
+    ("clear that", &["Ctrl+A", "Backspace"]),
+    ("clear that text", &["Ctrl+A", "Backspace"]),
+    ("clear the box", &["Ctrl+A", "Backspace"]),
+    ("clear the text box", &["Ctrl+A", "Backspace"]),
+    ("clear the field", &["Ctrl+A", "Backspace"]),
+    ("clear the cursor", &["Ctrl+A", "Backspace"]),
+    ("clear cursor", &["Ctrl+A", "Backspace"]),
+    ("clear at the cursor", &["Ctrl+A", "Backspace"]),
+    ("clear the text at the cursor", &["Ctrl+A", "Backspace"]),
+    ("delete everything", &["Ctrl+A", "Backspace"]),
+    ("delete all the text", &["Ctrl+A", "Backspace"]),
+    ("remove all the text", &["Ctrl+A", "Backspace"]),
+    ("erase everything", &["Ctrl+A", "Backspace"]),
+    ("erase the text", &["Ctrl+A", "Backspace"]),
+    ("scratch that", &["Ctrl+A", "Backspace"]),
     // Move
     ("go to top", &["Ctrl+Home"]),
     ("go to the top", &["Ctrl+Home"]),
@@ -149,6 +204,15 @@ pub fn keys(normalized: &str) -> Option<&'static [&'static str]> {
     TABLE.iter().find(|(phrase, _)| *phrase == said).map(|(_, keys)| *keys)
 }
 
+/// "Paste and send", "paste it here and press enter": what was copied, then Enter. The whole phrase only.
+/// "Send" is also heard as "sign" or "sent" ("Paste and sign." typed "and sign", owner's log 2026-12-31).
+pub fn paste_and_send(said: &str) -> bool {
+    const SMALL: [&str; 22] = ["please", "ok", "okay", "now", "just", "it", "that", "this", "here", "there", "the", "and", "then", "what", "i", "have", "copied", "clipboard", "text", "message", "in", "oasis"];
+    let normal = super::text::normalize(said);
+    let words: Vec<&str> = normal.split_whitespace().filter(|w| !SMALL.contains(w)).collect();
+    matches!(words.as_slice(), ["paste" | "pasted", "send" | "sent" | "sand" | "sign" | "submit" | "enter"] | ["paste" | "pasted", "press" | "hit", "enter" | "send"])
+}
+
 /// The action for a phrase in the table, and its label: one `Shortcut`, or an automation of
 /// `Shortcut` steps when it takes more than one press.
 pub fn lookup(normalized: &str) -> Option<(ButtonAction, String)> {
@@ -162,4 +226,20 @@ pub fn lookup(normalized: &str) -> Option<(ButtonAction, String)> {
         },
     };
     Some((action, keys.join(", ")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paste_and_send_is_one_request_however_it_is_heard() {
+        for said in ["Paste and send.", "Paste, and send", "paste and send it", "Paste it here and press enter.", "Paste and sign.", "paste what I have copied and send it", "please paste that and then hit enter"] {
+            assert!(paste_and_send(said), "{said}");
+            assert_eq!(crate::voice::split::split_requests(said).len(), 1, "{said}");
+        }
+        for said in ["Paste.", "Send it.", "paste and send it to Dhanush", "send and paste", "paste the sign in the document", "I will paste and send it later"] {
+            assert!(!paste_and_send(said), "{said}");
+        }
+    }
 }

@@ -25,6 +25,7 @@ Re-exports in `mod.rs`: `build_lexicon`, `LabeledAction`, `LexiconEntry`, `Lexic
 | `reminders.rs` | `plan`, `LocalTime`, `describe`, `spoken`, `clock_text`, `flat` (alarm / timer / reminder / cancel) |
 | `system.rs` | `plan` (lock, theme), `radio`, `brightness` |
 | `volume.rs` | `plan` (volume phrases as media-key `Automation`) |
+| [`vscode/`](vscode/README.md) | `is_vscode`, `find`, `action`: what `commands.txt` lists ("open folder", "go to line 12", "push", …), only while VS Code is in front |
 | `spotify.rs` | `Phrase`, `parse`, `QueryKind`, `classify_query`, `pick_track`, `pick_playlist`, `pick_album_or_artist`, `pick_device`, `seek_ms` |
 | `window_cmd.rs` | `plan` (`WindowCommand`, `WindowSplit`, `WindowLayout`), `Arrangement`, `arrangements` |
 | `decide.rs` | `decide`, `Facts`, `Decision` (`PasteFragment`, `Type`, `Report`, `Run`, `Ask`, `NoMatch`), `Decided` (decision plus notes), `launch_target_exists`: the whole pure type-or-run decision for one phrase. The engine gathers the `Facts` (text field, settings, which apps exist) and carries out the `Decision`; every message and log line is chosen here |

@@ -36,6 +36,11 @@ kinds! {
     RunScript, AutoHotkey, MouseClick, PasteText, OpenSettings, JoinMeeting, QuickLaunch, LockPc,
     Chime, PlaySound, Radio, Brightness, Volume, Theme, Delay, Automation, Reminder, CancelReminders,
     SpotifyPlay, SpotifyControl,
+    /// Commands run inside VS Code by the OASIS extension; the value is a JSON list of `{id, args}`.
+    /// Only spoken commands make it (`voice/command/vscode`).
+    EditorCommand,
+    /// Scroll until told to stop: `up`, `down`, `faster`, `slower` or `stop` (`voice/scroll`).
+    Scroll,
     /// Removed step kind; an old file's step is skipped, not failed.
     WaitRelease,
     /// Named only so the safety check can refuse them; nothing runs them.

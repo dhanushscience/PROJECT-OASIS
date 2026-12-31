@@ -19,6 +19,7 @@ pub mod foreground;
 pub mod input;
 pub mod key_buttons;
 pub mod pc_check;
+pub mod scroll;
 pub mod startup;
 pub mod window_commands;
 

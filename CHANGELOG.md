@@ -6,6 +6,14 @@ All notable changes to OASIS. The format follows [Keep a Changelog](https://keep
 
 - Goals and errands work with current Claude models again: OASIS no longer sends settings that Anthropic refuses.
 - Goals show their plan before the first action, look only as far as needed, and end with a clearer answer.
+- VS Code by voice, with the OASIS extension (`SW/extensions/oasis-vscode`): files, folders, terminal, git, chat and more. A phrase that is not listed is matched to the commands VS Code has at that moment; when several fit, OASIS asks "Which one?".
+- "Search for total" in VS Code searches the open file instead of Google, also by sound. "Search everywhere for …" searches the project, and "search Google for …" still opens the web.
+- "Go to the Claude Code chat" and "go to Codex" open those panels.
+- Start with "don't type" to have something done instead of typed: "don't type, open the terminal".
+- "Keep scrolling until I say stop" scrolls on, faster or slower, until you say stop.
+- "Paste and send" pastes what you copied and presses Enter, in any app.
+- WhatsApp: "reply to the message starting with …" answers that message and asks before sending.
+- "Clear the text" and "delete a word" work by voice. Words said into a search box get no full stop.
 
 ## [0.3.5]
 

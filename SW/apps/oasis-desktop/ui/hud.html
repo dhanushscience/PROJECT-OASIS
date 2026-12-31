@@ -269,6 +269,7 @@
   .k i svg .on, #choices svg .on { fill: currentColor; }
   #choices .ch { display: inline-flex; align-items: center; gap: 6px; }
   #choices .ch + .ch { margin-left: 14px; }
+  #choices .w { max-width: 200px; overflow: hidden; text-overflow: ellipsis; }
   @media (prefers-reduced-motion: reduce) {
     #out, #out * { animation: none !important; }
     .g-ok .tick { stroke-dashoffset: 0; } .g-ok .pulse { opacity: 0; }
@@ -495,7 +496,7 @@
       showOutcome('not_sure', null);
       document.getElementById('choices').replaceChildren(...e.choices.map((c, i) => {
         const ch = Object.assign(document.createElement('span'), { className: 'ch' });
-        ch.append(keyGlyph(i), c);
+        ch.append(keyGlyph(i), Object.assign(document.createElement('span'), { className: 'w', textContent: c }));
         return ch;
       }));
       return;

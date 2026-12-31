@@ -96,7 +96,9 @@ pub fn step_tier(kind: &str, value: &str) -> SafetyTier {
     if k == ActionKind::Radio && matches!(value, "wifi|off" | "bluetooth|off" | "airplane|on") {
         return SafetyTier::Caution;
     }
-    if k == ActionKind::LockPc {
+    // The spoken VS Code commands decide for themselves what asks (`vscode/commands.txt`); one that
+    // comes any other way always asks.
+    if k == ActionKind::LockPc || k == ActionKind::EditorCommand {
         return SafetyTier::Caution;
     }
     // Every close asks first (owner rule 2026-11-13, replaces W8's "one window does not ask").

@@ -134,6 +134,10 @@ impl ActionBackend for Recorder {
         self.0.lock().unwrap().push(format!("window {kind} {value}"));
         true
     }
+    fn scroll(&mut self, how: oasis_core::voice::scroll::Scroll) -> bool {
+        self.0.lock().unwrap().push(format!("scroll {}", how.word()));
+        true
+    }
     fn run_script(&mut self, _: &str) {}
     fn mouse_click(&mut self, _: MouseClick) -> bool {
         true
@@ -1192,12 +1196,18 @@ impl VoiceMic for FakeMic {
     }
 }
 
-struct FakeStt(Arc<Mutex<u32>>, String);
+/// The calls counted, what each recording says, and the recordings heard so far.
+struct FakeStt(Arc<Mutex<u32>>, String, usize);
 
 impl SttEngine for FakeStt {
-    fn transcribe(&mut self, _: &AudioClip) -> Result<String, ModelError> {
+    fn transcribe(&mut self, clip: &AudioClip) -> Result<String, ModelError> {
         *self.0.lock().unwrap() += 1;
-        Ok(self.1.clone())
+        // "first|then": what each recording says, the last one from then on. The silence decoded to
+        // wake the model is no recording.
+        let said: Vec<&str> = self.1.split('|').collect();
+        let line = said[self.2.min(said.len() - 1)].to_string();
+        self.2 += usize::from(clip.samples.iter().any(|s| *s != 0.0));
+        Ok(line)
     }
 }
 
@@ -1234,9 +1244,10 @@ fn start_voiced(name: &str, live: bool, enabled: bool, heard_ms: usize, says: &s
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| {
             *loads_for.lock().unwrap() += 1;
-            Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))
+            Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone(), 0)))
         }),
         editable_focus: Box::new(|| Focus::Editable),
+        focus_name: Box::new(|| None),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1304,7 +1315,8 @@ fn the_pill_shows_before_the_focus_is_asked() {
         fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic), 1500))),
         model_ready: Box::new(|_| true),
-        load_stt: Box::new(|_| Ok(Box::new(FakeStt(Arc::new(Mutex::new(0)), "Hello world.".into())))),
+        load_stt: Box::new(|_| Ok(Box::new(FakeStt(Arc::new(Mutex::new(0)), "Hello world.".into(), 0)))),
+        focus_name: Box::new(|| None),
         editable_focus: Box::new(move || {
             let list = seen.lock().unwrap().clone().expect("the engine is up");
             let shown = list.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::Voice { phase } if phase == "listening"));
@@ -1464,8 +1476,9 @@ fn a_video_playing_in_the_browser_is_paused_while_talking_and_resumed_after() {
         fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
-        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Next.".into())))),
+        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Next.".into(), 0)))),
         editable_focus: Box::new(|| Focus::Editable),
+        focus_name: Box::new(|| None),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1502,6 +1515,11 @@ fn command_profiles(extra: &str) -> String {
 }
 
 fn start_commands(name: &str, live: bool, extra: &str, says: &str) -> Voiced {
+    start_commands_in(name, live, extra, says, None)
+}
+
+/// The same with the focus in a text box of this name.
+fn start_commands_in(name: &str, live: bool, extra: &str, says: &str, focus_name: Option<&'static str>) -> Voiced {
     let mic = Arc::new(Mutex::new(MicLog::default()));
     let stt_calls = Arc::new(Mutex::new(0));
     let loads = Arc::new(Mutex::new(0));
@@ -1517,9 +1535,10 @@ fn start_commands(name: &str, live: bool, extra: &str, says: &str) -> Voiced {
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| {
             *loads_for.lock().unwrap() += 1;
-            Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))
+            Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone(), 0)))
         }),
         editable_focus: Box::new(|| Focus::Editable),
+        focus_name: Box::new(move || focus_name.map(str::to_string)),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1568,6 +1587,256 @@ fn a_spoken_open_launches_the_app_when_routine_commands_may_run() {
     let v = start_commands("cmd-open", true, COMMAND_MODE, "Open VS Code.");
     hold_to_talk(&v.h);
     assert_eq!(v.h.expect_actions(1), ["app code"]);
+}
+
+/// A pretend OASIS extension in VS Code: answers each request with `answer`, and keeps what it got.
+fn pretend_vscode(paths: &OasisPaths, answer: &'static str) -> Arc<Mutex<Vec<String>>> {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let folder = paths.app_data_root.join("vscode");
+    std::fs::create_dir_all(&folder).unwrap();
+    // A window that crashed left its file behind, and it was the last in front.
+    let dead = free_port();
+    std::fs::write(folder.join("1.json"), format!(r#"{{"port":{dead},"token":"old","focusedAt":9}}"#)).unwrap();
+    std::fs::write(folder.join("2.json"), format!(r#"{{"port":{},"token":"t0","focusedAt":5}}"#, listener.local_addr().unwrap().port())).unwrap();
+    let got = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&got);
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let mut line = String::new();
+            let mut reader = std::io::BufReader::new(stream);
+            // Only looking whether it is there sends nothing.
+            if reader.read_line(&mut line).is_ok_and(|n| n > 0) {
+                log.lock().unwrap().push(line.trim().to_string());
+                let _ = writeln!(reader.get_mut(), "{answer}");
+            }
+        }
+    });
+    got
+}
+
+/// `voice/command/vscode`: with VS Code in front and the caret in a text box of it.
+fn in_vscode(name: &str, live: bool, answer: Option<&'static str>, says: &str) -> (Voiced, Arc<Mutex<Vec<String>>>) {
+    let v = start_commands(name, live, "\"IntentApprovalMode\": 0", says);
+    let got = answer.map(|a| pretend_vscode(&v.h.paths, a)).unwrap_or_default();
+    *v.h.foreground.0.lock().unwrap() = ("code".into(), "main.rs - app - Visual Studio Code".into(), String::new(), String::new());
+    thread::sleep(Duration::from_millis(300)); // the front thread looks every 100 ms
+    hold_to_talk(&v.h);
+    (v, got)
+}
+
+const OK: Option<&str> = Some(r#"{"ok":true}"#);
+
+#[test]
+fn a_vs_code_command_runs_inside_vs_code_and_is_not_typed() {
+    let (v, got) = in_vscode("vscode-run", true, OK, "Go to the cloud code chat.");
+    v.h.wait(|_| !got.lock().unwrap().is_empty(), "VS Code to be asked");
+    let sent: serde_json::Value = serde_json::from_str(&got.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent, serde_json::json!({"token": "t0", "steps": [{"id": "claude-vscode.focus", "args": "keyboardOnly"}]}));
+    assert_eq!(commands(&v.h), [("Go to claude code chat".to_string(), "ran".to_string())]);
+    assert!(v.h.actions().is_empty(), "nothing is typed or pressed: {:?}", v.h.actions());
+}
+
+#[test]
+fn a_search_said_in_vs_code_searches_the_file_not_google() {
+    let (v, got) = in_vscode("vscode-search", true, OK, "Search for the word right.");
+    v.h.wait(|_| !got.lock().unwrap().is_empty(), "VS Code to be asked");
+    let sent: serde_json::Value = serde_json::from_str(&got.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent["steps"], serde_json::json!([{"id": "oasis.find", "args": {"text": "right"}}]));
+    assert!(v.h.actions().is_empty(), "no web page opens: {:?}", v.h.actions());
+}
+
+#[test]
+fn a_word_for_the_find_box_is_typed_bare_and_in_place_of_the_last() {
+    let v = start_commands_in("vscode-find-box", true, "\"IntentApprovalMode\": 0", "Job.", Some("Find"));
+    *v.h.foreground.0.lock().unwrap() = ("code".into(), "main.rs - app - Visual Studio Code".into(), String::new(), String::new());
+    thread::sleep(Duration::from_millis(300));
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(2), ["shortcut [Ctrl, Char('A')]", "paste job"]);
+    // Another program's search box: bare too, but what is there stays.
+    let v = start_commands_in("whatsapp-search-box", true, "\"IntentApprovalMode\": 0", "Maria.", Some("Search or start a new chat"));
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(1), ["paste maria"]);
+}
+
+#[test]
+fn dont_type_is_a_thing_to_do_and_never_typed() {
+    let v = start_commands("task-open", true, COMMAND_MODE, "Don't type, open VS Code.");
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(1), ["app code"]);
+    // The cursor is in a text box and nothing knows the words: still not typed, and it is said.
+    let v = start_commands("task-unknown", true, "\"IntentApprovalMode\": 0", "Don't type the weather is lovely in the hills today.");
+    hold_to_talk(&v.h);
+    v.h.wait(|h| commands(h).iter().any(|(_, outcome)| outcome == "no_match"), "to be told");
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+    let (v, got) = in_vscode("task-vscode", true, OK, "Do not type, go to Claude Code.");
+    v.h.wait(|_| !got.lock().unwrap().is_empty(), "VS Code to be asked");
+    assert!(v.h.actions().is_empty(), "{:?}", v.h.actions());
+}
+
+#[test]
+fn a_folder_said_by_name_is_opened_in_vs_code() {
+    let (v, got) = in_vscode("vscode-folder", true, OK, "Open OSS Win folder.");
+    v.h.wait(|_| !got.lock().unwrap().is_empty(), "VS Code to be asked");
+    let sent: serde_json::Value = serde_json::from_str(&got.lock().unwrap()[0]).unwrap();
+    assert_eq!(sent["steps"], serde_json::json!([{"id": "oasis.openFolder", "args": {"name": "OSS Win"}}]));
+}
+
+#[test]
+fn a_vs_code_command_that_loses_work_asks_every_time() {
+    let (v, got) = in_vscode("vscode-ask", true, OK, "Discard all my changes.");
+    wait_for_command(&v.h);
+    assert_eq!(commands(&v.h), [("Discard all changes".to_string(), "asking".to_string())]);
+    assert!(got.lock().unwrap().is_empty(), "nothing before the answer");
+    press(&v.h, 0);
+    v.h.wait(|_| !got.lock().unwrap().is_empty(), "VS Code to be asked");
+    assert!(got.lock().unwrap()[0].contains("git.cleanAll"));
+}
+
+#[test]
+fn what_vs_code_could_not_do_is_told() {
+    let (v, _got) = in_vscode("vscode-fail", true, Some(r#"{"ok":false,"error":"no file is open"}"#), "Go to line 12.");
+    v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::ActionFailed { reason, .. } if reason.contains("no file is open"))), "the reason");
+}
+
+#[test]
+fn without_the_extension_vs_code_gets_the_shortcut_or_the_user_is_told() {
+    let (v, _) = in_vscode("vscode-keys", true, None, "Open folder.");
+    assert_eq!(v.h.expect_actions(2), ["shortcut [Ctrl, Char('K')]", "shortcut [Ctrl, Char('O')]"]);
+    let (v, _) = in_vscode("vscode-none", true, None, "Stage everything.");
+    wait_for_command(&v.h);
+    assert_eq!(commands(&v.h), [("Stage everything".to_string(), "no_match".to_string())]);
+    assert!(v.h.actions().is_empty(), "not typed: {:?}", v.h.actions());
+}
+
+#[test]
+fn vs_code_phrases_do_nothing_special_elsewhere_and_only_show_in_preview() {
+    let v = start_commands("vscode-other", true, "\"IntentApprovalMode\": 0", "Open folder."); // Notepad is in front, the caret in its text
+    let got = pretend_vscode(&v.h.paths, r#"{"ok":true}"#);
+    hold_to_talk(&v.h);
+    v.h.wait(|h| !h.actions().is_empty() || !commands(h).is_empty(), "the phrase to be handled");
+    assert!(got.lock().unwrap().is_empty() && !v.h.actions().iter().any(|a| a.starts_with("shortcut")), "{:?}", v.h.actions());
+    let (v, got) = in_vscode("vscode-preview", false, OK, "New file.");
+    wait_for_command(&v.h);
+    assert_eq!(commands(&v.h), [("New file".to_string(), "preview".to_string())]);
+    assert!(v.h.actions().is_empty() && got.lock().unwrap().is_empty());
+}
+
+/// Two commands as VS Code lists them; the pretend window gives this answer to everything.
+const LISTED: Option<&str> = Some(r#"{"ok":true,"commands":[["extension.liveServer.goOnline","Live Server: Open with Live Server"],["timeline.focus",""],["timeline.open",""]]}"#);
+
+/// The commands VS Code was asked to run (asking for the list is not one).
+fn ran_in_vscode(got: &Mutex<Vec<String>>) -> Vec<String> {
+    let sent = got.lock().unwrap();
+    sent.iter().filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok()?["steps"][0]["id"].as_str().map(str::to_string)).collect()
+}
+
+#[test]
+fn a_command_an_extension_adds_runs_without_being_listed() {
+    let (v, got) = in_vscode("vscode-live", true, LISTED, "Open with Live Server.");
+    v.h.wait(|_| !ran_in_vscode(&got).is_empty(), "VS Code to be asked");
+    assert_eq!(ran_in_vscode(&got), ["extension.liveServer.goOnline"]);
+    assert!(v.h.actions().is_empty(), "nothing is typed: {:?}", v.h.actions());
+}
+
+#[test]
+fn two_commands_as_good_are_asked_about_and_a_button_or_a_word_picks() {
+    let choices = |h: &Harness| h.events.lock().unwrap().iter().rev().find_map(|e| match e {
+        EngineEvent::Confirm { choices, .. } => Some(choices.clone()),
+        _ => None,
+    });
+    for (name, says, button, runs) in [
+        ("vscode-which", "Open the timeline.", Some(1), Some(1)),
+        ("vscode-which-said", "Open the timeline.|The second one.", None, Some(1)),
+        ("vscode-which-no", "Open the timeline.|Cancel.", None, None),
+        ("vscode-which-button3", "Open the timeline.", Some(2), None),
+    ] {
+        let (v, got) = in_vscode(name, true, LISTED, says);
+        v.h.wait(|h| choices(h).is_some(), "the question");
+        let shown = choices(&v.h).unwrap();
+        assert_eq!((shown.len(), shown[2].as_str()), (3, "Cancel"), "{shown:?}");
+        assert!(ran_in_vscode(&got).is_empty(), "nothing before the answer");
+        thread::sleep(Duration::from_millis(300));
+        match button {
+            Some(b) => press(&v.h, b),
+            None => hold_to_talk(&v.h),
+        }
+        v.h.wait(|h| h.events.lock().unwrap().iter().any(|e| matches!(e, EngineEvent::ConfirmEnd { .. })), "the answer");
+        if let Some(i) = runs {
+            v.h.wait(|_| !ran_in_vscode(&got).is_empty(), "VS Code to be asked");
+            let id = if shown[i].contains("Focus") { "timeline.focus" } else { "timeline.open" };
+            assert_eq!(ran_in_vscode(&got), [id], "{name}");
+        } else {
+            thread::sleep(Duration::from_millis(300));
+            assert!(ran_in_vscode(&got).is_empty(), "{name}");
+        }
+        assert!(v.h.actions().is_empty(), "{name}: {:?}", v.h.actions());
+    }
+}
+
+/// Owner 2026-12-31: "Paste and send." was heard "Paste and sign." and typed "and sign".
+#[test]
+fn paste_and_send_pastes_what_is_copied_and_presses_enter() {
+    let v = start_commands("paste-send", true, "\"IntentApprovalMode\": 0", "Paste and sign.");
+    hold_to_talk(&v.h);
+    if oasis_win::clipboard::is_empty() {
+        wait_for_command(&v.h);
+        assert!(v.h.actions().is_empty(), "nothing copied: no Enter either");
+    } else {
+        assert_eq!(v.h.expect_actions(2), ["shortcut [Ctrl, Char('V')]", "shortcut [Enter]"]);
+    }
+}
+
+/// Every line of `commands.txt`, as it is sent: its input must be JSON.
+#[test]
+fn every_vs_code_command_is_sent_as_json() {
+    use oasis_core::voice::command::vscode;
+    let list = include_str!("../../oasis-core/src/voice/command/vscode/commands.txt");
+    for line in list.lines().filter(|l| !l.starts_with('#') && l.contains(" -> ")) {
+        let phrase = line.split(" -> ").next().unwrap().split(" / ").next().unwrap();
+        let said = phrase.replace("<n>", "12").replace("<m>", "20").replace("<text>", "say \"hi\"").replace("<words2>", "sum").replace("<find>", "total").replace("<words>", "total")
+            .replace("<file>", "main.c").replace("<symbol>", "init").replace("<name>", "src");
+        let hit = vscode::find(&said, false).unwrap_or_else(|| panic!("{said}"));
+        let Some(action) = vscode::action(&hit, &said, true) else { continue };
+        let single = std::iter::once((action.kind.clone(), action.value.clone()));
+        for (_, value) in single.chain(action.steps.iter().map(|s| (s.kind.clone(), s.value.clone()))).filter(|(kind, _)| kind == "EditorCommand") {
+            let steps: Vec<serde_json::Value> = serde_json::from_str(&value).unwrap_or_else(|e| panic!("{line}: {e}"));
+            assert!(steps.iter().all(|s| s["id"].is_string()) && !value.contains('<'), "{line}");
+        }
+    }
+}
+
+/// Owner 2026-12-31: "keep scrolling until I tell you to stop", hearing "stop" with no button held.
+#[test]
+fn scrolling_goes_on_and_the_mic_listens_until_stop() {
+    let v = start_commands("scroll", true, COMMAND_MODE, "Keep scrolling until I tell you to stop.|Open VS Code.|Stop.");
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(1), ["scroll down"], "it scrolls, and nothing is typed");
+    v.h.wait(|_| v.mic.lock().unwrap().started == 2 && v.mic.lock().unwrap().running, "the mic to open again by itself");
+    // The pretend mic has no pauses to cut at, so the talk button ends each phrase. Another command
+    // said with the button runs, and the scrolling goes on.
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(2), ["scroll down", "app code"]);
+    v.h.wait(|_| v.mic.lock().unwrap().started == 3 && v.mic.lock().unwrap().running, "the mic to open once more");
+    hold_to_talk(&v.h);
+    assert_eq!(v.h.expect_actions(3), ["scroll down", "app code", "scroll stop"]);
+    v.h.wait(|_| !v.mic.lock().unwrap().running, "the mic to close");
+    let opened = v.mic.lock().unwrap().started;
+    thread::sleep(Duration::from_millis(600));
+    assert_eq!(v.mic.lock().unwrap().started, opened, "it does not listen any more");
+}
+
+#[test]
+fn clearing_and_backspacing_a_word_are_keys_also_while_typing() {
+    for (name, says, keys) in [
+        ("clear-there", "Clear what's there on the text.", vec!["shortcut [Ctrl, Char('A')]", "shortcut [Backspace]"]),
+        ("clear-cursor", "Clear the cursor.", vec!["shortcut [Ctrl, Char('A')]", "shortcut [Backspace]"]),
+        ("back-word", "Do backspace for a word.", vec!["shortcut [Ctrl, Backspace]"]),
+    ] {
+        let v = start_commands(name, true, "\"IntentApprovalMode\": 0", says);
+        hold_to_talk(&v.h);
+        assert_eq!(v.h.expect_actions(keys.len()), keys, "{says}");
+    }
 }
 
 /// The timing log says when a spoken command's action started, counted from the release (the wait
@@ -1715,8 +1984,9 @@ fn a_command_does_not_run_when_the_settings_signature_is_bad() {
         fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
-        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Mute.".into())))),
+        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), "Mute.".into(), 0)))),
         editable_focus: Box::new(|| Focus::NotEditable),
+        focus_name: Box::new(|| None),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -1955,8 +2225,9 @@ fn start_gate_probe(name: &str, profiles: &str, probe: Box<dyn Fn() -> Focus + S
         fast_log: std::path::PathBuf::new(),
         make_mic: Box::new(move |_| Box::new(FakeMic(Arc::clone(&mic_for), 1500))),
         model_ready: Box::new(|_| true),
-        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone())))),
+        load_stt: Box::new(move |_| Ok(Box::new(FakeStt(Arc::clone(&calls_for), says.clone(), 0)))),
         editable_focus: probe,
+        focus_name: Box::new(|| None),
         running_apps: Box::new(move || running.clone()),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),
@@ -2400,6 +2671,7 @@ fn start_talking(name: &str, pause_ms: usize, pieces: &Arc<Mutex<Vec<usize>>>, s
         model_ready: Box::new(|_| true),
         load_stt: Box::new(move |_| Ok(Box::new(PieceStt(Arc::clone(&for_stt), script.clone())))),
         editable_focus: Box::new(|| Focus::Editable),
+        focus_name: Box::new(|| None),
         running_apps: Box::new(Vec::new),
         app_installed: Box::new(pretend_installed),
         on_screen: std::sync::Arc::new(Vec::new),

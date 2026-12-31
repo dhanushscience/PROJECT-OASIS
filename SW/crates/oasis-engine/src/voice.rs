@@ -70,6 +70,9 @@ pub struct VoiceParts {
     /// Whether keyboard focus is in a text field of another program (the target for dictation).
     /// Asked once when a recording starts, on the engine's front thread (the loop does not wait).
     pub editable_focus: Box<dyn Fn() -> Focus + Send>,
+    /// The name of the text box that has the keyboard focus ("Find"), so words for a search box are
+    /// typed bare. Asked only when words are about to be typed.
+    pub focus_name: Box<dyn Fn() -> Option<String> + Send>,
     /// The programs running now, for "open <a running app>" and "switch to …".
     pub running_apps: Box<dyn Fn() -> Vec<RunningApp> + Send>,
     /// Whether a name is a program really on this PC, for a spoken "open X" (`app_discovery::is_installed`).
@@ -753,6 +756,11 @@ impl Voice {
     pub fn on_screen(&self) -> Vec<oasis_core::voice::command::on_screen::ScreenItem> {
         let read = self.screen.lock().unwrap_or_else(|e| e.into_inner()).clone();
         read.unwrap_or_else(|| (self.parts.on_screen)())
+    }
+
+    /// The name of the text box that has the focus.
+    pub fn focus_name(&self) -> Option<String> {
+        (self.parts.focus_name)()
     }
 
     /// Installed app names already known, for "did you mean …?".
@@ -1523,6 +1531,7 @@ mod tests {
             model_ready: Box::new(|_| true),
             load_stt: Box::new(move |_| Ok(stt())),
             editable_focus: Box::new(|| Focus::NotEditable),
+            focus_name: Box::new(|| None),
             running_apps: Box::new(Vec::new),
             app_installed: Box::new(|_| true),
             on_screen: Arc::new(Vec::new),

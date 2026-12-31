@@ -182,6 +182,22 @@ impl ActionBackend for JoinAware<'_> {
             }
         }
     }
+    fn editor_command(&mut self, value: &str) -> bool {
+        match crate::vscode_link::run(&self.shared.paths, value) {
+            Ok(()) => true,
+            Err(why) => {
+                self.problem = Some(why);
+                false
+            }
+        }
+    }
+    fn scroll(&mut self, how: oasis_core::voice::scroll::Scroll) -> bool {
+        let ok = self.inner.scroll(how);
+        if !ok {
+            self.shared.scrolling.store(false, Ordering::SeqCst);
+        }
+        ok
+    }
     fn close_app(&mut self, process: &str) -> bool {
         self.inner.close_app(process)
     }
