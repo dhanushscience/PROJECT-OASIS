@@ -11,6 +11,7 @@ Read those as references to the private notes.
 
 | Question | Read |
 |---|---|
+| The app in two pictures: its parts, and what happens to a spoken phrase | [`images/oasis-architecture.png`](images/oasis-architecture.png), [`images/oasis-voice-journey.png`](images/oasis-voice-journey.png) |
 | What is in the app and where | [`../README.md`](../README.md) |
 | Which crate owns what, and the layer rules | [`../crates/README.md`](../crates/README.md) |
 | How the pad and voice pipelines run | [`../crates/oasis-engine/README.md`](../crates/oasis-engine/README.md), [`../crates/oasis-core/README.md`](../crates/oasis-core/README.md) |

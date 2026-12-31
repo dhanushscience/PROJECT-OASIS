@@ -14,6 +14,8 @@ pub(super) struct Pending {
     pub(super) mic: Option<String>,
     /// A "not sure" question (three choices) instead of run / cancel.
     pub(super) unsure: Option<Unsure>,
+    /// "Which one?": the action and name behind each button; empty for any other question.
+    pub(super) options: Vec<(ButtonAction, String)>,
 }
 
 /// What a "not sure" question keeps for its answer (`docs/VOICE_INTENT.md` §4.2).
@@ -35,6 +37,14 @@ impl Pending {
 
     /// The words on the three buttons; empty for any other question.
     pub(super) fn choice_labels(&self) -> Vec<String> {
+        if !self.options.is_empty() {
+            let mut labels: Vec<String> = self.options.iter().map(|(_, name)| name.clone()).collect();
+            // A button left over cancels; with none, saying nothing does.
+            if labels.len() < 3 {
+                labels.push("Cancel".into());
+            }
+            return labels;
+        }
         self.choices().map_or_else(Vec::new, |c| c.iter().map(|c| c.label(&self.label)).collect())
     }
 }
@@ -45,13 +55,16 @@ pub(super) const MIC_OFFER_TIMEOUT: Duration = Duration::from_secs(12);
 /// How long an unanswered question stays on the pad.
 pub(super) const CONFIRM_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// How long "which one?" waits; the pill that shows it goes after 15 s (`hud.rs`).
+const WHICH_TIMEOUT: Duration = Duration::from_secs(14);
+
 /// How long the "not sure" question waits; then it cancels and the words go to the clipboard (§9 Q4).
 pub(super) const NOT_SURE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A "not sure" question: `action` / `label` is the command that came close (default: nothing matched).
 fn not_sure(action: ButtonAction, label: String, heard: Heard, window: Option<ForegroundInfo>, evidence: Option<Evidence>, now: Instant) -> Pending {
     let question = if action.kind.is_empty() { "Didn't understand that as a command.".to_string() } else { format!("Did you mean “{label}”?") };
-    let mut ask = Pending { steps: steps_of(&action), action, summary: String::new(), heard: heard.text.clone(), label, until: now.plus(NOT_SURE_TIMEOUT), mic: None, unsure: None };
+    let mut ask = Pending { steps: steps_of(&action), action, summary: String::new(), heard: heard.text.clone(), label, until: now.plus(NOT_SURE_TIMEOUT), mic: None, unsure: None, options: Vec::new() };
     ask.unsure = Some(Unsure { heard, window, evidence });
     let keys: Vec<String> = ask.choice_labels().iter().enumerate().map(|(i, l)| format!("Button {}: {l}", i + 1)).collect();
     ask.summary = format!("{question}  {}", keys.join(" · "));
@@ -108,6 +121,8 @@ pub(super) struct SpokenContext<'a> {
     pub(super) verified: bool,
     pub(super) jobs: &'a Jobs,
     pub(super) watch_token: &'a str,
+    /// The name of the text box that has the focus.
+    pub(super) focus_name: &'a dyn Fn() -> Option<String>,
 }
 
 /// The last phrase heard, for "start the goal" said after the task.
@@ -119,6 +134,8 @@ thread_local! {
     // shortcut: a phrase that only asked leaves it set, so the Run answer is timed from that phrase; fine for a log number.
     static SAID_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
 }
+/// More words than this in a search box are typed as anywhere else.
+const MAX_SEARCH_WORDS: usize = 8;
 const LAST_SAID_FOR: std::time::Duration = std::time::Duration::from_secs(120);
 
 /// Something was said. `decide` (`docs/VOICE_DECISIONS.md` V3, V4) says whether it is typed, run,
@@ -133,13 +150,28 @@ pub(super) fn handle_heard(
     installed: &dyn Fn(&str) -> bool,
     on_screen: &dyn Fn() -> Vec<oasis_core::voice::command::on_screen::ScreenItem>,
     app_names: &dyn Fn() -> Vec<String>,
-    heard: Heard,
+    mut heard: Heard,
     now: Instant,
 ) -> Option<Pending> {
     SAID_AT.set(heard.timing.released.or(heard.timing.handed));
+    // "Don't type, …" (owner 2026-12-31): a thing to do, wherever the cursor is; never typed.
+    let task = oasis_core::voice::lane::task_only(&heard.text);
+    let is_task = task.is_some();
+    if let Some(rest) = task {
+        if rest.is_empty() {
+            ctx.shared.emit(EngineEvent::Note { text: "Nothing was typed. Say what to do after “don't type”.".into() });
+            return None;
+        }
+        (heard.text, heard.dictate, heard.focus) = (rest, false, Focus::NotEditable);
+    }
     // "Start live mode" / "stop live mode" (owner 2026-12-20, L7): the switch in Settings › Screen control.
     if let Some(on) = oasis_core::voice::lane::live_switch(&heard.text) {
         switch_live(ctx, &heard.text, on);
+        return None;
+    }
+    // "Keep scrolling until I say stop", and while it does: stop, faster, slower.
+    if let Some(how) = oasis_core::voice::scroll::said(&heard.text, ctx.shared.scrolling.load(Ordering::SeqCst)) {
+        steer_scroll(ctx.shared, ctx.jobs, how, &heard.text, ctx.verified);
         return None;
     }
     let in_text_field = heard.in_text_field();
@@ -158,6 +190,23 @@ pub(super) fn handle_heard(
             ctx.shared.emit(EngineEvent::GoalStep { text: String::new(), state: "done".into() });
         }
         return None;
+    }
+    // "Paste and send", in any app: Ctrl+V, then Enter.
+    if oasis_core::voice::command::edit::paste_and_send(&heard.text) {
+        return paste_and_send(ctx, heard.text, now);
+    }
+    // VS Code in front: its own commands (`voice/command/vscode/commands.txt`), before anything that
+    // could take "agent mode" for a goal or look for a button called "folder".
+    if foreground.current().is_ok_and(|f| oasis_core::voice::command::vscode::is_vscode(&f.process)) {
+        if let Some(hit) = oasis_core::voice::command::vscode::find(&heard.text, in_text_field) {
+            let connected = crate::vscode_link::connected(&ctx.shared.paths);
+            // A phrase with the user's own words in it may still be done by reading the screen.
+            if connected || !hit.filled {
+                return vscode_command(ctx, hit, heard.text, connected, now);
+            }
+        } else if let Some(done) = vscode_live(ctx, &heard.text, in_text_field, foreground, app_names, now) {
+            return done;
+        }
     }
     // "Achieve …", "goal …", "start the goal": always a goal for the bigger model.
     if let Some(mut goal) = oasis_core::voice::planner::said_goal(&heard.text) {
@@ -226,7 +275,7 @@ pub(super) fn handle_heard(
             Some(crate::screen_control::Outcome::Ask { action, label, summary }) => {
                 ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: label.clone(), outcome: "asking".into(), detail: summary.clone() });
                 // No steps: approving must not trust a screen position for later commands.
-                return Some(Pending { action, steps: Vec::new(), summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
+                return Some(Pending { action, steps: Vec::new(), summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None, options: Vec::new() });
             }
             Some(crate::screen_control::Outcome::Message { name, text, launch }) => {
                 // The words to send, cleaned as dictation is (fillers, repeats, corrections, the
@@ -248,6 +297,21 @@ pub(super) fn handle_heard(
                     }
                     Ok(_) => {}
                     Err(why) => shared.emit(EngineEvent::VoiceCommand { heard: heard_text, label: String::new(), outcome: "no_match".into(), detail: format!("Message: {why}") }),
+                }));
+                return None;
+            }
+            Some(crate::screen_control::Outcome::Reply(mut ask)) => {
+                ask.text = said(ctx.settings, &ask.text, oasis_core::speech::style::Style::Message);
+                let to = if ask.quote.is_empty() { "the last message".to_string() } else { format!("“{}”", ask.quote) };
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.text.clone(), label: format!("Reply to {to}"), outcome: "ran".into(), detail: String::new() });
+                let shared = Arc::clone(ctx.shared);
+                let heard_text = heard.text.clone();
+                crate::screen_control::reply_task(ctx.shared.paths.screen_control_log(), heard.text.clone(), ask, Box::new(move |done: Result<(u64, String, String), String>| match done {
+                    Ok((id, chat, typed)) if !typed.is_empty() => {
+                        let _ = shared.inbox.send(crate::inbox::Input::ScreenMessageTyped { id, name: chat, text: typed });
+                    }
+                    Ok(_) => {}
+                    Err(why) => shared.emit(EngineEvent::VoiceCommand { heard: heard_text, label: String::new(), outcome: "no_match".into(), detail: format!("Reply: {why}") }),
                 }));
                 return None;
             }
@@ -378,6 +442,14 @@ pub(super) fn handle_heard(
     };
     // "play X" that nothing else took: a YouTube video (owner 2026-12-19, "play Doomsday trailer").
     let play = matches!(decision, Decision::NoMatch { .. }).then(|| oasis_core::voice::command::web_search::youtube(&oasis_core::voice::command::text::normalize(&heard.text), true)).flatten().filter(|(play, _)| *play);
+    // Not a command OASIS knows: a goal for the bigger model when one is set up, else say so.
+    if is_task && matches!(decision, Decision::Type | Decision::NoMatch { .. }) && play.is_none() {
+        if !start_goal(ctx, &heard.text, &heard.text) {
+            tell_goals_off(ctx);
+            say("no_match", "", "Not typed, and I don't know how to do that.");
+        }
+        return None;
+    }
     let typed = match decision {
         Decision::PasteFragment { shown, value } => {
             paste_typed(ctx.shared, ctx.settings, ctx.verified, ctx.jobs, &shown, value);
@@ -404,7 +476,7 @@ pub(super) fn handle_heard(
                 return Some(not_sure(action, label, heard, foreground.current().ok(), evidence, now));
             }
             let steps = steps_of(&action);
-            return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None });
+            return Some(Pending { action, steps, summary, heard: heard.text.clone(), label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None, options: Vec::new() });
         }
         Decision::NoMatch { .. } if play.is_some() => {
             let (_, query) = play.unwrap_or_default();
@@ -424,6 +496,12 @@ pub(super) fn handle_heard(
         }
     };
     if typed {
+        let short = heard.text.split_whitespace().count() <= MAX_SEARCH_WORDS;
+        if short && (ctx.focus_name)().is_some_and(|name| oasis_core::voice::screen::is_search_box(&name)) {
+            let in_vscode = front.as_ref().is_some_and(|f| oasis_core::voice::command::vscode::is_vscode(&f.process));
+            type_search(ctx, &heard.text, in_vscode);
+            return None;
+        }
         let style = dictation_style(foreground);
         type_dictation(ctx, heard, style, !in_text_field);
     }
@@ -581,6 +659,170 @@ pub(super) fn run_voice_action(
         shared.emit(EngineEvent::VoiceOutcome { state: "command".into(), label: label.to_string() });
         let _ = jobs.send(Job { action: action.clone(), button: -1, what, allow_run_script: false, prepare: None, outcome: Outcome::Command(label.to_string()) });
     }
+}
+
+/// A VS Code command: run, asked about, or why not. The ones that lose work, and free text for a
+/// terminal, are marked in `commands.txt` and ask every time; the rest ask only when every command must.
+fn vscode_command(ctx: &SpokenContext<'_>, hit: oasis_core::voice::command::vscode::Hit, heard: String, connected: bool, now: Instant) -> Option<Pending> {
+    use oasis_core::voice::command::{vscode, ApprovalMode};
+    let label = hit.label.clone();
+    let say = |outcome: &str, detail: &str| {
+        ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.clone(), label: label.clone(), outcome: outcome.into(), detail: detail.into() });
+    };
+    if !ctx.verified {
+        say("blocked", "Voice actions are off: profiles.json did not match its signature.");
+        return None;
+    }
+    if let vscode::Does::Say(text) = &hit.does {
+        say("no_match", text);
+        return None;
+    }
+    let Some(action) = vscode::action(&hit, &heard, connected) else {
+        say("no_match", "This needs the OASIS extension in VS Code (SW/extensions/oasis-vscode).");
+        return None;
+    };
+    // With actions off `run_voice_action` only shows what would run, so there is nothing to approve.
+    if (hit.confirm || approval_mode(ctx.settings) == ApprovalMode::Always) && ctx.shared.live.load(Ordering::SeqCst) {
+        let summary = format!("Run “{label}”?  Button 1: run · Button 2: cancel");
+        say("asking", &summary);
+        // No steps: a yes is for this once, never remembered.
+        return Some(Pending { action, steps: Vec::new(), summary, heard, label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None, options: Vec::new() });
+    }
+    run_voice_action(ctx.shared, ctx.jobs, &action, &label, &heard);
+    None
+}
+
+/// Words for a search box: no capital, full stop or space after them. `replace`: in VS Code a new word
+/// takes the place of the last one, instead of making "job job".
+fn type_search(ctx: &SpokenContext<'_>, heard: &str, replace: bool) {
+    let text = oasis_core::voice::screen::as_search(&said(ctx.settings, heard, oasis_core::speech::style::Style::Exact));
+    let verified = ctx.verified && VoiceSettings::from(ctx.settings).paste_dictation;
+    if !super::dictation::show_typed(ctx.shared, ctx.settings, verified, &text) {
+        return;
+    }
+    let step = |kind: ActionKind, value: &str| oasis_core::actions::ActionStep { kind: kind.as_str().into(), value: value.into(), ..Default::default() };
+    let action = if replace {
+        ButtonAction { kind: ActionKind::Automation.as_str().into(), value: String::new(), steps: vec![step(ActionKind::Shortcut, "Ctrl+A"), step(ActionKind::PasteText, &text)] }
+    } else {
+        ButtonAction { kind: ActionKind::PasteText.as_str().into(), value: text, steps: Vec::new() }
+    };
+    ctx.shared.emit(EngineEvent::VoiceOutcome { state: "typing".into(), label: String::new() });
+    let _ = ctx.jobs.send(Job { action, button: -1, what: "type into the search box".into(), allow_run_script: ctx.settings.allow_run_script_actions, prepare: None, outcome: Outcome::Typing });
+}
+
+/// What was copied, pasted where the cursor is, then Enter. A picture or file opens a preview in chat
+/// apps, which needs longer before the Enter.
+fn paste_and_send(ctx: &SpokenContext<'_>, heard: String, now: Instant) -> Option<Pending> {
+    let label = "Paste and send".to_string();
+    let say = |outcome: &str, detail: &str| {
+        ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.clone(), label: label.clone(), outcome: outcome.into(), detail: detail.into() });
+    };
+    if !ctx.verified {
+        say("blocked", "Voice actions are off: profiles.json did not match its signature.");
+        return None;
+    }
+    // An Enter alone would send whatever is in the box already.
+    if oasis_win::clipboard::is_empty() {
+        say("no_match", "Nothing is copied, so nothing was sent.");
+        return None;
+    }
+    let wait = if oasis_win::clipboard::get_text().is_some() { "300" } else { "1500" };
+    let step = |kind: ActionKind, value: &str| oasis_core::actions::ActionStep { kind: kind.as_str().into(), value: value.into(), ..Default::default() };
+    let action = ButtonAction {
+        kind: ActionKind::Automation.as_str().into(),
+        value: String::new(),
+        steps: vec![step(ActionKind::Shortcut, "Ctrl+V"), step(ActionKind::Delay, wait), step(ActionKind::Shortcut, "Enter")],
+    };
+    if approval_mode(ctx.settings) == oasis_core::voice::command::ApprovalMode::Always && ctx.shared.live.load(Ordering::SeqCst) {
+        let summary = format!("Run “{label}”?  Button 1: run · Button 2: cancel");
+        say("asking", &summary);
+        return Some(Pending { action, steps: Vec::new(), summary, heard, label, until: now.plus(CONFIRM_TIMEOUT), mic: None, unsure: None, options: Vec::new() });
+    }
+    run_voice_action(ctx.shared, ctx.jobs, &action, &label, &heard);
+    None
+}
+
+/// A phrase `commands.txt` does not have, against the commands VS Code has right now: run the one that
+/// is meant, or ask which. `None`: none is, and the phrase goes on its normal way. What is on screen
+/// under that very name, and an app, come first.
+fn vscode_live(ctx: &SpokenContext<'_>, heard: &str, typing: bool, foreground: &mut dyn ForegroundProbe, app_names: &dyn Fn() -> Vec<String>, now: Instant) -> Option<Option<Pending>> {
+    use oasis_core::voice::command::vscode::{self, live};
+    if !live::command_like(heard, typing) || oasis_core::voice::planner::said_goal(heard).is_some() {
+        return None;
+    }
+    let commands = crate::vscode_link::list(&ctx.shared.paths).ok()?;
+    let found = live::shortlist(heard, &commands, typing);
+    let started = std::time::Instant::now();
+    if matches!(live::judge(found.clone(), typing, None), live::Call::Nothing) || (live::picks(heard) && !live::surely(&found)) {
+        return None;
+    }
+    // "Open WhatsApp" is the app: by its exact name, since the lookup of apps also takes near ones.
+    let named = oasis_core::voice::screen::target_words(heard).join(" ");
+    let lower = heard.trim().to_lowercase();
+    let opens = ["open", "launch", "start", "go to", "switch to"].iter().any(|v| lower.starts_with(v));
+    let is_app = || oasis_core::voice::command::apps::canonical_app(&named).is_some() || app_names().iter().any(|a| a.eq_ignore_ascii_case(&named));
+    if (opens && is_app()) || crate::screen_control::named_on_screen(heard) {
+        return None;
+    }
+    let titles: Vec<String> = found.iter().map(|m| m.hit.label.clone()).collect();
+    let picked = if live::surely(&found) {
+        None
+    } else {
+        let window = foreground.current().map(|f| f.window_title).unwrap_or_default();
+        crate::screen_control::choose(heard, &window, &titles)
+    };
+    let call = live::judge(found.clone(), typing, picked);
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    crate::screen_control::log_line(&ctx.shared.paths.screen_control_log(), &serde_json::json!({
+        "id": at.as_millis().to_string(), "at": at.as_secs(), "heard": heard, "window": "VS Code", "verdict": null, "route": "screen", "kind": "editor_command",
+        "shortlist": found.iter().map(|m| format!("{:.2} {}", m.score, m.hit.label)).collect::<Vec<_>>(),
+        "pick": picked.map(|(i, _)| i.map_or("none".to_string(), |i| titles[i].clone())), "pick_confidence": picked.map(|(_, c)| c),
+        "did": match &call { live::Call::Run(m) => format!("run {}", m.hit.label), live::Call::Choose(_) => "asked which".into(), live::Call::Nothing => "none".into() },
+        "ms": started.elapsed().as_millis() as u64,
+    }));
+    match call {
+        live::Call::Nothing => None,
+        live::Call::Run(m) => Some(vscode_command(ctx, m.hit, heard.to_string(), true, now)),
+        live::Call::Choose(some) => {
+            let say = |outcome: &str, detail: &str| {
+                ctx.shared.emit(EngineEvent::VoiceCommand { heard: heard.to_string(), label: String::new(), outcome: outcome.into(), detail: detail.into() });
+            };
+            if !ctx.verified {
+                say("blocked", "Voice actions are off: profiles.json did not match its signature.");
+                return Some(None);
+            }
+            let options: Vec<(ButtonAction, String)> = some.into_iter().filter_map(|m| Some((vscode::action(&m.hit, heard, true)?, m.hit.label))).collect();
+            let mut ask = Pending { action: ButtonAction::default(), steps: Vec::new(), summary: String::new(), heard: heard.to_string(), label: String::new(), until: now.plus(WHICH_TIMEOUT), mic: None, unsure: None, options };
+            let keys: Vec<String> = ask.choice_labels().iter().enumerate().map(|(i, l)| format!("Button {}: {l}", i + 1)).collect();
+            ask.summary = format!("Which one?  {}", keys.join(" · "));
+            say("asking", &ask.summary);
+            Some(Some(ask))
+        }
+    }
+}
+
+/// Start, steer or stop the scrolling that goes on by itself. While it does, the loop keeps the mic
+/// open for "stop".
+pub(super) fn steer_scroll(shared: &Shared, jobs: &Jobs, how: oasis_core::voice::scroll::Scroll, heard: &str, verified: bool) {
+    use oasis_core::voice::scroll::Scroll;
+    let label = match how {
+        Scroll::Up => "Keep scrolling up: say “stop” to end",
+        Scroll::Down => "Keep scrolling: say “stop” to end",
+        Scroll::Faster => "Scroll faster",
+        Scroll::Slower => "Scroll slower",
+        Scroll::Stop => "Stop scrolling",
+    };
+    if !verified {
+        shared.emit(EngineEvent::VoiceCommand { heard: heard.into(), label: label.into(), outcome: "blocked".into(), detail: "Voice actions are off: profiles.json did not match its signature.".into() });
+        return;
+    }
+    match how {
+        Scroll::Up | Scroll::Down => shared.scrolling.store(shared.live.load(Ordering::SeqCst), Ordering::SeqCst),
+        Scroll::Stop => shared.scrolling.store(false, Ordering::SeqCst),
+        _ => {}
+    }
+    let action = ButtonAction { kind: ActionKind::Scroll.as_str().into(), value: how.word().into(), steps: vec![] };
+    run_voice_action(shared, jobs, &action, label, heard);
 }
 
 /// What a close command would shut: the named app, or the window in front (`front`) when none is named.

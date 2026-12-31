@@ -33,7 +33,7 @@ SW/
 ├── ci/                     Draft three-OS GitHub Actions workflow (the live one is ../.github/workflows/ci.yml)
 ├── docs/                   Pointer to the design docs (kept outside git)
 ├── scripts/                Beta packaging, model publishing and benchmarks (PowerShell)
-├── extensions/             Browser extension (oasis-youtube)
+├── extensions/             Browser extension (oasis-youtube) and VS Code extension (oasis-vscode)
 ├── crates/                 Libraries — all the logic lives here
 │   ├── oasis-core/         Pure rules: gestures, actions, profile matching, shortcuts (no I/O)
 │   ├── oasis-protocol/     The pad's wire format over BLE (frozen, std-only)
@@ -104,6 +104,7 @@ The `replay` example prints:
 - [docs](./docs/README.md) - where the design docs live.
 - [scripts](./scripts/README.md) - release, packaging and model-publishing scripts (with [bench](./scripts/bench/README.md)).
 - [extensions/oasis-youtube](./extensions/oasis-youtube/README.md) - browser extension that talks to the local bridge.
+- [extensions/oasis-vscode](./extensions/oasis-vscode/README.md) - VS Code extension that runs spoken editor commands.
 
 ## Global Side Effects
 

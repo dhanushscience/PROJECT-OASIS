@@ -21,3 +21,6 @@ skills-lock.json
 
 # Local experiments, not for the repo
 /experiments/
+
+# Packaged VS Code extension
+*.vsix

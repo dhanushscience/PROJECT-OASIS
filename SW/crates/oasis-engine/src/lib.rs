@@ -37,6 +37,7 @@ pub mod stats;
 pub mod telemetry;
 pub mod use_counts;
 pub mod voice;
+mod vscode_link;
 pub mod errand;
 pub mod wispr;
 

@@ -72,7 +72,7 @@ impl Mode {
             Mode::Close | Mode::Hidden => (560.0, 90.0),
             Mode::Learn => (340.0, 130.0),
             Mode::Mic | Mode::Note => (560.0, 90.0),
-            Mode::Out => (480.0, 130.0), // room for the "not sure" pill and the choices pill under it
+            Mode::Out => (760.0, 130.0), // room for the "not sure" pill and the choices pill under it, with three command names
         }
     }
 }

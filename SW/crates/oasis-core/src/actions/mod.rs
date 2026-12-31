@@ -95,7 +95,7 @@ pub fn is_focus_free(action: &ButtonAction) -> bool {
         return true;
     }
     match action.kind() {
-        ActionKind::Reminder | ActionKind::CancelReminders | ActionKind::Chime | ActionKind::PlaySound | ActionKind::Radio | ActionKind::Brightness | ActionKind::Volume => true,
+        ActionKind::Reminder | ActionKind::CancelReminders | ActionKind::Chime | ActionKind::PlaySound | ActionKind::Radio | ActionKind::Brightness | ActionKind::Volume | ActionKind::Scroll => true,
         ActionKind::Shortcut => Chord::parse(&action.value).is_ok_and(|c| {
             !c.keys.is_empty()
                 && c.keys.iter().all(|k| matches!(k, VolumeUp | VolumeDown | VolumeMute | PlayPause | NextTrack | PrevTrack | MediaStop))
@@ -172,6 +172,15 @@ pub trait ActionBackend {
     fn window_action(&mut self, _kind: &str, _value: &str) -> bool {
         false
     }
+    /// Run commands in the editor in front (`EditorCommand`; `value` is their JSON list). `false` when
+    /// none is connected or one failed.
+    fn editor_command(&mut self, _value: &str) -> bool {
+        false
+    }
+    /// Start, steer or stop the scrolling that goes on by itself.
+    fn scroll(&mut self, _how: crate::voice::scroll::Scroll) -> bool {
+        false
+    }
     /// Open a Quick Launch setup by its id. `false` when it is gone or nothing opened.
     fn quick_launch(&mut self, _id: &str) -> bool {
         false
@@ -204,7 +213,7 @@ mod tests {
     #[test]
     fn only_window_independent_actions_get_the_second_lane() {
         let a = |kind: &str, value: &str| ButtonAction { kind: kind.into(), value: value.into(), steps: vec![] };
-        for free in [("Shortcut", "VolumeUp"), ("Shortcut", "MediaPlayPause"), ("Shortcut", "Mute"), ("SpotifyPlay", ""), ("Reminder", "timer|1|"), ("CancelReminders", "all"), ("Chime", "1"), ("Radio", "x"), ("Brightness", "50"), ("Volume", "50")] {
+        for free in [("Shortcut", "VolumeUp"), ("Shortcut", "MediaPlayPause"), ("Shortcut", "Mute"), ("SpotifyPlay", ""), ("Reminder", "timer|1|"), ("CancelReminders", "all"), ("Chime", "1"), ("Radio", "x"), ("Brightness", "50"), ("Volume", "50"), ("Scroll", "stop")] {
             assert!(is_focus_free(&a(free.0, free.1)), "{free:?}");
         }
         for ordered in [("Shortcut", "Ctrl+V"), ("Shortcut", "Ctrl+VolumeUp"), ("Shortcut", ""), ("LaunchApp", "word"), ("PasteText", "hi"), ("Automation", ""), ("Delay", "5")] {

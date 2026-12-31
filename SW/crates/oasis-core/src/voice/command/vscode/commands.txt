@@ -1,0 +1,463 @@
+# What you can say with VS Code in front, and what it does. README.md explains the format.
+#   phrase / other phrase -> command.id {input} ; next.command | Ctrl+K, Ctrl+O
+# "the", "a", "an", "my" and "please" never matter, so leave them out.
+
+## 1. Open and close chat
+open chat / show chat / open copilot -> workbench.action.chat.open
+toggle chat / hide chat -> workbench.action.chat.toggle
+quick chat / ask quick question -> workbench.action.quickchat.toggle
+go to chat box / go to chat / focus chat / let me type -> workbench.action.chat.focusInput
+open chat in editor / chat in tab -> workbench.action.chat.openInEditor
+open chat in new window / pop out chat -> workbench.action.chat.openInNewWindow
+move chat back to sidebar -> workbench.action.chat.openInSidebar
+make chat full screen / maximize chat -> workbench.action.maximizeAuxiliaryBar
+
+## 2. Start a chat
+new chat / start new chat / fresh chat -> workbench.action.chat.newChat
+new chat in worktree -> workbench.action.chat.newChatInWorktree
+fork this chat / branch this conversation -> workbench.action.chat.forkConversation
+start over -> [not while typing] workbench.action.chat.startOver
+
+## 3. Talk to the agent
+ask agent to <text> / ask agent <text> / ask copilot <text> / tell agent to <text> / tell agent <text> / tell copilot <text> / reply to agent <text> -> workbench.action.chat.open {"query": "<text>"}
+ask <text> / reply <text> / answer <text> -> workbench.action.chat.open {"query": "<text>"}
+send / send it / submit / send message -> | Enter
+send this to new chat -> workbench.action.chat.sendToNewChat
+stop agent / cancel agent / stop chat -> workbench.action.chat.cancel
+stop -> say: Stop what? Say "stop the agent", "stop debugging", "stop the code" or "stop the command".
+try again / retry / regenerate -> [not while typing] workbench.action.chat.retry
+queue this message / send it after this -> workbench.action.chat.queueMessage
+steer agent / send it now dont wait -> workbench.action.chat.steerWithMessage
+clear queue / remove queued messages -> workbench.action.chat.removeAllPendingRequests
+edit last message -> workbench.action.chat.editRequests
+ask on side / side question -> workbench.action.chat.askInSideChat
+
+## 4. Approve what the agent wants to do
+allow / approve / yes run it -> [confirm] workbench.action.chat.acceptTool
+skip / dont run that -> workbench.action.chat.skipTool
+show me what it is asking -> workbench.action.chat.focusConfirmation
+next question -> workbench.action.chat.nextQuestion
+previous question -> workbench.action.chat.previousQuestion
+change permissions / permission level -> workbench.action.chat.openPermissionPicker
+reset tool approvals -> workbench.action.chat.resetTrustedTools
+
+## 5. Model, mode and tools
+change model / pick model / show models -> workbench.action.chat.openModelPicker
+change model to <name> and ask <text> / switch model to <name> and ask <text> -> oasis.chatModel {"name": "<name>", "query": "<text>"}
+change model to <name> and find <text> / switch model to <name> and find <text> -> oasis.chatModel {"name": "<name>", "mode": "ask", "query": "Find <text>"}
+change model to <name> / switch model to <name> / switch to model <name> / use model <name> -> oasis.chatModel {"name": "<name>"}
+next model -> workbench.action.chat.switchToNextModel
+next pinned model -> workbench.action.chat.switchToNextPinnedModel
+manage models -> workbench.action.chat.manage
+change mode / change agent / pick agent -> workbench.action.chat.openModePicker
+agent mode -> workbench.action.chat.open {"mode": "agent"}
+ask mode -> workbench.action.chat.open {"mode": "ask"}
+plan mode -> workbench.action.chat.open {"mode": "plan"}
+where should this run / local or cloud -> workbench.action.chat.openSessionTargetPicker
+hand this off -> workbench.action.chat.openDelegationPicker
+choose tools / configure tools -> workbench.action.chat.configureTools
+show context usage / how full is chat -> workbench.action.chat.showContextUsage
+chat settings -> workbench.action.chat.openFeatureSettings
+
+## 6. Find a chat or an agent session
+show agents / open agents / show chats -> workbench.action.chat.focusAgentSessionsViewer
+chat history / switch chat / pick chat -> workbench.action.chat.pickAgentSession
+find chat about <words> / open chat about <words> / open chat <words> -> workbench.action.chat.pickAgentSession ; paste: <words>
+search chats -> agentSessionsViewer.find
+refresh agent list -> agentSessionsViewer.refresh
+show agent list / hide agent list -> agentSessions.toggleAgentSessionsSidebar
+rename this chat -> agentSession.rename
+rename this chat to <words> / call this chat <words> -> agentSession.rename ; paste+enter: <words>
+pin this chat -> agentSession.pin
+unpin this chat -> agentSession.unpin
+archive this chat -> agentSession.archive
+bring back this chat / unarchive / unarchive this chat -> agentSession.unarchive
+archive all chats -> workbench.action.chat.archiveAllAgentSessions
+mark as unread -> agentSession.markUnread
+mark all as read -> workbench.action.chat.markAllAgentSessionsRead
+delete this chat -> [confirm] agentSession.delete
+delete all chat history -> [confirm] workbench.action.chat.clearHistory
+
+## 7. Move around inside a chat
+find in chat -> workbench.action.chat.find
+search this chat for <words> / find <words> in chat -> workbench.action.chat.find ; paste: <words>
+next chat match / next match in chat -> workbench.action.chat.findNext
+previous chat match / previous match in chat -> workbench.action.chat.findPrevious
+next message -> workbench.action.chat.nextUserPrompt
+previous message / go to last message -> workbench.action.chat.previousUserPrompt
+next code block -> workbench.action.chat.nextCodeBlock
+previous code block -> workbench.action.chat.previousCodeBlock
+read it to me / read reply aloud -> workbench.action.chat.readChatResponseAloud
+stop reading -> workbench.action.chat.stopReadChatItemAloud
+
+## 8. Use what the agent wrote
+copy reply / copy answer -> workbench.action.chat.copyFinalResponse
+copy whole chat -> workbench.action.chat.copyAll
+copy that code -> workbench.action.chat.copyCodeBlock
+insert that code / put it at cursor -> workbench.action.chat.insertCodeBlock
+put that code in new file -> workbench.action.chat.insertIntoNewFile
+apply that code to file / apply that code -> workbench.action.chat.applyInEditor
+run that in terminal -> [confirm] workbench.action.chat.runInTerminal
+export chat / save this chat -> workbench.action.chat.export
+good answer / thumbs up -> workbench.action.chat.markHelpful
+bad answer / thumbs down -> workbench.action.chat.markUnhelpful
+
+## 9. Give the agent context
+attach something / add context -> workbench.action.chat.attachContext
+attach this file / add this file to chat -> workbench.action.chat.attachFile
+attach this folder -> workbench.action.chat.attachFolder
+attach selection / add this code to chat -> workbench.action.chat.attachSelection
+attach screenshot -> workbench.action.chat.pickAppWindowScreenshot
+
+## 10. Review the agent's changes
+show changes / what did you change -> chatEditing.viewChanges
+next change -> chatEditor.action.navigateNext
+previous change -> chatEditor.action.navigatePrevious
+keep this change -> chatEditor.action.acceptHunk
+undo this change -> chatEditor.action.undoHunk
+keep this file -> chatEditor.action.accept
+reject this file -> chatEditor.action.reject
+keep all / accept everything -> chatEditing.acceptAllFiles
+undo all / reject everything -> [confirm] chatEditing.discardAllFiles
+go back to last checkpoint -> [confirm] workbench.action.chat.restoreLastCheckpoint
+redo agents edit -> workbench.action.chat.redoEdit
+
+## 11. AI inside the editor
+inline chat / edit this with ai -> inlineChat.start
+accept suggestion / take it -> editor.action.inlineSuggest.commit
+accept next word -> editor.action.inlineSuggest.acceptNextWord
+no thanks / hide suggestion -> editor.action.inlineSuggest.hide
+next suggestion -> editor.action.inlineSuggest.showNext
+suggest something -> editor.action.inlineSuggest.trigger
+
+## 12. Claude Code. "cloud", "clawed" and "clod" are heard as "claude"; "cloud court" and "cloud core" as "claude code".
+go to claude code / to go to claude code / open claude code / switch to claude code / focus claude code / show claude code / take me to claude code / go to claude code chat / to go to claude code chat / open claude code chat / switch to claude code chat / focus claude code chat / show claude code chat / take me to claude code chat / go to claude chat / to go to claude chat / open claude chat / switch to claude chat / focus claude chat / show claude chat / take me to claude chat / go to claude code box / to go to claude code box / open claude code box / switch to claude code box / focus claude code box / show claude code box / take me to claude code box / go to claude code tab / to go to claude code tab / open claude code tab / switch to claude code tab / focus claude code tab / show claude code tab / take me to claude code tab / go to claude code panel / to go to claude code panel / open claude code panel / switch to claude code panel / focus claude code panel / show claude code panel / take me to claude code panel / go to claude / focus claude / go to claude box / claude code chat / go to chat in claude code / go to chat of claude code -> claude-vscode.focus "keyboardOnly" | Alt+Y
+open claude -> claude-vscode.editor.openLast
+open claude in new tab / open claude code in new tab -> claude-vscode.editor.open
+open claude in sidebar / open claude code in sidebar -> claude-vscode.sidebar.open
+open claude in new window / open claude code in new window -> claude-vscode.window.open
+open claude in terminal / open claude code in terminal -> claude-vscode.terminal.open
+new claude session / new claude chat / new claude code session -> claude-vscode.newConversation
+reopen closed claude session -> claude-vscode.reopenClosedSession
+claude history / show claude sessions -> claude-vscode.sideBar.history
+next claude session -> claude-vscode.nextSession
+previous claude session -> claude-vscode.previousSession
+go to claudes last message -> claude-vscode.focusLastMessage
+next prompt -> claude-vscode.nextPrompt
+previous prompt -> claude-vscode.previousPrompt
+reply to this part / quote this -> claude-vscode.quoteSelection
+add this to claude -> claude-vscode.addToChat
+mention this file -> claude-vscode.insertAtMention
+accept claudes changes -> claude-vscode.acceptProposedDiff
+reject claudes changes -> claude-vscode.rejectProposedDiff
+review claudes changes -> claude-vscode.reviewSessionChanges
+fix merge conflicts with claude -> claude-vscode.resolveMergeConflicts
+slash model -> type: /model
+slash clear -> type: /clear
+slash compact -> type: /compact
+slash resume -> type: /resume
+
+## 13. Codex. "codecs" is heard as "codex".
+go to codex / to go to codex / open codex / switch to codex / focus codex / show codex / take me to codex / go to codex chat / to go to codex chat / open codex chat / switch to codex chat / focus codex chat / show codex chat / take me to codex chat / go to codex tab / to go to codex tab / open codex tab / switch to codex tab / focus codex tab / show codex tab / take me to codex tab / go to codex panel / to go to codex panel / open codex panel / switch to codex panel / focus codex panel / show codex panel / take me to codex panel -> chatgpt.openSidebar
+new codex agent -> chatgpt.newCodexPanel
+new codex chat -> chatgpt.newChat
+codex menu -> chatgpt.openCommandMenu
+add this to codex -> chatgpt.addToThread
+add this file to codex -> chatgpt.addFileToThread
+
+## 14. Folders and windows
+open folder -> workbench.action.files.openFolder | Ctrl+K, Ctrl+O
+open recent / open last project -> workbench.action.openRecent
+create folder / new folder / create new folder / make folder / make new folder -> explorer.newFolder
+create folder called <name> / create folder named <name> / create new folder called <name> / create new folder named <name> / make folder called <name> / make folder named <name> / make new folder called <name> / new folder called <name> / new folder named <name> -> oasis.newItem {"kind": "folder", "name": "<name>"}
+add folder to workspace -> workbench.action.addRootFolder
+close folder / close project -> workbench.action.closeFolder
+new window -> workbench.action.newWindow
+close window -> workbench.action.closeWindow
+switch window -> workbench.action.switchWindow
+reload window / restart vs code -> workbench.action.reloadWindow
+open <name> folder / go to <name> folder / show <name> folder / show me <name> folder / open folder called <name> / open folder named <name> / open folder <name> / go to folder called <name> -> oasis.openFolder {"name": "<name>"}
+
+## 15. Files
+open file -> workbench.action.files.openFile | Ctrl+O
+new file / create file / create new file / make new file -> workbench.action.files.newUntitledFile | Ctrl+N
+create file called <file> / create file named <file> / create new file called <file> / create new file named <file> / make file called <file> / make file named <file> / make new file called <file> / new file called <file> / new file named <file> -> oasis.newItem {"kind": "file", "name": "<file>"}
+save / save file -> workbench.action.files.save | Ctrl+S
+save as -> workbench.action.files.saveAs
+save all / save everything / save all files -> workbench.action.files.saveAll | Ctrl+K, S
+turn auto save on / turn auto save off -> workbench.action.toggleAutoSave
+throw away unsaved changes -> [confirm] workbench.action.files.revert
+rename this file -> renameFile
+delete this file -> [confirm] deleteFile
+copy file path -> copyFilePath
+copy relative path -> copyRelativeFilePath
+show this file in explorer -> workbench.files.action.showActiveFileInExplorer
+show in windows explorer / open file location -> revealFileInOS
+compare this file with another -> workbench.files.action.compareFileWith
+
+## 16. Tabs and splits
+close tab / close this file / close this tab -> workbench.action.closeActiveEditor
+close all tabs -> workbench.action.closeAllEditors
+close other tabs -> workbench.action.closeOtherEditors
+close saved tabs -> workbench.action.closeUnmodifiedEditors
+reopen closed tab -> workbench.action.reopenClosedEditor
+next tab -> workbench.action.nextEditor
+previous tab -> workbench.action.previousEditor
+first tab -> workbench.action.firstEditorInGroup
+last tab -> workbench.action.lastEditorInGroup
+pin this tab -> workbench.action.pinEditor
+unpin this tab -> workbench.action.unpinEditor
+split editor / split right -> workbench.action.splitEditor
+split down -> workbench.action.splitEditorDown
+go to other side / next split -> workbench.action.focusNextGroup
+move this tab to other side -> workbench.action.moveEditorToNextGroup
+join splits / one editor only -> workbench.action.joinAllGroups
+
+## 17 and 27. Find and replace, find a file
+# A search that names a site or a browser ("search google for …") still goes to the web.
+find / search / search in file / search in this file / search this file / search file / search and file / find in file / find in this file / search here / search in vs code / open search box -> actions.find | Ctrl+F
+search <find> / search for <find> / find in file <find> / find in this file <find> / find and file <find> / find and file for <find> / search in file <find> / search in this file <find> / search and file <find> / search this file <find> / find <find> / search <find> in this file / search <find> in file / search <find> in vs code / search <find> in code / search <find> here / search for <find> in this file / search for <find> in file / search for <find> in vs code / search for <find> in code / search for <find> here / find <find> in this file / find <find> in file / find <find> in vs code / find <find> in code / find <find> here / search in file for <find> / search in this file for <find> / search this file for <find> / search file for <find> / search and file for <find> / search in vs code for <find> / search vs code for <find> / search in code for <find> / search code for <find> / find in file for <find> / find in this file for <find> / find word <find> / find word <find> in this file -> [search] oasis.find {"text": "<find>"}
+replace -> editor.action.startFindReplaceAction
+replace <words> with <words2> -> editor.actions.findWithArgs {"searchString": "<words>", "replaceString": "<words2>"}
+next match -> editor.action.nextMatchFindAction
+previous match -> editor.action.previousMatchFindAction
+search in files / find in files / search all files / find in whole project / search in whole project / search whole project / find in project / search in project / search project / find everywhere / search everywhere -> workbench.action.findInFiles | Ctrl+Shift+F
+search everywhere for <words> / search for <words> everywhere / search <words> everywhere / search for <words> in all files / search all files for <words> / search in all files for <words> / search in files for <words> / search project for <words> / search in project for <words> / search whole project for <words> / find word <words> everywhere / find <words> everywhere / find <words> in whole project / find <words> in project / search <words> in project / search for <words> in project / search for <words> in whole project / find in project <words> / find in whole project <words> / find <words> in all files -> workbench.action.findInFiles {"query": "<words>", "triggerSearch": true}
+find whole word <words> only / find whole word <words> -> workbench.action.findInFiles {"query": "<words>", "matchWholeWord": true, "triggerSearch": true}
+find <words> only in python files / find <words> in python files -> workbench.action.findInFiles {"query": "<words>", "filesToInclude": "*.py", "triggerSearch": true}
+find <words> only in rust files / find <words> in rust files -> workbench.action.findInFiles {"query": "<words>", "filesToInclude": "*.rs", "triggerSearch": true}
+find <words> only in c files / find <words> in c files -> workbench.action.findInFiles {"query": "<words>", "filesToInclude": "*.c, *.h", "triggerSearch": true}
+find word under cursor -> editor.action.nextSelectionMatchFindAction
+find word <words> in terminal -> oasis.terminal {"text": "git grep -n \"<words>\""}
+find word <words> in line <n> -> oasis.word {"line": <n>, "word": "<words>"}
+replace in files -> workbench.action.replaceInFiles
+match upper and lower case -> toggleSearchCaseSensitive
+next search result -> search.action.focusNextSearchResult
+previous search result -> search.action.focusPreviousSearchResult
+command palette / open command palette / show command palette / show all commands -> workbench.action.showCommands | Ctrl+Shift+P
+go to file / find file -> workbench.action.quickOpen | Ctrl+P
+find file <file> in terminal -> oasis.terminal {"text": "git ls-files \"*<file>*\""}
+find file <file> / find file called <file> -> workbench.action.quickOpen "<file>"
+go to line <n> in <file> -> oasis.goto {"line": <n>, "file": "<file>"}
+open <file> and go to line <n> -> oasis.goto {"line": <n>, "file": "<file>"}
+go to file <file> / open file <file> / open file called <file> -> oasis.openFile {"name": "<file>"}
+open <file> -> oasis.openFile {"name": "<file>"}
+find function <symbol> in project -> workbench.action.quickOpen "#<symbol>"
+find function <symbol> in this file / find function <symbol> / go to function <symbol> -> workbench.action.quickOpen "@<symbol>"
+who calls this function -> editor.showCallHierarchy
+
+## 18. Move around the code
+go to symbol -> workbench.action.gotoSymbol
+find symbol in project -> workbench.action.showAllSymbols
+go to definition / where is this defined -> editor.action.revealDefinition
+peek definition -> editor.action.peekDefinition
+show references / where is this used -> editor.action.goToReferences
+go to implementation -> editor.action.goToImplementation
+go back -> workbench.action.navigateBack
+go forward -> workbench.action.navigateForward
+go to last edit -> workbench.action.navigateToLastEditLocation
+top of file / go to top of file -> cursorTop
+bottom of file / go to bottom of file -> cursorBottom
+start of line -> cursorHome
+end of line -> cursorEnd
+matching bracket -> editor.action.jumpToBracket
+next word -> cursorWordStartRight
+previous word -> cursorWordStartLeft
+
+## 19. Edit text. Copy, cut, paste, undo, redo, select all, delete a word: spoken keys, in every app (../edit.rs).
+select more / expand selection -> editor.action.smartSelect.expand
+select less / shrink selection -> editor.action.smartSelect.shrink
+select next one like this -> editor.action.addSelectionToNextFindMatch
+select every one like this -> editor.action.selectHighlights
+add cursor above -> editor.action.insertCursorAbove
+add cursor below -> editor.action.insertCursorBelow
+one cursor only / remove extra cursors / clear cursors -> removeSecondaryCursors
+duplicate line / duplicate this line -> editor.action.copyLinesDownAction
+move line up -> editor.action.moveLinesUpAction
+move line down -> editor.action.moveLinesDownAction
+new line below -> editor.action.insertLineAfter
+new line above -> editor.action.insertLineBefore
+indent -> editor.action.indentLines
+outdent / unindent -> editor.action.outdentLines
+comment this / uncomment this -> editor.action.commentLine
+make it uppercase -> editor.action.transformToUppercase
+make it lowercase -> editor.action.transformToLowercase
+sort these lines -> editor.action.sortLinesAscending
+
+## 20. Clean up and fix code
+format this file / format document -> editor.action.formatDocument
+format selection -> editor.action.formatSelection
+rename this variable -> editor.action.rename
+rename this variable to <symbol> / rename this to <symbol> -> oasis.rename {"name": "<symbol>"}
+quick fix / fix this -> editor.action.quickFix
+refactor -> editor.action.refactor
+organize imports -> editor.action.organizeImports
+next error / next problem -> editor.action.marker.nextInFiles
+previous error / previous problem -> editor.action.marker.prevInFiles
+what is this / show info -> editor.action.showHover
+show suggestions -> editor.action.triggerSuggest
+fold this -> editor.fold
+unfold this -> editor.unfold
+fold everything -> editor.foldAll
+unfold everything -> editor.unfoldAll
+change language -> workbench.action.editor.changeLanguageMode
+set language to <name> / change language to <name> -> oasis.language {"name": "<name>"}
+
+## 21. Panels and views
+show explorer / show files / open explorer panel -> workbench.view.explorer | Ctrl+Shift+E
+show search -> workbench.view.search
+show source control / show git -> workbench.view.scm
+show run and debug -> workbench.view.debug
+show extensions / open extensions / search extensions -> workbench.view.extensions | Ctrl+Shift+X
+show problems / show errors -> workbench.actions.view.problems
+show output -> workbench.action.output.toggleOutput
+show debug console -> workbench.debug.action.toggleRepl
+toggle sidebar / hide sidebar / show sidebar -> workbench.action.toggleSidebarVisibility
+toggle right sidebar -> workbench.action.toggleAuxiliaryBar
+toggle bottom panel -> workbench.action.togglePanel
+make panel bigger / maximize panel -> workbench.action.toggleMaximizedPanel
+back to code / focus editor / go to editor -> workbench.action.focusActiveEditorGroup
+zen mode / hide everything -> workbench.action.toggleZenMode
+full screen -> workbench.action.toggleFullScreen
+zoom in -> workbench.action.zoomIn
+zoom out -> workbench.action.zoomOut
+reset zoom -> workbench.action.zoomReset
+word wrap -> editor.action.toggleWordWrap
+minimap -> editor.action.toggleMinimap
+clear notifications -> notifications.clearAll
+
+## 22. Terminal
+toggle terminal / show terminal / hide terminal -> workbench.action.terminal.toggleTerminal | Ctrl+`
+new terminal / open new terminal -> workbench.action.terminal.new | Ctrl+Shift+`
+split terminal -> workbench.action.terminal.split
+next terminal -> workbench.action.terminal.focusNext
+previous terminal -> workbench.action.terminal.focusPrevious
+clear terminal -> workbench.action.terminal.clear
+close terminal / kill terminal -> workbench.action.terminal.kill
+rename terminal -> workbench.action.terminal.rename
+run selected text in terminal -> [confirm] workbench.action.terminal.runSelectedText
+run <text> in terminal -> [confirm] oasis.terminal {"text": "<text>"}
+type <text> in terminal -> oasis.terminal {"text": "<text>", "run": false}
+show recent commands / run earlier one -> workbench.action.terminal.runRecentCommand
+stop command / stop it / control c in terminal -> workbench.action.terminal.sendSequence {"text": "\u0003"}
+go to terminal / focus terminal -> workbench.action.terminal.focus
+find in terminal output -> workbench.action.terminal.focusFind
+go to bottom of terminal -> workbench.action.terminal.scrollToBottom
+copy terminal selection -> workbench.action.terminal.copySelection
+
+## 23. Run, debug and test
+run this file / run code -> code-runner.run
+stop code -> code-runner.stop
+go live / start live server -> extension.liveServer.goOnline
+stop live server -> extension.liveServer.goOffline
+start debugging -> workbench.action.debug.start
+run without debugging -> workbench.action.debug.run
+stop debugging -> workbench.action.debug.stop
+restart debugging -> workbench.action.debug.restart
+continue debugging -> workbench.action.debug.continue
+pause debugging -> workbench.action.debug.pause
+step over -> workbench.action.debug.stepOver
+step into -> workbench.action.debug.stepInto
+step out -> workbench.action.debug.stepOut
+add breakpoint / remove breakpoint / toggle breakpoint -> editor.debug.action.toggleBreakpoint
+remove all breakpoints -> workbench.debug.viewlet.action.removeAllBreakpoints
+run task -> workbench.action.tasks.runTask
+build / build project -> workbench.action.tasks.build
+run all tests / run tests -> testing.runAll
+run this test -> testing.runAtCursor
+run failed tests -> testing.reRunFailTests
+
+## 24. Git
+commit -> git.commit
+commit with message <text> -> oasis.git {"op": "commit", "name": "<text>"}
+stage this file -> git.stage
+stage everything -> git.stageAll
+unstage everything -> git.unstageAll
+push -> [confirm] git.push
+pull -> git.pull
+sync -> git.sync
+fetch -> git.fetch
+switch branch / checkout -> git.checkout
+switch to branch <name> / checkout branch <name> / checkout <name> -> oasis.git {"op": "checkout", "name": "<name>"}
+new branch / create branch -> git.branch
+create branch <name> / create branch called <name> / new branch called <name> -> oasis.git {"op": "branch", "name": "<name>"}
+merge branch -> git.merge
+stash changes -> git.stash
+bring back stash -> git.stashPopLatest
+undo last commit -> git.undoCommit
+show what changed in this file -> git.openChange
+clone repo -> git.clone
+start git here -> git.init
+discard all changes -> [confirm] git.cleanAll
+
+## 25. Settings and extensions
+open settings / search settings -> workbench.action.openSettings
+open settings as json -> workbench.action.openSettingsJson
+keyboard shortcuts -> workbench.action.openGlobalKeybindings
+change theme -> workbench.action.selectTheme
+switch light and dark -> workbench.action.toggleLightDarkThemes
+switch profile -> workbench.profiles.actions.switchProfile
+install extension -> workbench.extensions.action.installExtensions
+find extension <words> / search extensions for <words> -> workbench.extensions.search "<words>"
+update all extensions -> workbench.extensions.action.updateAllExtensions
+check for updates -> update.checkForUpdate
+markdown preview -> markdown.showPreview
+markdown preview on side -> markdown.showPreviewToSide
+
+## 26. Keys. "enter" and "escape" are spoken keys in every app.
+new line in chat -> | Shift+Enter
+choose this / accept this item -> workbench.action.acceptSelectedQuickOpenItem
+close this list -> workbench.action.closeQuickOpen
+next item -> workbench.action.quickOpenSelectNext
+previous item -> workbench.action.quickOpenSelectPrevious
+
+## 28. cscope, inside WSL
+build cscope database / index this code -> oasis.terminal {"text": "wsl cscope -Rbq"}
+open cscope -> oasis.terminal {"text": "wsl cscope -d"}
+find symbol <symbol> -> oasis.terminal {"text": "wsl cscope -dL -0 <symbol>"}
+find definition of <symbol> -> oasis.terminal {"text": "wsl cscope -dL -1 <symbol>"}
+what does <symbol> call -> oasis.terminal {"text": "wsl cscope -dL -2 <symbol>"}
+who calls <symbol> -> oasis.terminal {"text": "wsl cscope -dL -3 <symbol>"}
+find text <words> -> oasis.terminal {"text": "wsl cscope -dL -4 \"<words>\""}
+find pattern <words> -> oasis.terminal {"text": "wsl cscope -dL -6 \"<words>\""}
+which files include <file> -> oasis.terminal {"text": "wsl cscope -dL -8 <file>"}
+where is <symbol> assigned value / where is <symbol> assigned -> oasis.terminal {"text": "wsl cscope -dL -9 <symbol>"}
+
+## 29. Other terminal commands
+where am i -> oasis.terminal {"text": "pwd"}
+list files -> oasis.terminal {"text": "ls"}
+go up one folder -> oasis.terminal {"text": "cd .."}
+go to folder <name> in terminal -> oasis.terminal {"text": "cd \"<name>\""}
+make folder called <name> in terminal -> oasis.terminal {"text": "mkdir \"<name>\""}
+show file <file> in terminal -> oasis.terminal {"text": "cat \"<file>\""}
+git status -> oasis.terminal {"text": "git status"}
+show git log -> oasis.terminal {"text": "git log --oneline -20"}
+clear screen -> oasis.terminal {"text": "clear"}
+
+## 30. Explain only
+explain only <text> / just explain <text> dont change anything / explain <text> dont change anything -> workbench.action.chat.open {"mode": "ask", "query": "Explain only. Do not change any files or run any commands. <text>"}
+tell agent to apply it / apply what you explained -> workbench.action.chat.open {"mode": "agent", "query": "Apply what you explained."}
+
+## 32. Work on a particular line or word
+go to line <n> / go to live <n> / go to lane <n> -> oasis.goto {"line": <n>}
+go to word <words> in line <n> of <file> -> oasis.word {"line": <n>, "word": "<words>", "file": "<file>"}
+go to second <words> in line <n> -> oasis.word {"line": <n>, "word": "<words>", "nth": 2}
+go to word <words> in line <n> -> oasis.word {"line": <n>, "word": "<words>"}
+select line <n> -> oasis.select {"from": <n>, "to": <n>}
+select lines <n> to <m> -> oasis.select {"from": <n>, "to": <m>}
+delete line <n> in <file> -> oasis.goto {"line": <n>, "file": "<file>"} ; editor.action.deleteLines
+delete line <n> -> oasis.goto {"line": <n>} ; editor.action.deleteLines
+delete lines <n> to <m> -> oasis.select {"from": <n>, "to": <m>} ; editor.action.deleteLines
+delete word <words> in line <n> -> oasis.word {"line": <n>, "word": "<words>", "with": ""}
+delete next word -> deleteWordRight
+delete to end of line -> deleteAllRight
+edit line <n> -> oasis.goto {"line": <n>} ; cursorEnd
+change line <n> to <text> -> oasis.setLine {"line": <n>, "text": "<text>"}
+change <words> to <words2> in line <n> -> oasis.word {"line": <n>, "word": "<words>", "with": "<words2>"}
+add <text> at end of line <n> -> oasis.insert {"line": <n>, "at": "end", "text": "<text>"}
+add <text> at start of line <n> -> oasis.insert {"line": <n>, "at": "start", "text": "<text>"}
+add line after line <n> -> oasis.goto {"line": <n>} ; editor.action.insertLineAfter
+add line before line <n> -> oasis.goto {"line": <n>} ; editor.action.insertLineBefore
+copy line <n> -> oasis.goto {"line": <n>} ; editor.action.clipboardCopyAction
+duplicate line <n> -> oasis.goto {"line": <n>} ; editor.action.copyLinesDownAction
+comment out line <n> / comment line <n> -> oasis.goto {"line": <n>} ; editor.action.commentLine

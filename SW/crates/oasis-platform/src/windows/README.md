@@ -34,6 +34,7 @@ app, so a user can switch to the Rust build and keep their profiles and keys.
 | `app_discovery.rs` | `WindowsApps`, `windows_apps`, `resolve`, `warm` (reads the app lists on a background thread), `parse_start_apps`, `merge_installed`, `expand_start_app_path`, `start_command`, `StartCommand`, `launch_target`, `is_installed` |
 | `key_buttons.rs` | `KeyboardButtons` (the keyboard as a `ButtonSource`, over `oasis_win::keyboard`), `chord_key_from_vk` |
 | `pc_check.rs` | `pc_facts` (this PC's facts for the voice model choice, via `oasis_win::hardware`) |
+| `scroll.rs` | `run`: scrolling that goes on, on its own thread, until told to stop |
 | `startup.rs` | `autostart_enabled`, `set_autostart`, `admin_status` / `AdminStatus`, `is_task_installed`, `task_command`, `task_runs`, `install_admin_task`, `remove_admin_task`, `start_elevated_instance`, `request_window_on_next_start`, `consume_window_request`, `WindowRequest`, `SINGLE_INSTANCE_MUTEX`, `SHOW_WINDOW_EVENT` |
 | `window_commands.rs` | `run` (window commands) |
 

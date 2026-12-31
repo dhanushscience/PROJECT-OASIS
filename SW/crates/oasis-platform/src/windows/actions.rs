@@ -556,6 +556,10 @@ impl ActionBackend for WindowsActions {
         self.problem.take()
     }
 
+    fn scroll(&mut self, how: oasis_core::voice::scroll::Scroll) -> bool {
+        super::scroll::run(how)
+    }
+
     fn close_app(&mut self, process: &str) -> bool {
         oasis_win::window::close_program(process) > 0
     }

@@ -59,6 +59,23 @@ pub fn lane(said: &str) -> Lane {
     Lane::Line
 }
 
+/// "Don't type, open the terminal" (owner 2026-12-31): the rest is something to do and is never typed.
+/// `Some("")`: nothing more was said.
+pub fn task_only(said: &str) -> Option<String> {
+    let words: Vec<&str> = said.split_whitespace().collect();
+    let bare: Vec<String> = words.iter().map(|w| w.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()).collect();
+    let is = |at: usize, want: &str| bare.get(at).is_some_and(|w| w == want);
+    let lead = bare.iter().take_while(|w| matches!(w.as_str(), "" | "um" | "uh" | "please" | "hey" | "ok" | "okay" | "oasis")).count();
+    let after = match () {
+        () if is(lead, "dont") && is(lead + 1, "type") => lead + 2,
+        () if is(lead, "do") && is(lead + 1, "not") && is(lead + 2, "type") => lead + 3,
+        () if is(lead, "don") && is(lead + 1, "t") && is(lead + 2, "type") => lead + 3,
+        () => return None,
+    };
+    let filler = bare[after..].iter().take_while(|w| matches!(w.as_str(), "" | "it" | "this" | "that" | "anything" | "just" | "but" | "instead" | "please" | "and")).count();
+    Some(words[after + filler..].join(" "))
+}
+
 /// Several interrupts in one phrase ("Skip, wait, continue", owner 2026-12-17), in order. Only when
 /// every word belongs to an interrupt and there are two or more; otherwise the one [`lane`].
 pub fn lanes(said: &str) -> Vec<Lane> {
@@ -162,5 +179,22 @@ mod tests {
         assert_eq!(lane("first"), Lane::Line);
         assert_eq!(lane("urgent"), Lane::Line);
         assert_eq!(lane("firstly open chrome"), Lane::Line);
+    }
+
+    #[test]
+    fn dont_type_leaves_only_the_thing_to_do() {
+        for (said, rest) in [
+            ("Don't type, open the terminal.", "open the terminal."),
+            ("Don\u{2019}t type. Go to Claude Code.", "Go to Claude Code."),
+            ("Do not type go to claude code", "go to claude code"),
+            ("dont type this, just save the file", "save the file"),
+            ("Okay, don't type anything, search for job.", "search for job."),
+            ("Don't type.", ""),
+        ] {
+            assert_eq!(super::task_only(said).as_deref(), Some(rest), "{said}");
+        }
+        for said in ["type don't", "I don't type fast", "don't open it", "type hello", ""] {
+            assert_eq!(super::task_only(said), None, "{said}");
+        }
     }
 }

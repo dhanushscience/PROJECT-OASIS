@@ -16,6 +16,7 @@ pub mod placement;
 pub mod planner;
 pub mod reducer;
 pub mod screen;
+pub mod scroll;
 pub mod self_check;
 pub mod split;
 

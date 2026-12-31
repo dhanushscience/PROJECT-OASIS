@@ -18,6 +18,7 @@
 //! | [`reminders`] | alarm, timer, reminder and cancel phrases of `SystemCommandPhrase.cs` |
 //! | [`system`] | lock and theme phrases of `Oasis.Core/SystemControl/SystemCommandPhrase.cs` |
 //! | [`volume`] | `Features/SystemControl/VolumeIntentParser.cs` (phrases only; keys, not Core Audio) |
+//! | [`vscode`] | New: the commands of `vscode/commands.txt`, while VS Code is in front |
 //! | [`safety`] | `IntentSafetyPolicy`, `IntentConfirmationPolicy`, `VoiceFastPathGate` |
 
 pub mod apps;
@@ -37,6 +38,7 @@ pub mod system;
 pub mod window_cmd;
 pub mod text;
 pub mod volume;
+pub mod vscode;
 pub mod web_search;
 
 pub use lexicon::{build_lexicon, LabeledAction, LexiconEntry, LexiconInputs, LexiconKind, LexiconProfile, RunningApp};

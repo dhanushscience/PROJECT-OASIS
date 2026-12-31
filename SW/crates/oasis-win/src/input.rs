@@ -16,7 +16,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT,
     KEYEVENTF_EXTENDEDKEY, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN,
-    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT,
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, VK_RETURN,
 };
 
@@ -95,11 +95,47 @@ pub fn click_at(x: i32, y: i32, button: MouseButton) -> Result<(), InputError> {
     send(&[mouse(down), mouse(up)])
 }
 
+/// Turn the wheel over whatever is under the pointer: 120 is one notch, below 0 is down.
+pub fn wheel(amount: i32) -> Result<(), InputError> {
+    send(&[INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            // The wheel's amount is signed, carried in an unsigned field.
+            mi: MOUSEINPUT { dx: 0, dy: 0, mouseData: amount as _, dwFlags: MOUSEEVENTF_WHEEL, time: 0, dwExtraInfo: 0 },
+        },
+    }])
+}
+
+/// Where the pointer is, in screen pixels.
+#[allow(unsafe_code)]
+pub fn pointer() -> Option<(i32, i32)> {
+    let mut at = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+    // SAFETY: writes one POINT we own.
+    (unsafe { GetCursorPos(&mut at) } != 0).then_some((at.x, at.y))
+}
+
+/// Put the pointer at `(x, y)`.
+#[allow(unsafe_code)]
+pub fn move_pointer(x: i32, y: i32) -> bool {
+    // SAFETY: plain call.
+    unsafe { SetCursorPos(x, y) != 0 }
+}
+
 /// Click at `(x, y)` and put the pointer back where the user left it. Move, press, release and move
 /// back go to Windows as one batch, which Windows never mixes with the user's own mouse input: a
 /// user moving the mouse at that moment cannot move the click (owner test 2026-12-16).
 #[allow(unsafe_code)]
 pub fn click_and_return(x: i32, y: i32) -> Result<(), InputError> {
+    press_and_return(x, y, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+}
+
+/// [`click_and_return`] with the right button: opens the menu of what is there.
+pub fn right_click_and_return(x: i32, y: i32) -> Result<(), InputError> {
+    press_and_return(x, y, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+}
+
+#[allow(unsafe_code)]
+fn press_and_return(x: i32, y: i32, down: u32, up: u32) -> Result<(), InputError> {
     let mut was = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
     // SAFETY: writes one POINT we own; plain metric reads.
     let (known, desk) = unsafe {
@@ -129,7 +165,7 @@ pub fn click_and_return(x: i32, y: i32) -> Result<(), InputError> {
             },
         }
     };
-    let mut batch = vec![at(x, y, 0), at(x, y, MOUSEEVENTF_LEFTDOWN), at(x, y, MOUSEEVENTF_LEFTUP)];
+    let mut batch = vec![at(x, y, 0), at(x, y, down), at(x, y, up)];
     if known {
         batch.push(at(was.x, was.y, 0));
     }

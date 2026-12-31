@@ -30,6 +30,7 @@ Defined in `mod.rs`: `Focus` (where keyboard focus was: `Editable`, `NotEditable
 |---|---|
 | `mod.rs` | Module list and the re-exports above |
 | `reducer.rs` | `VoiceState` (`Idle`, `Capturing`, `Busy`), `VoiceEvent`, `VoiceEffect`, `VoiceSessionConfig`, `VoiceTransition`, `reduce()`, `MAX_CAPTURE_TIMER`, `MAX_UTTERANCE` |
+| `scroll.rs` | `Scroll`, `said`: "keep scrolling until I say stop", and while it scrolls: stop, faster, slower |
 | `media_duck.rs` | `MediaDuckPolicy`: pause only what was playing; keyboard toggle only on a focused, playing YouTube |
 | `action_policy.rs` | `VoiceActionPolicy::is_forbidden`: `RunScript` and `AutoHotkey` are forbidden from voice (matched ignoring case) |
 | `models.rs` | `ModelFile`, `Group`, `files_for`, `url`, `speech_folder`: built-in model manifest; a download is used only when its SHA-256 matches |

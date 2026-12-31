@@ -353,6 +353,33 @@ fn ask_choice(base: &str, state: &str, instructions: &str, criteria: serde_json:
     Ok((key, answer.get("confidence").and_then(|v| v.as_f64()).unwrap_or(0.0)))
 }
 
+/// Which of `options` the user means, asked of the local model: its place (`None`: none of them) and how
+/// sure it is. `None` when the model is not running; it is not started for this.
+pub fn choose(heard: &str, window: &str, options: &[String]) -> Option<(Option<usize>, f64)> {
+    let base = ready_base().filter(|_| enabled())?;
+    touch();
+    let mut criteria: serde_json::Map<String, serde_json::Value> = options.iter().enumerate().map(|(n, o)| (format!("e{n}"), serde_json::json!(o))).collect();
+    criteria.insert("none".into(), serde_json::json!("None of these commands, or not a request for the editor"));
+    let (key, sure) = ask_choice(&base, &format!("Window: {window}. User said: {heard}"), "Which editor command does the user want to run?", criteria).ok()?;
+    if key == "none" {
+        return Some((None, sure));
+    }
+    key.strip_prefix('e').and_then(|n| n.parse().ok()).filter(|n| *n < options.len()).map(|n| (Some(n), sure))
+}
+
+/// Whether the window in front shows a control named just so ("open examples": the folder in the list).
+pub fn named_on_screen(heard: &str) -> bool {
+    enabled() && exact_item(&first_read().0, heard).is_some()
+}
+
+/// Add one line to the screen-control log.
+pub fn log_line(log: &Path, line: &serde_json::Value) {
+    let _guard = lock(&LOG_LOCK);
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log) {
+        let _ = writeln!(f, "{line}");
+    }
+}
+
 /// What screen control decided for a phrase.
 pub enum Outcome {
     /// Done already (pressed, focused or clicked); the label says what.
@@ -366,6 +393,8 @@ pub enum Outcome {
     /// Stage 3: message `name` in WhatsApp. Open WhatsApp first when `launch`, then run
     /// [`message_task`].
     Message { name: String, text: String, launch: bool },
+    /// Answer a message in the chat open in WhatsApp; then [`reply_task`].
+    Reply(oasis_core::voice::screen::ReplyTo),
     /// Write an email in the mail app in front (any: Proton, Gmail, …); then [`mail_task`].
     Mail { parts: MailParts, window: isize },
     /// Search `text` in the window in front: its own search box, else the browser's address bar;
@@ -475,6 +504,12 @@ fn pick(base: &str, elements: &[Element], picks: &[usize], heard: &str, window: 
 /// points at what was pressed. Returns what was done (`pressed`, `clicked`, `click failed`,
 /// `gone`) and how (`invoke`, `select`, … or `click`), for the log.
 fn press(e: &Element) -> (&'static str, String) {
+    press_as(e, false)
+}
+
+/// [`press`]; with `opening` ("open X") a tree folder that is already open is left open, since a
+/// click would close it.
+fn press_as(e: &Element, opening: bool) -> (&'static str, String) {
     invalidate();
     #[cfg(windows)]
     {
@@ -486,11 +521,16 @@ fn press(e: &Element) -> (&'static str, String) {
                 let (x, y) = e.centre();
                 (if oasis_win::input::click_and_return(x, y).is_ok() { "clicked" } else { "click failed" }, "click".into())
             }
+            Acted::Row { expanded: true, .. } if opening => ("already open", "none".into()),
+            Acted::Row { at, .. } => {
+                let (x, y) = at.unwrap_or_else(|| e.centre());
+                (if oasis_win::input::click_and_return(x, y).is_ok() { "clicked" } else { "click failed" }, "click row".into())
+            }
         }
     }
     #[cfg(not(windows))]
     {
-        let _ = e;
+        let _ = (e, opening);
         ("not on this system", String::new())
     }
 }
@@ -500,6 +540,8 @@ enum Acted {
     By(String),
     Gone,
     No,
+    /// A tree row only a real click opens (`oasis_win::uia_panel::Pressed::Row`).
+    Row { expanded: bool, at: Option<(i32, i32)> },
 }
 
 /// Press or focus `e` through UI Automation: the very control read (owner plan E1), else the
@@ -519,6 +561,7 @@ fn act(e: &Element, focus: bool) -> Acted {
         Pressed::By { via, moved } => Acted::By(if moved { format!("{via} (moved)") } else { via.to_string() }),
         Pressed::Gone => Acted::Gone,
         Pressed::No => Acted::No,
+        Pressed::Row { expanded, at } => Acted::Row { expanded, at },
     }
 }
 
@@ -584,6 +627,18 @@ fn decide(heard: &str, window: &str, is_app: &dyn Fn(&str) -> bool, line: &mut s
     // "open Notepad and type hi": the router opens it and types once it is ready.
     if oasis_core::voice::screen::open_and_type(heard).is_some() {
         return Ok(None);
+    }
+    // "Reply to the message starting with …" in WhatsApp: rules only, no model.
+    if let Some(ask) = oasis_core::voice::screen::reply_request(heard) {
+        if window.to_lowercase().contains("(whatsapp") {
+            line["route"] = serde_json::json!("screen");
+            line["kind"] = serde_json::json!("reply");
+            line["did"] = serde_json::json!(format!("reply to {}", if ask.quote.is_empty() { "the last message" } else { &ask.quote }));
+            return Ok(Some(Outcome::Reply(ask)));
+        }
+        if !oasis_core::voice::screen::short_enough(heard) {
+            return Ok(None);
+        }
     }
     let Some(base) = use_base() else {
         line["error"] = serde_json::json!("model not ready");
@@ -867,7 +922,7 @@ fn finish(e: Element, sure: f64, field: bool, heard: &str, line: &mut serde_json
     let acted = Instant::now();
     #[cfg(windows)]
     let dialog = oasis_win::window::foreground_window();
-    let (did, via) = press(&e);
+    let (did, via) = press_as(&e, line["kind"] == "open");
     line["act_ms"] = serde_json::json!(acted.elapsed().as_millis() as u64);
     line["did"] = serde_json::json!(did);
     line["via"] = serde_json::json!(via);
@@ -1229,7 +1284,7 @@ fn focus(e: &Element) -> String {
             }
             Acted::Gone => "gone".into(),
             // The focus never arrived: a real click gives it, then the pointer goes back.
-            Acted::No => click_in(e),
+            Acted::No | Acted::Row { .. } => click_in(e),
         }
     }
     #[cfg(not(windows))]
@@ -1266,6 +1321,13 @@ fn click_into(e: &Element) -> String {
 pub fn message_task(log: PathBuf, heard: String, name: String, text: String, done: MessageDone) -> u64 {
     let chosen = format!("message {name}");
     task(log, heard, "WhatsApp", "send_message", chosen, Box::new(move |steps| run_message(&name, &text, steps)), done)
+}
+
+/// Start a reply to a message in the chat open in WhatsApp, on its own thread, and type the answer when
+/// there is one. Never sends: as for [`message_task`], Run does.
+pub fn reply_task(log: PathBuf, heard: String, ask: oasis_core::voice::screen::ReplyTo, done: MessageDone) -> u64 {
+    let chosen = format!("reply to {}", ask.quote);
+    task(log, heard, "WhatsApp", "reply", chosen, Box::new(move |steps| run_reply(&ask, steps)), done)
 }
 
 /// Write the email `parts` in the mail app's `window` (the window in front when it was asked), on
@@ -2085,6 +2147,72 @@ fn run_message(name: &str, text: &str, steps: &mut Vec<String>) -> Result<TaskDo
         }
     }
     Ok((format!("typed into {chat}; waiting for Run to send"), Some(Ready { window: window.0, chat, text, mail: None })))
+}
+
+/// The reply steps: find the message on screen (its controls, else its words by OCR), open its menu with
+/// a right click, press Reply there, then type into the open chat as a message is ([`run_message`]).
+#[cfg(windows)]
+fn run_reply(ask: &oasis_core::voice::screen::ReplyTo, steps: &mut Vec<String>) -> Result<TaskDone, String> {
+    use oasis_core::voice::screen::{find_message, message_box, open_chat, search_box, OPEN_CHAT};
+    let window = whatsapp_main().ok_or("WhatsApp is not open.")?;
+    if oasis_win::window::foreground_window() != Some(window) {
+        oasis_win::focus::activate(window);
+    }
+    let now = read_until(window, Duration::from_secs(2), &|e| open_chat(e).is_some()).ok_or("no chat is open in WhatsApp.")?;
+    let chat = open_chat(&now).ok_or("no chat is open in WhatsApp.")?;
+    let typing = now[message_box(&now, &chat).ok_or("the chat's message box is not on screen.")?].rect;
+    // Right of the chat list, whose rows show messages too, and between the chat's header and its box.
+    let list = search_box(&now).map(|i| now[i].rect);
+    let right = now.iter().map(|e| e.rect.2).max().unwrap_or(typing.2);
+    let area = (list.map_or(0, |l| l.2), list.map_or(0, |l| l.1), right, typing.1);
+    let (found, from) = match find_message(&now, area, ask) {
+        Some((i, whole)) => (Some((now[i].clone(), whole)), "controls"),
+        None => {
+            let read = ocr_elements(None);
+            (find_message(&read, area, ask).map(|(i, whole)| (read[i].clone(), whole)), "OCR")
+        }
+    };
+    let Some((message, whole)) = found else {
+        return Err(format!("no message on screen like “{}”; scroll to it first.", ask.quote));
+    };
+    steps.push(format!("1 message by {from}: {}", message.name.chars().take(60).collect::<String>()));
+    let is_reply = |e: &Element| e.name.trim().eq_ignore_ascii_case("reply");
+    // A "Reply" there before the menu opens is another control's.
+    let before: Vec<_> = now.iter().filter(|e| is_reply(e)).map(|e| e.rect).collect();
+    let fresh = |e: &[Element]| e.iter().position(|e| is_reply(e) && !before.contains(&e.rect));
+    alive()?;
+    invalidate();
+    let (x, y) = message.centre();
+    point(message.rect, Duration::from_millis(900));
+    oasis_win::input::right_click_and_return(x, y).map_err(|e| format!("Windows refused the click: {e:?}"))?;
+    let menu = match read_until(window, Duration::from_millis(2000), &|e| fresh(e).is_some()) {
+        Some(menu) => menu,
+        // The menu is drawn but not listed: its words, by OCR.
+        None => ocr_elements(None),
+    };
+    let Some(item) = fresh(&menu) else {
+        let _ = tap(0x1B, false);
+        return Err("the message's menu showed no Reply; nothing typed.".into());
+    };
+    alive()?;
+    let how = press(&menu[item]).1;
+    steps.push(format!("2 Reply ({how})"));
+    if how == "gone" || how.starts_with("click failed") {
+        return Err("could not press Reply; nothing typed.".into());
+    }
+    if read_until(window, Duration::from_millis(1500), &|e| fresh(e).is_none()).is_none() {
+        return Err("the message's menu stayed open; nothing typed.".into());
+    }
+    let text = if whole { "" } else { ask.text.as_str() };
+    if text.is_empty() {
+        return Ok((format!("replying to “{}”", message.name.chars().take(40).collect::<String>()), None));
+    }
+    run_message(OPEN_CHAT, &message_text(text.to_string())?, steps)
+}
+
+#[cfg(not(windows))]
+fn run_reply(_ask: &oasis_core::voice::screen::ReplyTo, _steps: &mut Vec<String>) -> Result<TaskDone, String> {
+    Err("not on this system".into())
 }
 
 #[cfg(not(windows))]

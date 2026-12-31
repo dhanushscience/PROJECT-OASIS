@@ -127,6 +127,10 @@ fn tidy(words: &[&str]) -> String {
 
 /// The requests in `text`, in order; one item when it is a single request.
 pub fn split_requests(text: &str) -> Vec<String> {
+    // "Paste and send" is one: the Enter must follow what was pasted.
+    if super::command::edit::paste_and_send(text) {
+        return vec![text.to_string()];
+    }
     let raw: Vec<&str> = text.split_whitespace().collect();
     let words: Vec<String> = raw.iter().map(|w| bare(w)).collect();
     let mut cuts = vec![0usize];

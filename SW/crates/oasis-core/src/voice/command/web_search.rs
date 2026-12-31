@@ -52,7 +52,8 @@ const GITHUB: Site = site("GitHub", "https://github.com/search?q=");
 const REDDIT: Site = site("Reddit", "https://www.reddit.com/search/?q=");
 
 /// Spoken names, longest first so "google maps" wins over "google".
-const SITE_ALIASES: [(&str, Site); 17] = [
+const SITE_ALIASES: [(&str, Site); 21] = [
+    ("the internet", GOOGLE), ("internet", GOOGLE), ("the web", GOOGLE), ("web", GOOGLE),
     ("google images", GOOGLE_IMAGES), ("google maps", GOOGLE_MAPS), ("duck duck go", DUCKDUCKGO),
     ("duckduckgo", DUCKDUCKGO), ("wikipedia", WIKIPEDIA), ("you tube", YOUTUBE), ("youtube", YOUTUBE),
     ("flipkart", FLIPKART), ("git hub", GITHUB), ("github", GITHUB), ("amazon", AMAZON), ("reddit", REDDIT),
@@ -87,6 +88,8 @@ pub struct WebSearchRequest {
     pub query: String,
     pub site: Site,
     pub browser: Option<&'static str>,
+    /// The site or the browser was said; otherwise it is Google by default.
+    pub named: bool,
 }
 
 impl WebSearchRequest {
@@ -153,7 +156,7 @@ pub fn try_parse(normalized: &str) -> Option<WebSearchRequest> {
     if query == "spotify" || query.starts_with("spotify ") {
         return None;
     }
-    Some(WebSearchRequest { query, site: site.unwrap_or(GOOGLE), browser })
+    Some(WebSearchRequest { query, named: site.is_some() || browser.is_some(), site: site.unwrap_or(GOOGLE), browser })
 }
 
 /// The action for a spoken search: a named browser opens the results there (`LaunchApp`

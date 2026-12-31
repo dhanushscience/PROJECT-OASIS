@@ -39,6 +39,14 @@ const FILLERS: [&str; 5] = ["please", "ok", "okay", "now", "and"];
 /// Longer phrases are dictation, not a screen command.
 const MAX_WORDS: usize = 12;
 
+/// A reply names a message and carries its text.
+const MAX_REPLY_WORDS: usize = 60;
+
+/// Whether a phrase is short enough to be more than dictation when nothing else says so.
+pub fn short_enough(text: &str) -> bool {
+    text.split_whitespace().count() <= MAX_WORDS
+}
+
 /// Whether a phrase looks like a screen command and is worth asking D1 about.
 pub fn worth_asking(text: &str) -> bool {
     // "show numbers", "click 12": the engine decides, by whether labels are shown.
@@ -49,6 +57,10 @@ pub fn worth_asking(text: &str) -> bool {
     let words: Vec<&str> = lower.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).collect();
     let start = words.iter().take_while(|w| FILLERS.contains(w)).count();
     let rest = words[start..].join(" ");
+    // So does a reply; what it answers is named too.
+    if reply_request(&rest).is_some() && words.len() <= MAX_REPLY_WORDS {
+        return true;
+    }
     // A message carries its own text, so it may run longer.
     let message = MESSAGE_LEADS.iter().any(|l| rest.starts_with(&format!("{l} "))) || open_and_message(&rest).is_some() || crate::voice::mail::mail_parts(&rest).is_some();
     // An email whose start was misheard still has its subject part (the engine then needs a
@@ -207,6 +219,15 @@ pub const MATCH: f64 = 0.55;
 /// the best is kept ("Kaver" took the visible "KAVYA ATTE" at 0.68, owner's log 2026-12-16).
 pub const SURE: f64 = 0.85;
 
+/// Words that say a folder or file is meant ("open oasis win folder"): its row, never text about it.
+const FILE_KINDS: [&str; 4] = ["folder", "directory", "file", "subfolder"];
+
+/// Whether `e` can be a row of a folder list for a name of `said` words. A long one is a sentence:
+/// an answer in a chat that mentions the folder (owner 2026-12-31).
+fn file_row(e: &Element, said: usize) -> bool {
+    LIST_ROLES.contains(&e.role.as_str()) && words(&e.name).len() <= said + 4
+}
+
 /// Indices of the elements D1 may choose from, best first, at most [`SHORTLIST`], with their
 /// scores. Only elements whose name matches the phrase (see [`name_score`]); with no naming words
 /// ("click on this"), the focused or selected one. Empty: nothing on screen fits, so nothing is
@@ -228,6 +249,11 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
     if naming.iter().any(|w| !CONTAINERS.contains(w)) {
         naming.retain(|w| !CONTAINERS.contains(w));
     }
+    // "open oasis win folder": "folder" says what it is.
+    let file_kind = kind == "open" && naming.iter().any(|w| FILE_KINDS.contains(w)) && naming.iter().any(|w| !FILE_KINDS.contains(w));
+    if file_kind {
+        naming.retain(|w| !FILE_KINDS.contains(w));
+    }
     let mut scored: Vec<(usize, f64)> = elements
         .iter()
         .enumerate()
@@ -248,6 +274,13 @@ pub fn scored_shortlist(kind: &str, elements: &[Element], phrase: &str) -> Vec<(
             (score > 0.0 || kind == "type").then_some((i, score))
         })
         .collect();
+    // A folder list on screen has it: text elsewhere that mentions the name is not what to open.
+    let in_tree = kind == "open" && scored.iter().any(|&(i, s)| s > 0.0 && elements[i].role == "TreeItem");
+    if file_kind {
+        scored.retain(|&(i, _)| file_row(&elements[i], naming.len()));
+    } else if in_tree {
+        scored.retain(|&(i, _)| elements[i].role != "Text" && (elements[i].role == "TreeItem" || words(&elements[i].name).len() <= naming.len() + 4));
+    }
     scored.sort_by(|a, b| b.1.total_cmp(&a.1).then((elements[a.0].rect.1, elements[a.0].rect.0).cmp(&(elements[b.0].rect.1, elements[b.0].rect.0))));
     let mut kept: Vec<(usize, f64)> = Vec::new();
     for (i, s) in scored {
@@ -290,7 +323,7 @@ pub fn target_app(phrase: &str) -> Option<(String, &'static str)> {
 /// "button" or "in …" that follows them. A longer text that only holds the words (a chat message
 /// that says "Open YouTube") never counts.
 pub fn exact_item(elements: &[Element], phrase: &str) -> Option<usize> {
-    const KIND: [&str; 7] = ["tab", "page", "button", "section", "menu", "in", "on"];
+    const KIND: [&str; 8] = ["tab", "page", "button", "section", "menu", "folder", "in", "on"];
     let words: Vec<String> = target_words(phrase).into_iter().take_while(|w| !KIND.contains(&w.as_str())).collect();
     if words.is_empty() {
         return None;
@@ -921,6 +954,105 @@ fn message_parts_quoted(phrase: &str) -> Option<(String, String)> {
     (!who.is_empty() && !who.eq_ignore_ascii_case("to")).then(|| (who, text.to_string()))
 }
 
+/// A message to answer in the open chat ("reply to the message starting with 'great idea'").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyTo {
+    /// Words of the message; empty: the last one.
+    pub quote: String,
+    /// The words are how it starts, not just somewhere in it.
+    pub start: bool,
+    /// What to answer; empty: only start the reply.
+    pub text: String,
+    /// The quote with the words of `text` still in it, for a message that itself says "with" or "saying".
+    pub whole: String,
+}
+
+/// "Reply to great idea", "reply to the message that says X saying Y", "reply to the last message".
+pub fn reply_request(phrase: &str) -> Option<ReplyTo> {
+    let trim = |s: &str| s.trim().trim_matches(|c: char| ",.:;!?'\"\u{2018}\u{2019}\u{201c}\u{201d}".contains(c) || c.is_whitespace()).to_string();
+    let mut rest = phrase.trim();
+    // Cut `lead` off the front, whatever its capitals; a whole word only.
+    let cut = |text: &str, leads: &[&str]| -> Option<usize> {
+        leads.iter().find(|l| text.get(..l.len()).is_some_and(|t| t.eq_ignore_ascii_case(l)) && !text[l.len()..].starts_with(char::is_alphanumeric)).map(|l| l.len())
+    };
+    let next = |text: &str, at: usize| -> usize { at + text[at..].len() - text[at..].trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == ':').len() };
+    while let Some(at) = cut(rest, &FILLERS) {
+        rest = &rest[next(rest, at)..];
+    }
+    let at = cut(rest, &["reply to", "reply for", "respond to", "answer to", "reply on"])?;
+    rest = &rest[next(rest, at)..];
+    let mut start = false;
+    let mut last = false;
+    if let Some(at) = cut(rest, &["the last message", "last message", "the latest message", "latest message", "the last one", "the last text", "the recent message", "the most recent message"]) {
+        (last, rest) = (true, &rest[next(rest, at)..]);
+    } else if let Some(at) = cut(rest, &["the message", "that message", "this message", "a message", "message", "the text", "the chat message", "the particular message", "a particular message"]) {
+        rest = &rest[next(rest, at)..];
+        if let Some(at) = cut(rest, &["starting with", "starting from", "that starts with", "which starts with", "starts with", "beginning with", "that begins with", "which begins with"]) {
+            (start, rest) = (true, &rest[next(rest, at)..]);
+        } else if let Some(at) = cut(rest, &["that says", "which says", "that said", "that reads", "that is", "containing", "that contains", "saying", "with", "from", "of", "about", "called"]) {
+            rest = &rest[next(rest, at)..];
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let link = [" saying", " and say", " and write", " and type", " with the message", " with"]
+        .iter()
+        .filter_map(|l| lower.match_indices(l).map(|(i, _)| (i, i + l.len())).find(|&(_, end)| !lower[end..].starts_with(char::is_alphanumeric)))
+        .min();
+    // After "the last message" the link word comes first.
+    let bare = last.then(|| cut(rest, &["saying", "and say", "and write", "and type", "with the message", "with"])).flatten();
+    let (quote, text) = match (bare, link) {
+        (Some(at), _) => ("", &rest[at..]),
+        (None, Some((end, from))) => (&rest[..end], &rest[from..]),
+        (None, None) => (rest, ""),
+    };
+    let text = text.trim_start_matches([',', ':', ' ']);
+    let request = ReplyTo { quote: if last { String::new() } else { trim(quote) }, start, text: unquote(text).trim_end_matches('.').trim().to_string(), whole: trim(rest) };
+    (last || !request.quote.is_empty()).then_some(request)
+}
+
+/// The message in the open chat that `ask` means, and whether its own words end the request (nothing to
+/// type). Only what is right of the chat list and above the message box counts: a chat's row shows its
+/// last message too. Of equal ones the lowest, which is the newest.
+pub fn find_message(elements: &[Element], area: (i32, i32, i32, i32), ask: &ReplyTo) -> Option<(usize, bool)> {
+    let shown: Vec<usize> = elements
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| {
+            let (x, y) = e.centre();
+            e.visible() && !e.is_field() && !e.button_like() && !e.role.contains("Button") && !e.name.trim().is_empty() && e.rect.0 >= area.0 && x < area.2 && y > area.1 && e.rect.3 <= area.3
+        })
+        .map(|(i, _)| i)
+        .collect();
+    if ask.quote.is_empty() {
+        // The time beside a message ("10:42 am") is none.
+        return shown.into_iter().filter(|&i| elements[i].role == "Text" && words(&elements[i].name).iter().any(|w| w.len() > 1 && w != "am" && w != "pm" && w.chars().all(char::is_alphabetic))).max_by_key(|&i| (elements[i].rect.3, -elements[i].rect.0)).map(|i| (i, false));
+    }
+    let best = |quote: &str| {
+        let said = words(quote);
+        let said: Vec<&str> = said.iter().map(String::as_str).collect();
+        let score = |name: &str| {
+            let has = words(name);
+            let from = if ask.start { &has[..has.len().min(said.len() + 1)] } else { &has[..] };
+            name_score(&said, &from.join(" "))
+        };
+        // About as good and lower: the newer message. A message's own text before the row around it.
+        let order = |&(i, s): &(usize, f64)| ((s * 20.0).round() as i64, elements[i].rect.3, std::cmp::Reverse(elements[i].name.len()));
+        shown.iter().map(|&i| (i, score(&elements[i].name))).filter(|&(_, s)| s >= REPLY_MATCH).max_by_key(order)
+    };
+    let part = best(&ask.quote);
+    if ask.whole != ask.quote {
+        if let Some((i, s)) = best(&ask.whole) {
+            if s >= SURE && part.is_none_or(|(_, p)| s >= p) {
+                return Some((i, true));
+            }
+        }
+    }
+    part.map(|(i, _)| (i, false))
+}
+
+/// A message must match its spoken words this well: a reply to the wrong one is worse than none.
+const REPLY_MATCH: f64 = 0.72;
+
 /// A spoken request about numbered labels (owner 2026-12-18): show or hide them, or act on one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LabelCmd {
@@ -1031,6 +1163,43 @@ pub const LABEL_MAX: usize = 150;
 pub fn is_risky(name: &str) -> bool {
     let n = name.to_lowercase();
     ["delete", "remove", "send", "pay", "buy", "sign out", "log out", "close", "discard", "uninstall"].iter().any(|r| n.contains(r))
+}
+
+/// Whether the focused text box is one to search with, by its name: VS Code's "Find" and "Search: Type
+/// Search Term …", WhatsApp's "Search or start a new chat", a browser's address bar.
+pub fn is_search_box(name: &str) -> bool {
+    let name = name.trim().to_lowercase();
+    ["find", "search", "address and search"].iter().any(|start| {
+        name.strip_prefix(start).is_some_and(|rest| !rest.starts_with(char::is_alphanumeric))
+    })
+}
+
+/// Dictated words as a search wants them: "Job." finds nothing where "job" does.
+pub fn as_search(text: &str) -> String {
+    let text = text.trim().trim_end_matches(['.', ',', '!', '?', '…']).trim_end();
+    let mut words = text.splitn(2, ' ');
+    let first = words.next().unwrap_or("");
+    // Only a capital the speech model put there ("Job"), not "README" or "FieldReader".
+    let first = if first.chars().skip(1).all(|c| !c.is_uppercase()) { first.to_lowercase() } else { first.to_string() };
+    words.next().map_or(first.clone(), |rest| format!("{first} {rest}"))
+}
+
+#[cfg(test)]
+mod search_box_tests {
+    use super::{as_search, is_search_box};
+
+    #[test]
+    fn a_search_box_gets_the_bare_words() {
+        for name in ["Find", "Search: Type Search Term and press Enter to search", "Search files by name (append : to go to line)", "Search or start a new chat", "Address and search bar"] {
+            assert!(is_search_box(name), "{name}");
+        }
+        for name in ["", "Findings", "Researcher", "Type a message", "The editor is not accessible at this time.", "Terminal 1, powershell"] {
+            assert!(!is_search_box(name), "{name}");
+        }
+        for (said, text) in [("Job.", "job"), ("job", "job"), ("Set text.", "set text"), ("README.", "README"), ("main.rs.", "main.rs"), ("I ate it?", "i ate it"), ("...", "")] {
+            assert_eq!(as_search(said), text, "{said}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1344,6 +1513,25 @@ mod tests {
         assert_eq!(m[pick_ordinal(&m, 1, Kind::Link).unwrap()].name, "Lunch on Friday? - Sarah Chen");
     }
 
+    /// The owner's screen 2026-12-31: Claude Code's answers beside VS Code's Explorer named the folder too.
+    #[test]
+    fn a_folder_is_its_row_in_the_list_not_text_about_it() {
+        let e = |role: &str, name: &str, y: i32| Element { name: name.into(), role: role.into(), rect: (66, y, 267, y + 28), ..Default::default() };
+        let screen = [
+            e("ListItem", "\"Open oasis win\", with that folder closed but visible in the list: it should open.", 0),
+            e("ListItem", "Folders: \"open folder\", \"create a folder\", \"create a folder called components\"", 40),
+            e("Text", "So when I say open Oasis win folder or open Oasis voice folder, it is not able to recognize that it is a particular folder.", 80),
+            e("TreeItem", "oasis-voice", 303),
+            e("TreeItem", "oasis-win", 331),
+        ];
+        for (said, row) in [("Open Oasis win folder.", 4), ("Open OSS Win.", 4), ("Open OSS Win Folder.", 4), ("Open OASS's win folder.", 4), ("Open or SS win.", 4), ("open Oasis voice folder", 3)] {
+            assert_eq!(shortlist("open", &screen, said).first(), Some(&row), "{said}");
+            assert!(shortlist("open", &screen, said).iter().all(|&i| i >= 3), "{said}");
+        }
+        // Not in the list: nothing, rather than the text.
+        assert!(shortlist("open", &screen[..3], "open Oasis win folder").is_empty());
+    }
+
     #[test]
     fn next_and_previous_move_from_the_last_click_or_the_selection() {
         let mut e = inbox();
@@ -1575,4 +1763,44 @@ mod tests {
         assert_eq!(target_app("click on Udemy"), None);
     }
 
+    /// Owner 2026-12-31: "reply to the message starting with 'great idea'" did nothing.
+    #[test]
+    fn a_reply_names_the_message_and_what_to_answer() {
+        let ask = |p: &str| reply_request(p).map(|r| (r.quote, r.start, r.text));
+        let is = |quote: &str, start: bool, text: &str| Some((quote.to_string(), start, text.to_string()));
+        assert_eq!(ask("Reply to great idea."), is("great idea", false, ""));
+        assert_eq!(ask("Reply to the message starting with 'great idea'."), is("great idea", true, ""));
+        assert_eq!(ask("Reply to the message starting with Great idea, saying Thanks, I'll call you."), is("Great idea", true, "Thanks, I'll call you"));
+        assert_eq!(ask("please reply to the message that says see you at five and say OK"), is("see you at five", false, "OK"));
+        assert_eq!(ask("Reply to great idea with thank you"), is("great idea", false, "thank you"));
+        assert_eq!(ask("Reply to the last message saying on my way"), is("", false, "on my way"));
+        assert_eq!(ask("Reply to the last message"), is("", false, ""));
+        for said in ["Reply", "Reply to", "Replying to this is hard", "I will reply to you"] {
+            assert_eq!(ask(said), None, "{said}");
+        }
+        assert!(worth_asking("Reply to the message starting with great idea saying I will call you tomorrow morning about it"));
+    }
+
+    #[test]
+    fn the_message_replied_to_is_in_the_chat_and_not_in_the_chat_list() {
+        let at = |name: &str, role: &str, rect: (i32, i32, i32, i32)| Element { name: name.into(), role: role.into(), rect, ..Default::default() };
+        let screen = [
+            at("Sam Yesterday Great idea", "DataItem", (81, 303, 542, 399)),
+            at("Great idea", "Text", (150, 350, 300, 370)),
+            at("Great idea, tell me more", "Text", (645, 400, 900, 420)),
+            at("That was a great idea", "Text", (645, 500, 900, 520)),
+            at("10:42 am", "Text", (905, 700, 950, 712)),
+            at("See you there", "Text", (645, 690, 760, 712)),
+            at("Type a message to Sam", "Edit", (700, 900, 1500, 940)),
+        ];
+        let area = (542, 100, 1600, 900);
+        let find = |p: &str| find_message(&screen, area, &reply_request(p).expect("a reply")).map(|(i, whole)| (screen[i].name.as_str(), whole));
+        assert_eq!(find("reply to the message starting with great idea"), Some(("Great idea, tell me more", false)));
+        assert_eq!(find("reply to great idea"), Some(("That was a great idea", false)), "the newest of equal ones");
+        assert_eq!(find("reply to the last message"), Some(("See you there", false)));
+        assert_eq!(find("reply to happy birthday"), None);
+        // The link word is part of the message itself.
+        let with = [at("Come with me", "Text", (645, 400, 900, 420))];
+        assert_eq!(find_message(&with, area, &reply_request("reply to come with me").expect("a reply")), Some((0, true)));
+    }
 }
